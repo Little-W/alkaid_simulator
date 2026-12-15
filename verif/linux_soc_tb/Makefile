@@ -76,7 +76,7 @@ VERILATOR_BUILD_FLAGS := \
     -CFLAGS "$(CXX_OPT) -std=c++17 -Wall" \
     $(VERILATOR_COMMON_FLAGS)
 
-.PHONY: all build lint run-sbi-test run-linux run-linux-interactive linux-shell clean
+.PHONY: all build lint run-sbi-test run-linux run-linux-coremark run-linux-interactive linux-shell clean
 
 all: build
 
@@ -106,6 +106,19 @@ run-linux: $(SIM_BIN)
 		--rx-trigger "~ #" \
 		--rx-script "uname -a\ncat /proc/cpuinfo\nls /\necho __ALKAID_DONE__\n" \
 		--exit-on-str "__ALKAID_DONE__" \
+		--max-cycles $(LINUX_MAX_CYCLES)
+
+COREMARK_ITERATIONS ?= 1
+run-linux-coremark: $(SIM_BIN)
+	$(MAKE) -C $(SW_LINUX_DIR)/coremark ITERATIONS=$(COREMARK_ITERATIONS)
+	@rx_script="$$(python3 -c 'import pathlib; b=pathlib.Path("$(SW_LINUX_DIR)/coremark/build/coremark_linux.gz.b64").read_text().replace("\n","\\n"); print("base64 -d << \x27EOF\x27 | gunzip > /tmp/coremark\n"+b+"\nEOF\nchmod +x /tmp/coremark && /tmp/coremark\necho __ALKAID_COREMARK_DONE__\n")')" ; \
+	$(SIM_BIN) \
+		--opensbi $(SW_LINUX_DIR)/opensbi/fw_jump.bin \
+		--kernel $(SW_LINUX_DIR)/linux/Image \
+		--dtb $(SW_LINUX_DIR)/dts/alkaid_linux.dtb \
+		--rx-trigger "~ #" \
+		--rx-script "$$rx_script" \
+		--exit-on-str "__ALKAID_COREMARK_DONE__" \
 		--max-cycles $(LINUX_MAX_CYCLES)
 
 # 在当前系统终端中交互式启动仿真 Linux 控制台

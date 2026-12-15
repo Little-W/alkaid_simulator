@@ -1075,6 +1075,18 @@ linux_soc_run:
 		LINUX_MAX_CYCLES=$(LINUX_SOC_MAX_CYCLES) \
 		run-linux
 
+LINUX_COREMARK_ITERATIONS ?= 1
+linux_coremark:
+	$(MAKE) -C $(LINUX_SOC_TB_DIR) \
+		BUILD_DIR=$(LINUX_SOC_BUILD_DIR) \
+		ENABLE_TLB_COALESCING=$(LINUX_SOC_COAL) \
+		VERILATOR_JOBS=$(VERILATOR_COMPILE_JOBS) \
+		LINUX_MAX_CYCLES=$(LINUX_SOC_MAX_CYCLES) \
+		COREMARK_ITERATIONS=$(LINUX_COREMARK_ITERATIONS) \
+		run-linux-coremark
+
+run_linux_coremark: linux_coremark
+
 # 在当前终端直接交互式启动仿真 Linux 控制台 (Ctrl-A X 或 Ctrl-] 退出)
 # 可选: make linux_shell LINUX_SOC_RESTORE_CKPT=/path/to/linux_init.ckpt
 linux_shell:
@@ -1088,4 +1100,4 @@ linux_shell:
 
 run_linux_interactive: linux_shell
 
-.PHONY: linux_soc_build linux_soc_lint linux_soc_sbi_test linux_soc_run linux_shell run_linux_interactive
+.PHONY: linux_soc_build linux_soc_lint linux_soc_sbi_test linux_soc_run linux_coremark run_linux_coremark linux_shell run_linux_interactive

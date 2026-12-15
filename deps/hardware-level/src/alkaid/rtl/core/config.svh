@@ -1,10 +1,30 @@
-// CPU XLEN配置，可通过仿真参数 +define+XLEN=32/64 覆盖
+// ============================================================================
+// 一键开启完整 Linux 支持总控开关
+// 0: 按下方各独立开关（默认保持仅 M 模式裸机基线）
+// 1: 自动联动开启 RV64 (XLEN=64) + A + C + M/S/U特权 + Sv39 MMU + Linux SoC
+// 亦可取消下一行注释，或通过 -DENABLE_LINUX=1 / -DALKAID_ENABLE_LINUX 启用：
+// `define ALKAID_ENABLE_LINUX
+// ============================================================================
+`ifndef ENABLE_LINUX
+`define ENABLE_LINUX 0
+`endif
+`ifdef ALKAID_ENABLE_LINUX
+`define HAS_LINUX 1'b1
+`else
+`define HAS_LINUX (`ENABLE_LINUX != 0)
+`endif
+
+// CPU XLEN配置，可通过仿真参数 +define+XLEN=32/64 覆盖（开启 ENABLE_LINUX 时自动强制 64 位）
+`ifdef ALKAID_ENABLE_LINUX
+`undef XLEN
+`define XLEN 64
+`endif
 `ifndef XLEN
 `define XLEN 32
 `endif
 
-`define IS_RV64 (`XLEN == 64)
-`define IS_RV32 (`XLEN == 32)
+`define IS_RV64 ((`HAS_LINUX) || (`XLEN == 64))
+`define IS_RV32 (!(`IS_RV64))
 
 // 处理器流水配置默认保持既有五级实现，支持三级、四级和五级
 `ifndef PIPELINE_STAGES
@@ -55,7 +75,7 @@
 `ifdef ALKAID_ENABLE_C
 `define HAS_C 1
 `else
-`define HAS_C (`ENABLE_C)
+`define HAS_C ((`HAS_LINUX) || (`ENABLE_C != 0))
 `endif
 
 `ifndef ENABLE_A
@@ -64,7 +84,7 @@
 `ifdef ALKAID_ENABLE_A
 `define HAS_A 1
 `else
-`define HAS_A (`ENABLE_A)
+`define HAS_A ((`HAS_LINUX) || (`ENABLE_A != 0))
 `endif
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
@@ -80,7 +100,7 @@
 `ifdef ALKAID_ENABLE_SUPERVISOR
 `define HAS_SUPERVISOR 1'b1
 `else
-`define HAS_SUPERVISOR (`ENABLE_SUPERVISOR != 0)
+`define HAS_SUPERVISOR ((`HAS_LINUX) || (`ENABLE_SUPERVISOR != 0))
 `endif
 
 // Sv39 虚拟内存 MMU 使能（0: 关闭，裸机直通；1: 启用 L1/L2 多页并行合并 TLB + 硬件 PTW，需配合 XLEN=64）
@@ -90,7 +110,7 @@
 `ifdef ALKAID_ENABLE_MMU_SV39
 `define HAS_MMU_SV39 1'b1
 `else
-`define HAS_MMU_SV39 (`ENABLE_MMU_SV39 != 0)
+`define HAS_MMU_SV39 ((`HAS_LINUX) || (`ENABLE_MMU_SV39 != 0))
 `endif
 
 // 4 页并行合并 TLB 开关（1: 启用 4 页合并 + L0 4-beat 突发填充；0: 传统单页模式用于 A/B 对比）
@@ -158,7 +178,7 @@
 `ifdef ALKAID_ENABLE_LINUX_SOC
 `define HAS_LINUX_SOC 1'b1
 `else
-`define HAS_LINUX_SOC (`ENABLE_LINUX_SOC != 0)
+`define HAS_LINUX_SOC ((`HAS_LINUX) || (`ENABLE_LINUX_SOC != 0))
 `endif
 
 `ifndef ENABLE_MISALIGNED_DATA
