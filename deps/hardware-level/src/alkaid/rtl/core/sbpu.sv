@@ -27,6 +27,8 @@
 // 轻量分支预测器使用 BHT，并可选择循环预测、相关预测、RAS 和 JALR 目标表
 // 固定宽度取指在请求拍保存预测方向、目标地址和类别，响应拍只使用窄标志以缩短取指时间
 // 未启用的预测表不参与结果选择，保留较小的基础预测结构
+`default_nettype none
+
 module sbpu #(
     parameter bit ENABLE_RV64           = 1'b0,
     parameter bit ENABLE_C              = 1'b0,
@@ -950,3 +952,5 @@ module sbpu #(
 
     // 预测为跳转而实际不跳转的情况由 EXU 处理
 endmodule
+
+`default_nettype wire

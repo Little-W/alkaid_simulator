@@ -28,6 +28,8 @@
 // 功能：提供 1 写 2 异步读端口，支持同拍写回旁路转发与 x0 恒零语义；
 //       采用单存储体双读口（综合映射为单组 1W2R 分布式 RAM）并显式归约 x0/旁路控制，
 //       在保证 FPGA 与 ASIC 语义均完全安全的前提下降低 RAM 与多路选择器开销。
+`default_nettype none
+
 module gpr (
     input  wire                       clk,
     input  wire                       rst_n,
@@ -82,3 +84,5 @@ module gpr (
     assign rdata2_o = fwd2_en ? wdata_i : (raddr2_nz ? rdata2_ram : `ZeroWord);
 
 endmodule
+
+`default_nettype wire

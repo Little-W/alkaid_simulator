@@ -31,6 +31,8 @@
 //   2. 严格维护跨通路保序（ITCM 与 AXI 在途请求互斥），防止跨边界响应乱序；
 //   3. 内置 2 项移位队头 ITCM 响应 skid 队列，使 itcm_can_issue 成为纯寄存器判定
 //      （完全解耦 S_AXI_RREADY -> S_AXI_ARREADY/itcm_req_o 组合路径，并消除背压恢复气泡）。
+`default_nettype none
+
 module ifu_tcm_router #(
     parameter int ID_WIDTH   = `BUS_ID_WIDTH,    // AXI 事务 ID 位宽
     parameter int ADDR_WIDTH = `INST_ADDR_WIDTH, // AXI 地址总线位宽
@@ -277,3 +279,5 @@ module ifu_tcm_router #(
     end
 
 endmodule
+
+`default_nettype wire

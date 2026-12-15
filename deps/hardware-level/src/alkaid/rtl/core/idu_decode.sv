@@ -29,6 +29,8 @@
 // 译码器把 RV32/RV64 与可选扩展编码转换为统一 DECINFO 控制字
 // 控制字按功能类别分组，后级仅取所需位，避免重复进行 opcode 比较
 // 未启用扩展输出非法或零控制，参数选择不增加基础配置的执行逻辑
+`default_nettype none
+
 module idu_decode #(
     parameter bit ENABLE_RV64 = 1'b0,
     parameter bit ENABLE_ZBA  = 1'b0,
@@ -1025,3 +1027,5 @@ module idu_decode #(
         `EX_INFO_OTHER; // 默认设置为其他类型
 
 endmodule
+
+`default_nettype wire

@@ -2,6 +2,8 @@
 `include "defines.svh"
 
 // PLIC 顶层连接 AXI4-Full 寄存器接口和中断汇聚逻辑
+`default_nettype none
+
 module plic_top #(
     parameter int C_S_AXI_ID_WIDTH   = 2,
     parameter int C_S_AXI_DATA_WIDTH = 32,
@@ -251,3 +253,5 @@ module plic_top #(
     );
 
 endmodule
+
+`default_nettype wire

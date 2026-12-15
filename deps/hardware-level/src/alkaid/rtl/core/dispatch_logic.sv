@@ -31,6 +31,8 @@
 //   2. 按参数隔离 RV64/Zba/Zbb/Zbs/A 等可选扩展控制位，基础配置下常量置零以裁剪面积；
 //   3. 支持共享加法器、拆分加法器与增强 BPU 预计算三种地址生成模式。
 // ============================================================================
+`default_nettype none
+
 module dispatch_logic #(
     parameter bit ENABLE_RV64            = 1'b0,  // RV64 扩展使能
     parameter bit ENABLE_ZBA             = 1'b0,  // Zba 地址生成扩展使能
@@ -429,3 +431,5 @@ module dispatch_logic #(
     assign sys_op_dret_o   = sys_info[`DECINFO_SYS_DRET];
 
 endmodule
+
+`default_nettype wire

@@ -23,6 +23,7 @@
  */
 
 `include "defines.svh"
+`default_nettype none
 
 // alkaid处理器核顶层模块
 // 顶层连接取指、译码、发射、执行、写回和异常处理单元
@@ -208,6 +209,9 @@ module core_top #(
     input  wire [31:0]                      dbg_progbuf3_i     // Program Buffer 指令 3
 );
 
+    // -------------------------------------------------------------------------
+    // 参数合法性检查与内部派生参数
+    // -------------------------------------------------------------------------
     generate
         if ((PIPELINE_STAGES < 3) || (PIPELINE_STAGES > 5)) begin : gen_invalid_pipeline_stages
             initial begin
@@ -221,6 +225,9 @@ module core_top #(
     localparam bit P5_ENHANCED_BPU_MODE =
         (PIPELINE_STAGES == 5) && ENABLE_BPU_ENHANCED;
 
+    // -------------------------------------------------------------------------
+    // 内部信号声明：流水线各级互联与路由信号
+    // -------------------------------------------------------------------------
     // pc_reg模块输出信号
     logic [`INST_ADDR_WIDTH-1:0] pc_pc_o;
 
@@ -540,6 +547,17 @@ module core_top #(
     logic dis_is_pred_jalr_o;
     logic [`INST_ADDR_WIDTH-1:0] dis_pred_target_o;
     logic dis_pred_taken_o;
+    // 发射级 DTCM 提前读与路由器复用连线
+    logic                        exu_lsu_early_dtcm_ready;
+    logic                        dispatch_dtcm_early_re;
+    logic [`DTCM_ADDR_WIDTH-1:0] dispatch_dtcm_early_raddr;
+    logic                        router_dtcm_re;
+    logic [`DTCM_ADDR_WIDTH-1:0] router_dtcm_raddr;
+    logic                        router_dtcm_re_q; // 路由器精确读使能打拍，用于限定 DTCM 读返回归属
+
+    // -------------------------------------------------------------------------
+    // 连续赋值：分支恢复重定向与控制流译码
+    // -------------------------------------------------------------------------
     // 只有六种条件分支会产生“跳转”与“顺序执行”两种下一地址
     // JAL 和 JALR 不属于条件分支，不能使用下面的备用预测结果
     logic dispatch_direct_cond;
@@ -592,6 +610,9 @@ module core_top #(
     logic ifu_int_jump_flag;
     assign ifu_int_jump_flag = clint_int_jump_i && !exu_stall_flag_o;
 
+    // -------------------------------------------------------------------------
+    // 时序逻辑：CLINT 延迟冲刷与三级流水异常保持（打拍信号）
+    // -------------------------------------------------------------------------
     // 发现异常、中断或 MRET 后，本拍不再接收新的发射项；下一拍使用已登记的清除请求
     // 取消 IFU、IDU、HDU 和 WBU 中较新的指令
     // 四级和五级需要在 CLINT 完成异常 CSR 写入前停止新的发射。
@@ -689,11 +710,12 @@ module core_top #(
     endgenerate
 
     // 启动复位 PC 选择：boot_sel_i=1 从 BootROM 启动，否则从 ITCM 启动
-    wire [`INST_ADDR_WIDTH-1:0] reset_pc = boot_sel_i ? `PC_RESET_BOOTROM : `PC_RESET_ITCM;
+    logic [`INST_ADDR_WIDTH-1:0] reset_pc;
+    assign reset_pc = boot_sel_i ? `PC_RESET_BOOTROM : `PC_RESET_ITCM;
 
-    // ------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
     // 片上调试控制单元（支持 Halt/Resume/Single-Step/ebreak/抽象指令/Progbuf）
-    // ------------------------------------------------------------------------
+    // -------------------------------------------------------------------------
     typedef enum logic [2:0] {
         DBG_RUN         = 3'd0,
         DBG_HALTING     = 3'd1,
@@ -1065,31 +1087,48 @@ module core_top #(
         end
     endgenerate
 
-    // 合并调试与常规控制流信号，零侵入 IFU/IDU/CTRL 内部时序
-    wire                        ifu_int_jump_eff  = ifu_int_jump_flag | dbg_resume_jump;
-    wire [`INST_ADDR_WIDTH-1:0] ifu_int_addr_eff  = dbg_resume_jump ? dpc_q : clint_int_addr_i;
-    wire [`CU_BUS_WIDTH-1:0]    ifu_stall_eff     = {
+    // -------------------------------------------------------------------------
+    // 连续赋值：合并调试与常规控制流信号（零侵入 IFU/IDU/CTRL 内部时序）
+    // -------------------------------------------------------------------------
+    logic                        ifu_int_jump_eff;
+    logic [`INST_ADDR_WIDTH-1:0] ifu_int_addr_eff;
+    logic [`CU_BUS_WIDTH-1:0]    ifu_stall_eff;
+    logic [`CU_BUS_WIDTH-1:0]    pipe_stall_eff;
+    logic [`INST_DATA_WIDTH-1:0] idu_inst_in_eff;
+    logic [`INST_ADDR_WIDTH-1:0] idu_inst_addr_in_eff;
+    logic                        idu_inst_len_2_eff;
+    logic                        idu_inst_valid_eff;
+    logic                        idu_pred_branch_eff;
+    logic                        idu_pred_jalr_eff;
+    logic                        idu_pred_taken_eff;
+
+    assign ifu_int_jump_eff     = ifu_int_jump_flag | dbg_resume_jump;
+    assign ifu_int_addr_eff     = dbg_resume_jump ? dpc_q : clint_int_addr_i;
+    assign ifu_stall_eff        = {
         ctrl_stall_flag_o[`CU_STALL_DISPATCH],
         ctrl_stall_flag_o[`CU_STALL_ID],
         ctrl_stall_flag_o[`CU_STALL_IF] | dbg_stall_if,
         ctrl_stall_flag_o[`CU_FLUSH]    | dbg_flush_pipe
     };
-    wire [`CU_BUS_WIDTH-1:0]    pipe_stall_eff    = {
+    assign pipe_stall_eff       = {
         ctrl_stall_flag_o[`CU_STALL_DISPATCH],
         ctrl_stall_flag_o[`CU_STALL_ID],
         ctrl_stall_flag_o[`CU_STALL_IF],
         ctrl_stall_flag_o[`CU_FLUSH] | dbg_flush_pipe
     };
 
-    wire [`INST_DATA_WIDTH-1:0] idu_inst_in_eff      = dbg_in_progbuf ? pb_cur_inst : if_inst_o;
-    wire [`INST_ADDR_WIDTH-1:0] idu_inst_addr_in_eff = dbg_in_progbuf ?
+    assign idu_inst_in_eff      = dbg_in_progbuf ? pb_cur_inst : if_inst_o;
+    assign idu_inst_addr_in_eff = dbg_in_progbuf ?
         {{(`INST_ADDR_WIDTH-12){1'b0}}, 12'h800 + {7'd0, pb_idx_q, 2'b00}} : if_inst_addr_o;
-    wire                        idu_inst_len_2_eff   = dbg_in_progbuf ? 1'b0 : if_inst_len_2_o;
-    wire                        idu_inst_valid_eff   = dbg_in_progbuf ? pb_issue_valid : if_inst_valid_o;
-    wire                        idu_pred_branch_eff  = dbg_in_progbuf ? 1'b0 : if_is_pred_branch_o;
-    wire                        idu_pred_jalr_eff    = dbg_in_progbuf ? 1'b0 : if_is_pred_jalr_o;
-    wire                        idu_pred_taken_eff   = dbg_in_progbuf ? 1'b0 : if_pred_taken_o;
+    assign idu_inst_len_2_eff   = dbg_in_progbuf ? 1'b0 : if_inst_len_2_o;
+    assign idu_inst_valid_eff   = dbg_in_progbuf ? pb_issue_valid : if_inst_valid_o;
+    assign idu_pred_branch_eff  = dbg_in_progbuf ? 1'b0 : if_is_pred_branch_o;
+    assign idu_pred_jalr_eff    = dbg_in_progbuf ? 1'b0 : if_is_pred_jalr_o;
+    assign idu_pred_taken_eff   = dbg_in_progbuf ? 1'b0 : if_pred_taken_o;
 
+    // -------------------------------------------------------------------------
+    // 子模块例化：IFU / CTRL / GPR / CSR / IDU / Dispatch / EXU / Router / WBU
+    // -------------------------------------------------------------------------
     // IFU模块例化
     ifu #(
         .PIPELINE_STAGES           (PIPELINE_STAGES),
@@ -1553,14 +1592,9 @@ module core_top #(
 
     );
 
-    // 发射级 DTCM 提前读与路由器复用连线
-    logic                        exu_lsu_early_dtcm_ready;
-    logic                        dispatch_dtcm_early_re;
-    logic [`DTCM_ADDR_WIDTH-1:0] dispatch_dtcm_early_raddr;
-    logic                        router_dtcm_re;
-    logic [`DTCM_ADDR_WIDTH-1:0] router_dtcm_raddr;
-    logic                        router_dtcm_re_q;
-
+    // -------------------------------------------------------------------------
+    // 时序逻辑与连续赋值：发射级 DTCM 提前读路由控制（打拍信号）
+    // -------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             router_dtcm_re_q <= 1'b0;
@@ -2090,6 +2124,9 @@ module core_top #(
         .csr_waddr_o(wbu_csr_waddr_o)
     );
 
+    // -------------------------------------------------------------------------
+    // 输出连续赋值：外部 CLINT 与原子忙状态接口
+    // -------------------------------------------------------------------------
     assign clint_inst_addr_o     = dispatch_inst_addr_o;
     assign clint_inst_data_o     = dispatch_inst_o;
     assign clint_inst_valid_o    = inst_clint_valid;
@@ -2112,3 +2149,5 @@ module core_top #(
     // 定义原子操作忙信号 - 使用dispatch提供的HDU原子锁信号
     assign atom_opt_busy = dispatch_long_inst_atom_lock_o | exu_mem_store_busy_o;
 endmodule
+
+`default_nettype wire

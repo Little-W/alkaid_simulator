@@ -30,6 +30,8 @@
 //           根据执行单元（EXU）、中断控制器（CLINT）、冒险检测单元（HDU）
 //           与指令保留栈（IRS）请求，生成全局 PC 重定向、冲刷与各级停顿信号。
 // ============================================================================
+`default_nettype none
+
 module ctrl #(
     parameter int PIPELINE_STAGES = 5   // 流水线级数（3/4/5）
 ) (
@@ -77,3 +79,5 @@ module ctrl #(
     end
 
 endmodule
+
+`default_nettype wire

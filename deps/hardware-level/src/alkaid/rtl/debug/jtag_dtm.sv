@@ -22,6 +22,7 @@
  SOFTWARE.
  */
 
+`default_nettype none
 `include "defines.svh"
 
 // ============================================================================
@@ -57,11 +58,11 @@ module jtag_dtm #(
     input  wire [1:0]        dmi_resp_op_i
 );
 
-    // ------------------------------------------------------------------------
-    // 1. 常量与 TAP 状态机编码
-    // ------------------------------------------------------------------------
-    localparam int IR_BITS      = 5;
-    localparam int DMI_SHIFT_W  = ABITS + 32 + 2; // 7 + 32 + 2 = 41 位
+    // ========================================================================
+    // 1. 常量与 IEEE 1149.1 TAP 状态机编码
+    // ========================================================================
+    localparam int IR_BITS     = 5;
+    localparam int DMI_SHIFT_W = ABITS + 32 + 2; // 7 + 32 + 2 = 41 位
 
     localparam logic [IR_BITS-1:0] IR_IDCODE = 5'h01;
     localparam logic [IR_BITS-1:0] IR_DTMCS  = 5'h10;
@@ -94,9 +95,9 @@ module jtag_dtm #(
         TAP_UPDATE_IR        = 4'hF
     } tap_state_e;
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // 2. JTAG 输入引脚同步与 TCK 边沿检测（单时钟域，零 negedge clk）
-    // ------------------------------------------------------------------------
+    // ========================================================================
     logic [2:0] tck_sync_q;
     logic [1:0] tms_sync_q;
     logic [1:0] tdi_sync_q;
@@ -128,9 +129,9 @@ module jtag_dtm #(
     assign tdi_s    = tdi_sync_q[1];
     assign trst_n_s = trst_n_sync_q[1];
 
-    // ------------------------------------------------------------------------
-    // 3. TAP 状态机与 IR/DR 移位寄存器
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 3. TAP 状态机、IR/DR 移位寄存器与 DMI 事务寄存器
+    // ========================================================================
     tap_state_e             tap_state_q;
     tap_state_e             tap_state_d;
     logic [IR_BITS-1:0]     ir_reg_q;
@@ -161,7 +162,7 @@ module jtag_dtm #(
         4'd1              // version[3:0] = 1 (v0.13)
     };
 
-    // TAP 次态组合逻辑
+    // TAP 次态组合逻辑（按 IEEE 1149.1 标准状态转移图译码）
     always_comb begin
         tap_state_d = tap_state_q;
         case (tap_state_q)
@@ -185,7 +186,9 @@ module jtag_dtm #(
         endcase
     end
 
-    // TAP 主时序与 DMI 事务调度
+    // ========================================================================
+    // 4. TAP 主时序与 DMI 事务调度
+    // ========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             tap_state_q      <= TAP_TEST_LOGIC_RESET;
@@ -331,6 +334,9 @@ module jtag_dtm #(
         end
     end
 
+    // ========================================================================
+    // 5. 输出端口连接
+    // ========================================================================
     assign jtag_tdo_o      = tdo_q;
     assign dmi_req_valid_o = dmi_req_valid_q;
     assign dmi_req_addr_o  = dmi_req_addr_q;
@@ -338,3 +344,5 @@ module jtag_dtm #(
     assign dmi_req_op_o    = dmi_req_op_q;
 
 endmodule
+
+`default_nettype wire

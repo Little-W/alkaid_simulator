@@ -22,6 +22,8 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
 // -----------------------------------------------------------------------------
@@ -535,7 +537,9 @@ module axi_interconnect #(
     // 可选 NPU 接口遵循原生 64 位 AXI 数据契约，禁止在 32 位总线上静默截断
     generate
         if (ENABLE_NPU_AXI && (C_AXI_DATA_WIDTH != 64)) begin : gen_npu_width_error
-            initial $fatal(1, "ENABLE_NPU_AXI requires C_AXI_DATA_WIDTH=64; add an explicit AXI width converter for a 32-bit fabric");
+            initial $fatal(1, "%s%s",
+                "ENABLE_NPU_AXI requires C_AXI_DATA_WIDTH=64; ",
+                "add an explicit AXI width converter for a 32-bit fabric");
         end
         if (ENABLE_DDR_SIM && (C_AXI_ADDR_WIDTH != 64)) begin : gen_ddr_address_width_error
             initial $fatal(1, "ENABLE_DDR_SIM requires a 64-bit physical-address fabric");
@@ -645,100 +649,100 @@ module axi_interconnect #(
     // -------------------------------------------------------------------------
     // 可选主端入口缓存与乒乓寄存器隔离
     // -------------------------------------------------------------------------
-    wire [C_AXI_ID_WIDTH-1:0]   m0_fabric_axi_arid, m0_fabric_axi_rid;
-    wire [C_AXI_ADDR_WIDTH-1:0] m0_fabric_axi_araddr;
-    wire [7:0]                  m0_fabric_axi_arlen;
-    wire [2:0]                  m0_fabric_axi_arsize, m0_fabric_axi_arprot;
-    wire [1:0]                  m0_fabric_axi_arburst;
-    wire                        m0_fabric_axi_arlock;
-    wire [3:0]                  m0_fabric_axi_arcache, m0_fabric_axi_arqos;
-    wire                        m0_fabric_axi_arvalid, m0_fabric_axi_arready;
-    wire [C_AXI_DATA_WIDTH-1:0] m0_fabric_axi_rdata;
-    wire [1:0]                  m0_fabric_axi_rresp;
-    wire                        m0_fabric_axi_rlast, m0_fabric_axi_rvalid, m0_fabric_axi_rready;
+    logic [C_AXI_ID_WIDTH-1:0]   m0_fabric_axi_arid, m0_fabric_axi_rid;
+    logic [C_AXI_ADDR_WIDTH-1:0] m0_fabric_axi_araddr;
+    logic [7:0]                  m0_fabric_axi_arlen;
+    logic [2:0]                  m0_fabric_axi_arsize, m0_fabric_axi_arprot;
+    logic [1:0]                  m0_fabric_axi_arburst;
+    logic                        m0_fabric_axi_arlock;
+    logic [3:0]                  m0_fabric_axi_arcache, m0_fabric_axi_arqos;
+    logic                        m0_fabric_axi_arvalid, m0_fabric_axi_arready;
+    logic [C_AXI_DATA_WIDTH-1:0] m0_fabric_axi_rdata;
+    logic [1:0]                  m0_fabric_axi_rresp;
+    logic                        m0_fabric_axi_rlast, m0_fabric_axi_rvalid, m0_fabric_axi_rready;
 
-    wire [C_AXI_ID_WIDTH-1:0]       m1_cache_axi_awid, m1_cache_axi_bid;
-    wire [C_AXI_ADDR_WIDTH-1:0]     m1_cache_axi_awaddr;
-    wire [7:0]                      m1_cache_axi_awlen;
-    wire [2:0]                      m1_cache_axi_awsize, m1_cache_axi_awprot;
-    wire [1:0]                      m1_cache_axi_awburst;
-    wire                            m1_cache_axi_awlock;
-    wire [3:0]                      m1_cache_axi_awcache, m1_cache_axi_awqos;
-    wire                            m1_cache_axi_awvalid, m1_cache_axi_awready;
-    wire [C_AXI_DATA_WIDTH-1:0]     m1_cache_axi_wdata;
-    wire [(C_AXI_DATA_WIDTH/8)-1:0] m1_cache_axi_wstrb;
-    wire                            m1_cache_axi_wlast, m1_cache_axi_wvalid, m1_cache_axi_wready;
-    wire [1:0]                      m1_cache_axi_bresp;
-    wire                            m1_cache_axi_bvalid, m1_cache_axi_bready;
-    wire [C_AXI_ID_WIDTH-1:0]       m1_cache_axi_arid, m1_cache_axi_rid;
-    wire [C_AXI_ADDR_WIDTH-1:0]     m1_cache_axi_araddr;
-    wire [7:0]                      m1_cache_axi_arlen;
-    wire [2:0]                      m1_cache_axi_arsize, m1_cache_axi_arprot;
-    wire [1:0]                      m1_cache_axi_arburst;
-    wire                            m1_cache_axi_arlock;
-    wire [3:0]                      m1_cache_axi_arcache, m1_cache_axi_arqos;
-    wire                            m1_cache_axi_arvalid, m1_cache_axi_arready;
-    wire [C_AXI_DATA_WIDTH-1:0]     m1_cache_axi_rdata;
-    wire [1:0]                      m1_cache_axi_rresp;
-    wire                            m1_cache_axi_rlast, m1_cache_axi_rvalid, m1_cache_axi_rready;
+    logic [C_AXI_ID_WIDTH-1:0]       m1_cache_axi_awid, m1_cache_axi_bid;
+    logic [C_AXI_ADDR_WIDTH-1:0]     m1_cache_axi_awaddr;
+    logic [7:0]                      m1_cache_axi_awlen;
+    logic [2:0]                      m1_cache_axi_awsize, m1_cache_axi_awprot;
+    logic [1:0]                      m1_cache_axi_awburst;
+    logic                            m1_cache_axi_awlock;
+    logic [3:0]                      m1_cache_axi_awcache, m1_cache_axi_awqos;
+    logic                            m1_cache_axi_awvalid, m1_cache_axi_awready;
+    logic [C_AXI_DATA_WIDTH-1:0]     m1_cache_axi_wdata;
+    logic [(C_AXI_DATA_WIDTH/8)-1:0] m1_cache_axi_wstrb;
+    logic                            m1_cache_axi_wlast, m1_cache_axi_wvalid, m1_cache_axi_wready;
+    logic [1:0]                      m1_cache_axi_bresp;
+    logic                            m1_cache_axi_bvalid, m1_cache_axi_bready;
+    logic [C_AXI_ID_WIDTH-1:0]       m1_cache_axi_arid, m1_cache_axi_rid;
+    logic [C_AXI_ADDR_WIDTH-1:0]     m1_cache_axi_araddr;
+    logic [7:0]                      m1_cache_axi_arlen;
+    logic [2:0]                      m1_cache_axi_arsize, m1_cache_axi_arprot;
+    logic [1:0]                      m1_cache_axi_arburst;
+    logic                            m1_cache_axi_arlock;
+    logic [3:0]                      m1_cache_axi_arcache, m1_cache_axi_arqos;
+    logic                            m1_cache_axi_arvalid, m1_cache_axi_arready;
+    logic [C_AXI_DATA_WIDTH-1:0]     m1_cache_axi_rdata;
+    logic [1:0]                      m1_cache_axi_rresp;
+    logic                            m1_cache_axi_rlast, m1_cache_axi_rvalid, m1_cache_axi_rready;
 
-    wire [C_AXI_ID_WIDTH-1:0]       m1_fabric_axi_awid, m1_fabric_axi_bid;
-    wire [C_AXI_ADDR_WIDTH-1:0]     m1_fabric_axi_awaddr;
-    wire [7:0]                      m1_fabric_axi_awlen;
-    wire [2:0]                      m1_fabric_axi_awsize, m1_fabric_axi_awprot;
-    wire [1:0]                      m1_fabric_axi_awburst;
-    wire                            m1_fabric_axi_awlock;
-    wire [3:0]                      m1_fabric_axi_awcache, m1_fabric_axi_awqos;
-    wire                            m1_fabric_axi_awvalid, m1_fabric_axi_awready;
-    wire [C_AXI_DATA_WIDTH-1:0]     m1_fabric_axi_wdata;
-    wire [(C_AXI_DATA_WIDTH/8)-1:0] m1_fabric_axi_wstrb;
-    wire                            m1_fabric_axi_wlast, m1_fabric_axi_wvalid, m1_fabric_axi_wready;
-    wire [1:0]                      m1_fabric_axi_bresp;
-    wire                            m1_fabric_axi_bvalid, m1_fabric_axi_bready;
-    wire [C_AXI_ID_WIDTH-1:0]       m1_fabric_axi_arid, m1_fabric_axi_rid;
-    wire [C_AXI_ADDR_WIDTH-1:0]     m1_fabric_axi_araddr;
-    wire [7:0]                      m1_fabric_axi_arlen;
-    wire [2:0]                      m1_fabric_axi_arsize, m1_fabric_axi_arprot;
-    wire [1:0]                      m1_fabric_axi_arburst;
-    wire                            m1_fabric_axi_arlock;
-    wire [3:0]                      m1_fabric_axi_arcache, m1_fabric_axi_arqos;
-    wire                            m1_fabric_axi_arvalid, m1_fabric_axi_arready;
-    wire [C_AXI_DATA_WIDTH-1:0]     m1_fabric_axi_rdata;
-    wire [1:0]                      m1_fabric_axi_rresp;
-    wire                            m1_fabric_axi_rlast, m1_fabric_axi_rvalid, m1_fabric_axi_rready;
+    logic [C_AXI_ID_WIDTH-1:0]       m1_fabric_axi_awid, m1_fabric_axi_bid;
+    logic [C_AXI_ADDR_WIDTH-1:0]     m1_fabric_axi_awaddr;
+    logic [7:0]                      m1_fabric_axi_awlen;
+    logic [2:0]                      m1_fabric_axi_awsize, m1_fabric_axi_awprot;
+    logic [1:0]                      m1_fabric_axi_awburst;
+    logic                            m1_fabric_axi_awlock;
+    logic [3:0]                      m1_fabric_axi_awcache, m1_fabric_axi_awqos;
+    logic                            m1_fabric_axi_awvalid, m1_fabric_axi_awready;
+    logic [C_AXI_DATA_WIDTH-1:0]     m1_fabric_axi_wdata;
+    logic [(C_AXI_DATA_WIDTH/8)-1:0] m1_fabric_axi_wstrb;
+    logic                            m1_fabric_axi_wlast, m1_fabric_axi_wvalid, m1_fabric_axi_wready;
+    logic [1:0]                      m1_fabric_axi_bresp;
+    logic                            m1_fabric_axi_bvalid, m1_fabric_axi_bready;
+    logic [C_AXI_ID_WIDTH-1:0]       m1_fabric_axi_arid, m1_fabric_axi_rid;
+    logic [C_AXI_ADDR_WIDTH-1:0]     m1_fabric_axi_araddr;
+    logic [7:0]                      m1_fabric_axi_arlen;
+    logic [2:0]                      m1_fabric_axi_arsize, m1_fabric_axi_arprot;
+    logic [1:0]                      m1_fabric_axi_arburst;
+    logic                            m1_fabric_axi_arlock;
+    logic [3:0]                      m1_fabric_axi_arcache, m1_fabric_axi_arqos;
+    logic                            m1_fabric_axi_arvalid, m1_fabric_axi_arready;
+    logic [C_AXI_DATA_WIDTH-1:0]     m1_fabric_axi_rdata;
+    logic [1:0]                      m1_fabric_axi_rresp;
+    logic                            m1_fabric_axi_rlast, m1_fabric_axi_rvalid, m1_fabric_axi_rready;
 
     // 各从端内部链路与外部端口之间统一通过五通道 AXI4-Full 乒乓边界隔离
 `define ALKAID_DECLARE_AXI_LINK(PREFIX) \
-    wire [C_AXI_ID_WIDTH-1:0] PREFIX``_AWID; \
-    wire [C_AXI_ADDR_WIDTH-1:0] PREFIX``_AWADDR; \
-    wire [7:0] PREFIX``_AWLEN; \
-    wire [2:0] PREFIX``_AWSIZE; \
-    wire [1:0] PREFIX``_AWBURST; \
-    wire PREFIX``_AWLOCK; \
-    wire [3:0] PREFIX``_AWCACHE; \
-    wire [2:0] PREFIX``_AWPROT; \
-    wire [3:0] PREFIX``_AWQOS; \
-    wire PREFIX``_AWVALID, PREFIX``_AWREADY; \
-    wire [C_AXI_DATA_WIDTH-1:0] PREFIX``_WDATA; \
-    wire [(C_AXI_DATA_WIDTH/8)-1:0] PREFIX``_WSTRB; \
-    wire PREFIX``_WLAST, PREFIX``_WVALID, PREFIX``_WREADY; \
-    wire [C_AXI_ID_WIDTH-1:0] PREFIX``_BID; \
-    wire [1:0] PREFIX``_BRESP; \
-    wire PREFIX``_BVALID, PREFIX``_BREADY; \
-    wire [C_AXI_ID_WIDTH-1:0] PREFIX``_ARID; \
-    wire [C_AXI_ADDR_WIDTH-1:0] PREFIX``_ARADDR; \
-    wire [7:0] PREFIX``_ARLEN; \
-    wire [2:0] PREFIX``_ARSIZE; \
-    wire [1:0] PREFIX``_ARBURST; \
-    wire PREFIX``_ARLOCK; \
-    wire [3:0] PREFIX``_ARCACHE; \
-    wire [2:0] PREFIX``_ARPROT; \
-    wire [3:0] PREFIX``_ARQOS; \
-    wire PREFIX``_ARVALID, PREFIX``_ARREADY; \
-    wire [C_AXI_ID_WIDTH-1:0] PREFIX``_RID; \
-    wire [C_AXI_DATA_WIDTH-1:0] PREFIX``_RDATA; \
-    wire [1:0] PREFIX``_RRESP; \
-    wire PREFIX``_RLAST, PREFIX``_RVALID, PREFIX``_RREADY;
+    logic [C_AXI_ID_WIDTH-1:0] PREFIX``_AWID; \
+    logic [C_AXI_ADDR_WIDTH-1:0] PREFIX``_AWADDR; \
+    logic [7:0] PREFIX``_AWLEN; \
+    logic [2:0] PREFIX``_AWSIZE; \
+    logic [1:0] PREFIX``_AWBURST; \
+    logic PREFIX``_AWLOCK; \
+    logic [3:0] PREFIX``_AWCACHE; \
+    logic [2:0] PREFIX``_AWPROT; \
+    logic [3:0] PREFIX``_AWQOS; \
+    logic PREFIX``_AWVALID, PREFIX``_AWREADY; \
+    logic [C_AXI_DATA_WIDTH-1:0] PREFIX``_WDATA; \
+    logic [(C_AXI_DATA_WIDTH/8)-1:0] PREFIX``_WSTRB; \
+    logic PREFIX``_WLAST, PREFIX``_WVALID, PREFIX``_WREADY; \
+    logic [C_AXI_ID_WIDTH-1:0] PREFIX``_BID; \
+    logic [1:0] PREFIX``_BRESP; \
+    logic PREFIX``_BVALID, PREFIX``_BREADY; \
+    logic [C_AXI_ID_WIDTH-1:0] PREFIX``_ARID; \
+    logic [C_AXI_ADDR_WIDTH-1:0] PREFIX``_ARADDR; \
+    logic [7:0] PREFIX``_ARLEN; \
+    logic [2:0] PREFIX``_ARSIZE; \
+    logic [1:0] PREFIX``_ARBURST; \
+    logic PREFIX``_ARLOCK; \
+    logic [3:0] PREFIX``_ARCACHE; \
+    logic [2:0] PREFIX``_ARPROT; \
+    logic [3:0] PREFIX``_ARQOS; \
+    logic PREFIX``_ARVALID, PREFIX``_ARREADY; \
+    logic [C_AXI_ID_WIDTH-1:0] PREFIX``_RID; \
+    logic [C_AXI_DATA_WIDTH-1:0] PREFIX``_RDATA; \
+    logic [1:0] PREFIX``_RRESP; \
+    logic PREFIX``_RLAST, PREFIX``_RVALID, PREFIX``_RREADY;
 
     `ALKAID_DECLARE_AXI_LINK(sram_xbar_axi)
     `ALKAID_DECLARE_AXI_LINK(bootrom_xbar_axi)
@@ -805,20 +809,22 @@ module axi_interconnect #(
     // 默认配置不生成 ICache；启用后仅缓存统一总线 SRAM（BootROM 自动旁路）
     generate
         if (ENABLE_ICACHE) begin : gen_m0_icache
-            wire [C_AXI_ID_WIDTH-1:0]   m0_cache_axi_arid, m0_cache_axi_rid;
-            wire [C_AXI_ADDR_WIDTH-1:0] m0_cache_axi_araddr;
-            wire [7:0]                  m0_cache_axi_arlen;
-            wire [2:0]                  m0_cache_axi_arsize, m0_cache_axi_arprot;
-            wire [1:0]                  m0_cache_axi_arburst;
-            wire                        m0_cache_axi_arlock;
-            wire [3:0]                  m0_cache_axi_arcache, m0_cache_axi_arqos;
-            wire                        m0_cache_axi_arvalid, m0_cache_axi_arready;
-            wire [C_AXI_DATA_WIDTH-1:0] m0_cache_axi_rdata;
-            wire [                 1:0] m0_cache_axi_rresp;
-            wire                        m0_cache_axi_rlast, m0_cache_axi_rvalid, m0_cache_axi_rready;
+            logic [C_AXI_ID_WIDTH-1:0]   m0_cache_axi_arid, m0_cache_axi_rid;
+            logic [C_AXI_ADDR_WIDTH-1:0] m0_cache_axi_araddr;
+            logic [7:0]                  m0_cache_axi_arlen;
+            logic [2:0]                  m0_cache_axi_arsize, m0_cache_axi_arprot;
+            logic [1:0]                  m0_cache_axi_arburst;
+            logic                        m0_cache_axi_arlock;
+            logic [3:0]                  m0_cache_axi_arcache, m0_cache_axi_arqos;
+            logic                        m0_cache_axi_arvalid, m0_cache_axi_arready;
+            logic [C_AXI_DATA_WIDTH-1:0] m0_cache_axi_rdata;
+            logic [                 1:0] m0_cache_axi_rresp;
+            logic                        m0_cache_axi_rlast, m0_cache_axi_rvalid, m0_cache_axi_rready;
 
             // 当 M1 写地址落入统一总线 SRAM 窗口时立即失效 ICache，避免取到陈旧指令
-            wire m0_icache_invalidate =
+            logic m0_icache_invalidate;
+
+            assign m0_icache_invalidate = 
                 m1_fabric_axi_awvalid &&
                 (m1_fabric_axi_awaddr[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L] ==
                  SRAM_BASE_ADDR_L[C_AXI_ADDR_WIDTH-1:SRAM_ADDR_WIDTH_L]);
@@ -1098,7 +1104,7 @@ module axi_interconnect #(
     );
 
     // -------------------------------------------------------------------------
-    // 地址窗口分组预译码：M0（SRAM / BootROM / DECERR）、M1（10 路从端）、M2（SRAM / DTCM）
+    // 静态地址译码：M0（SRAM / BootROM / DECERR）、M1（10 路从端 / DECERR）、M2（SRAM / DTCM）
     // -------------------------------------------------------------------------
     // 将 [31:0] 按 6-bit 分组平衡比较，使 12~20 位前缀比较稳定收敛至 2 级 LUT6；
     // 当 C_AXI_ADDR_WIDTH > 32（RV64）时自动校验高 32 位前缀，保持 RV32/RV64 统一无告警。
@@ -1126,199 +1132,251 @@ module axi_interconnect #(
     endfunction
 
     // M0（取指只读主端）读地址窗口译码
-    wire is_m0_sram_r    = addr_match_window(m0_fabric_axi_araddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
-    wire is_m0_bootrom_r = addr_match_window(m0_fabric_axi_araddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
-    wire is_m0_decerr_r  = !is_m0_sram_r && !is_m0_bootrom_r;
+    logic is_m0_sram_r;
+    logic is_m0_bootrom_r;
+    logic is_m0_decerr_r;
+
+    assign is_m0_sram_r    = addr_match_window(m0_fabric_axi_araddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
+    assign is_m0_bootrom_r = addr_match_window(m0_fabric_axi_araddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
+    assign is_m0_decerr_r  = !is_m0_sram_r && !is_m0_bootrom_r;
 
     // M1（数据与系统读写主端）读地址窗口译码
-    wire is_m1_sram_r    = addr_match_window(m1_fabric_axi_araddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
-    wire is_m1_bootrom_r = addr_match_window(m1_fabric_axi_araddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
-    wire is_m1_itcm_r    = addr_match_window(m1_fabric_axi_araddr, ITCM_BASE_ADDR_L,    ITCM_ADDR_WIDTH_L);
-    wire is_m1_dtcm_r    = addr_match_window(m1_fabric_axi_araddr, DTCM_BASE_ADDR_L,    DTCM_ADDR_WIDTH_L);
-    wire is_m1_dm_r      = ENABLE_DM_AXI && HAS_DM_L &&
+    logic is_m1_sram_r;
+    logic is_m1_bootrom_r;
+    logic is_m1_itcm_r;
+    logic is_m1_dtcm_r;
+    logic is_m1_dm_r;
+    logic is_m1_apb_r;
+    logic is_m1_clint_r;
+    logic is_m1_plic_r;
+    logic is_m1_npu_r;
+    logic is_m1_ddr_r;
+    logic is_m1_decerr_r;
+
+    assign is_m1_sram_r    = addr_match_window(m1_fabric_axi_araddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
+    assign is_m1_bootrom_r = addr_match_window(m1_fabric_axi_araddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
+    assign is_m1_itcm_r    = addr_match_window(m1_fabric_axi_araddr, ITCM_BASE_ADDR_L,    ITCM_ADDR_WIDTH_L);
+    assign is_m1_dtcm_r    = addr_match_window(m1_fabric_axi_araddr, DTCM_BASE_ADDR_L,    DTCM_ADDR_WIDTH_L);
+    assign is_m1_dm_r      = ENABLE_DM_AXI && HAS_DM_L &&
                            addr_match_window(m1_fabric_axi_araddr, DM_BASE_ADDR_L,      DM_ADDR_WIDTH_L);
-    wire is_m1_apb_r     = addr_match_window(m1_fabric_axi_araddr, APB_BASE_ADDR_L,     APB_ADDR_WIDTH_L);
-    wire is_m1_clint_r   = addr_match_window(m1_fabric_axi_araddr, CLINT_BASE_ADDR_L,   CLINT_ADDR_WIDTH_L);
-    wire is_m1_plic_r    = addr_match_window(m1_fabric_axi_araddr, PLIC_BASE_ADDR_L,    PLIC_ADDR_WIDTH_L);
-    wire is_m1_npu_r     = ENABLE_NPU_AXI &&
+    assign is_m1_apb_r     = addr_match_window(m1_fabric_axi_araddr, APB_BASE_ADDR_L,     APB_ADDR_WIDTH_L);
+    assign is_m1_clint_r   = addr_match_window(m1_fabric_axi_araddr, CLINT_BASE_ADDR_L,   CLINT_ADDR_WIDTH_L);
+    assign is_m1_plic_r    = addr_match_window(m1_fabric_axi_araddr, PLIC_BASE_ADDR_L,    PLIC_ADDR_WIDTH_L);
+    assign is_m1_npu_r     = ENABLE_NPU_AXI &&
                            addr_match_window(m1_fabric_axi_araddr, NPU_BASE_ADDR,       NPU_ADDR_WIDTH);
-    wire is_m1_ddr_r     = ENABLE_DDR_SIM &&
+    assign is_m1_ddr_r     = ENABLE_DDR_SIM &&
                            (m1_fabric_axi_araddr >= DDR_SIM_BASE_ADDR) &&
                            ((m1_fabric_axi_araddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
-    wire is_m1_decerr_r  = !is_m1_sram_r && !is_m1_bootrom_r && !is_m1_itcm_r &&
+    assign is_m1_decerr_r  = !is_m1_sram_r && !is_m1_bootrom_r && !is_m1_itcm_r &&
                            !is_m1_dtcm_r && !is_m1_dm_r && !is_m1_apb_r &&
                            !is_m1_clint_r && !is_m1_plic_r && !is_m1_npu_r && !is_m1_ddr_r;
 
     // M1（数据与系统读写主端）写地址窗口译码
-    wire is_m1_sram_w    = addr_match_window(m1_fabric_axi_awaddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
-    wire is_m1_bootrom_w = addr_match_window(m1_fabric_axi_awaddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
-    wire is_m1_itcm_w    = addr_match_window(m1_fabric_axi_awaddr, ITCM_BASE_ADDR_L,    ITCM_ADDR_WIDTH_L);
-    wire is_m1_dtcm_w    = addr_match_window(m1_fabric_axi_awaddr, DTCM_BASE_ADDR_L,    DTCM_ADDR_WIDTH_L);
-    wire is_m1_dm_w      = ENABLE_DM_AXI && HAS_DM_L &&
+    logic is_m1_sram_w;
+    logic is_m1_bootrom_w;
+    logic is_m1_itcm_w;
+    logic is_m1_dtcm_w;
+    logic is_m1_dm_w;
+    logic is_m1_apb_w;
+    logic is_m1_clint_w;
+    logic is_m1_plic_w;
+    logic is_m1_npu_w;
+    logic is_m1_ddr_w;
+    logic is_m1_decerr_w;
+
+    assign is_m1_sram_w    = addr_match_window(m1_fabric_axi_awaddr, SRAM_BASE_ADDR_L,    SRAM_ADDR_WIDTH_L);
+    assign is_m1_bootrom_w = addr_match_window(m1_fabric_axi_awaddr, BOOTROM_BASE_ADDR_L, BOOTROM_ADDR_WIDTH_L);
+    assign is_m1_itcm_w    = addr_match_window(m1_fabric_axi_awaddr, ITCM_BASE_ADDR_L,    ITCM_ADDR_WIDTH_L);
+    assign is_m1_dtcm_w    = addr_match_window(m1_fabric_axi_awaddr, DTCM_BASE_ADDR_L,    DTCM_ADDR_WIDTH_L);
+    assign is_m1_dm_w      = ENABLE_DM_AXI && HAS_DM_L &&
                            addr_match_window(m1_fabric_axi_awaddr, DM_BASE_ADDR_L,      DM_ADDR_WIDTH_L);
-    wire is_m1_apb_w     = addr_match_window(m1_fabric_axi_awaddr, APB_BASE_ADDR_L,     APB_ADDR_WIDTH_L);
-    wire is_m1_clint_w   = addr_match_window(m1_fabric_axi_awaddr, CLINT_BASE_ADDR_L,   CLINT_ADDR_WIDTH_L);
-    wire is_m1_plic_w    = addr_match_window(m1_fabric_axi_awaddr, PLIC_BASE_ADDR_L,    PLIC_ADDR_WIDTH_L);
-    wire is_m1_npu_w     = ENABLE_NPU_AXI &&
+    assign is_m1_apb_w     = addr_match_window(m1_fabric_axi_awaddr, APB_BASE_ADDR_L,     APB_ADDR_WIDTH_L);
+    assign is_m1_clint_w   = addr_match_window(m1_fabric_axi_awaddr, CLINT_BASE_ADDR_L,   CLINT_ADDR_WIDTH_L);
+    assign is_m1_plic_w    = addr_match_window(m1_fabric_axi_awaddr, PLIC_BASE_ADDR_L,    PLIC_ADDR_WIDTH_L);
+    assign is_m1_npu_w     = ENABLE_NPU_AXI &&
                            addr_match_window(m1_fabric_axi_awaddr, NPU_BASE_ADDR,       NPU_ADDR_WIDTH);
-    wire is_m1_ddr_w     = ENABLE_DDR_SIM &&
+    assign is_m1_ddr_w     = ENABLE_DDR_SIM &&
                            (m1_fabric_axi_awaddr >= DDR_SIM_BASE_ADDR) &&
                            ((m1_fabric_axi_awaddr - DDR_SIM_BASE_ADDR) < DDR_SIM_SIZE_BYTES);
-    wire is_m1_decerr_w  = !is_m1_sram_w && !is_m1_bootrom_w && !is_m1_itcm_w &&
+    assign is_m1_decerr_w  = !is_m1_sram_w && !is_m1_bootrom_w && !is_m1_itcm_w &&
                            !is_m1_dtcm_w && !is_m1_dm_w && !is_m1_apb_w &&
                            !is_m1_clint_w && !is_m1_plic_w && !is_m1_npu_w && !is_m1_ddr_w;
 
     // M2（NPU DMA 主端）读/写地址窗口译码（仅访问 SRAM 与 DTCM）
-    wire is_m2_sram_r    = ENABLE_NPU_AXI &&
+    logic is_m2_sram_r;
+    logic is_m2_sram_w;
+    logic is_m2_dtcm_r;
+    logic is_m2_dtcm_w;
+
+    assign is_m2_sram_r    = ENABLE_NPU_AXI &&
                            addr_match_window(M2_AXI_ARADDR, SRAM_BASE_ADDR_L, SRAM_ADDR_WIDTH_L);
-    wire is_m2_sram_w    = ENABLE_NPU_AXI &&
+    assign is_m2_sram_w    = ENABLE_NPU_AXI &&
                            addr_match_window(M2_AXI_AWADDR, SRAM_BASE_ADDR_L, SRAM_ADDR_WIDTH_L);
-    wire is_m2_dtcm_r    = ENABLE_NPU_AXI &&
+    assign is_m2_dtcm_r    = ENABLE_NPU_AXI &&
                            addr_match_window(M2_AXI_ARADDR, DTCM_BASE_ADDR_L, DTCM_ADDR_WIDTH_L);
-    wire is_m2_dtcm_w    = ENABLE_NPU_AXI &&
+    assign is_m2_dtcm_w    = ENABLE_NPU_AXI &&
                            addr_match_window(M2_AXI_AWADDR, DTCM_BASE_ADDR_L, DTCM_ADDR_WIDTH_L);
 
     // -------------------------------------------------------------------------
     // 请求、授权与选择信号声明
     // -------------------------------------------------------------------------
-    wire m0_has_sram_ar_req;
-    wire m0_has_bootrom_ar_req;
-    wire m0_sram_ar_grant;
-    wire m0_bootrom_ar_grant;
-    wire m0_decerr_ar_grant;
+    logic m0_has_sram_ar_req;
+    logic m0_has_bootrom_ar_req;
+    logic m0_sram_ar_grant;
+    logic m0_bootrom_ar_grant;
+    logic m0_decerr_ar_grant;
 
-    wire m1_has_sram_ar_req;
-    wire m1_has_bootrom_ar_req;
-    wire m1_has_itcm_ar_req;
-    wire m1_has_dtcm_ar_req;
-    wire m1_has_dm_ar_req;
-    wire m1_has_apb_ar_req;
-    wire m1_has_clint_ar_req;
-    wire m1_has_plic_ar_req;
-    wire m1_has_npu_ar_req;
-    wire m1_has_ddr_ar_req;
+    logic m1_has_sram_ar_req;
+    logic m1_has_bootrom_ar_req;
+    logic m1_has_itcm_ar_req;
+    logic m1_has_dtcm_ar_req;
+    logic m1_has_dm_ar_req;
+    logic m1_has_apb_ar_req;
+    logic m1_has_clint_ar_req;
+    logic m1_has_plic_ar_req;
+    logic m1_has_npu_ar_req;
+    logic m1_has_ddr_ar_req;
 
-    wire m1_sram_ar_grant;
-    wire m1_bootrom_ar_grant;
-    wire m1_itcm_ar_grant;
-    wire m1_dtcm_ar_grant;
-    wire m1_dm_ar_grant;
-    wire m1_apb_ar_grant;
-    wire m1_clint_ar_grant;
-    wire m1_plic_ar_grant;
-    wire m1_npu_ar_grant;
-    wire m1_ddr_ar_grant;
-    wire m1_decerr_ar_grant;
+    logic m1_sram_ar_grant;
+    logic m1_bootrom_ar_grant;
+    logic m1_itcm_ar_grant;
+    logic m1_dtcm_ar_grant;
+    logic m1_dm_ar_grant;
+    logic m1_apb_ar_grant;
+    logic m1_clint_ar_grant;
+    logic m1_plic_ar_grant;
+    logic m1_npu_ar_grant;
+    logic m1_ddr_ar_grant;
+    logic m1_decerr_ar_grant;
 
-    wire m0_select_sram_r;
-    wire m0_select_bootrom_r;
-    wire m1_select_sram_r;
-    wire m1_select_sram_r_ctrl;
-    wire m1_select_bootrom_r;
-    wire m1_select_itcm_r;
-    wire m1_select_dtcm_r;
-    wire m1_select_dm_r;
-    wire m1_select_apb_r;
-    wire m1_select_clint_r;
-    wire m1_select_plic_r;
-    wire m1_select_npu_r;
-    wire m1_select_ddr_r;
+    logic m0_select_sram_r;
+    logic m0_select_bootrom_r;
+    logic m1_select_sram_r;
+    logic m1_select_sram_r_ctrl;
+    logic m1_select_bootrom_r;
+    logic m1_select_itcm_r;
+    logic m1_select_dtcm_r;
+    logic m1_select_dm_r;
+    logic m1_select_apb_r;
+    logic m1_select_clint_r;
+    logic m1_select_plic_r;
+    logic m1_select_npu_r;
+    logic m1_select_ddr_r;
 
-    wire m0_sram_rready;
-    wire m0_bootrom_rready;
-    wire m1_sram_rready;
-    wire m1_bootrom_rready;
-    wire m1_itcm_rready;
-    wire m1_dtcm_rready;
-    wire m1_dm_rready;
-    wire m1_apb_rready;
-    wire m1_clint_rready;
-    wire m1_plic_rready;
-    wire m1_npu_rready;
-    wire m1_ddr_rready;
+    logic m0_sram_rready;
+    logic m0_bootrom_rready;
+    logic m1_sram_rready;
+    logic m1_bootrom_rready;
+    logic m1_itcm_rready;
+    logic m1_dtcm_rready;
+    logic m1_dm_rready;
+    logic m1_apb_rready;
+    logic m1_clint_rready;
+    logic m1_plic_rready;
+    logic m1_npu_rready;
+    logic m1_ddr_rready;
 
-    wire m1_has_sram_aw_req;
-    wire m1_has_bootrom_aw_req;
-    wire m1_has_itcm_aw_req;
-    wire m1_has_dtcm_aw_req;
-    wire m1_has_dm_aw_req;
-    wire m1_has_apb_aw_req;
-    wire m1_has_clint_aw_req;
-    wire m1_has_plic_aw_req;
-    wire m1_has_npu_aw_req;
-    wire m1_has_ddr_aw_req;
+    logic m1_has_sram_aw_req;
+    logic m1_has_bootrom_aw_req;
+    logic m1_has_itcm_aw_req;
+    logic m1_has_dtcm_aw_req;
+    logic m1_has_dm_aw_req;
+    logic m1_has_apb_aw_req;
+    logic m1_has_clint_aw_req;
+    logic m1_has_plic_aw_req;
+    logic m1_has_npu_aw_req;
+    logic m1_has_ddr_aw_req;
 
-    wire m1_sram_aw_grant;
-    wire m1_bootrom_aw_grant;
-    wire m1_itcm_aw_grant;
-    wire m1_dtcm_aw_grant;
-    wire m1_dm_aw_grant;
-    wire m1_apb_aw_grant;
-    wire m1_clint_aw_grant;
-    wire m1_plic_aw_grant;
-    wire m1_npu_aw_grant;
-    wire m1_ddr_aw_grant;
-    wire m1_decerr_aw_grant;
+    logic m1_sram_aw_grant;
+    logic m1_bootrom_aw_grant;
+    logic m1_itcm_aw_grant;
+    logic m1_dtcm_aw_grant;
+    logic m1_dm_aw_grant;
+    logic m1_apb_aw_grant;
+    logic m1_clint_aw_grant;
+    logic m1_plic_aw_grant;
+    logic m1_npu_aw_grant;
+    logic m1_ddr_aw_grant;
+    logic m1_decerr_aw_grant;
 
-    wire m1_select_sram_w;
-    wire m1_select_bootrom_w;
-    wire m1_select_itcm_w;
-    wire m1_select_dtcm_w;
-    wire m1_select_dm_w;
-    wire m1_select_apb_w;
-    wire m1_select_clint_w;
-    wire m1_select_plic_w;
-    wire m1_select_npu_w;
-    wire m1_select_ddr_w;
+    logic m1_select_sram_w;
+    logic m1_select_bootrom_w;
+    logic m1_select_itcm_w;
+    logic m1_select_dtcm_w;
+    logic m1_select_dm_w;
+    logic m1_select_apb_w;
+    logic m1_select_clint_w;
+    logic m1_select_plic_w;
+    logic m1_select_npu_w;
+    logic m1_select_ddr_w;
 
-    wire m1_select_sram_b;
-    wire m1_select_bootrom_b;
-    wire m1_select_itcm_b;
-    wire m1_select_dtcm_b;
-    wire m1_select_dm_b;
-    wire m1_select_apb_b;
-    wire m1_select_clint_b;
-    wire m1_select_plic_b;
-    wire m1_select_npu_b;
-    wire m1_select_ddr_b;
+    logic m1_select_sram_b;
+    logic m1_select_bootrom_b;
+    logic m1_select_itcm_b;
+    logic m1_select_dtcm_b;
+    logic m1_select_dm_b;
+    logic m1_select_apb_b;
+    logic m1_select_clint_b;
+    logic m1_select_plic_b;
+    logic m1_select_npu_b;
+    logic m1_select_ddr_b;
 
     // -------------------------------------------------------------------------
     // 在途事务计数器（M0：SRAM/BootROM；M1：10 路从端 R/W/B）
     // -------------------------------------------------------------------------
-    wire [3:0] m0_sram_r_outstanding_cnt;
-    wire [3:0] m0_bootrom_r_outstanding_cnt;
+    logic [3:0] m0_sram_r_outstanding_cnt;
+    logic [3:0] m0_bootrom_r_outstanding_cnt;
 
-    wire [3:0] m1_sram_r_outstanding_cnt;
-    wire [3:0] m1_bootrom_r_outstanding_cnt;
-    wire [3:0] m1_itcm_r_outstanding_cnt;
-    wire [3:0] m1_dtcm_r_outstanding_cnt;
-    wire [3:0] m1_dm_r_outstanding_cnt;
-    wire [3:0] m1_apb_r_outstanding_cnt;
-    wire [3:0] m1_clint_r_outstanding_cnt;
-    wire [3:0] m1_plic_r_outstanding_cnt;
-    wire [3:0] m1_npu_r_outstanding_cnt;
-    wire [3:0] m1_ddr_r_outstanding_cnt;
+    logic [3:0] m1_sram_r_outstanding_cnt;
+    logic [3:0] m1_bootrom_r_outstanding_cnt;
+    logic [3:0] m1_itcm_r_outstanding_cnt;
+    logic [3:0] m1_dtcm_r_outstanding_cnt;
+    logic [3:0] m1_dm_r_outstanding_cnt;
+    logic [3:0] m1_apb_r_outstanding_cnt;
+    logic [3:0] m1_clint_r_outstanding_cnt;
+    logic [3:0] m1_plic_r_outstanding_cnt;
+    logic [3:0] m1_npu_r_outstanding_cnt;
+    logic [3:0] m1_ddr_r_outstanding_cnt;
 
-    wire m0_has_active_sram_r    = m0_sram_r_outstanding_cnt > 0;
-    wire m0_has_active_bootrom_r = m0_bootrom_r_outstanding_cnt > 0;
+    logic m0_has_active_sram_r;
+    logic m0_has_active_bootrom_r;
 
-    wire m1_has_active_sram_r    = m1_sram_r_outstanding_cnt > 0;
-    wire m1_has_active_bootrom_r = m1_bootrom_r_outstanding_cnt > 0;
-    wire m1_has_active_itcm_r    = m1_itcm_r_outstanding_cnt > 0;
-    wire m1_has_active_dtcm_r    = m1_dtcm_r_outstanding_cnt > 0;
-    wire m1_has_active_dm_r      = m1_dm_r_outstanding_cnt > 0;
-    wire m1_has_active_apb_r     = m1_apb_r_outstanding_cnt > 0;
-    wire m1_has_active_clint_r   = m1_clint_r_outstanding_cnt > 0;
-    wire m1_has_active_plic_r    = m1_plic_r_outstanding_cnt > 0;
-    wire m1_has_active_npu_r     = m1_npu_r_outstanding_cnt > 0;
-    wire m1_has_active_ddr_r     = m1_ddr_r_outstanding_cnt > 0;
+    assign m0_has_active_sram_r    = m0_sram_r_outstanding_cnt > 0;
+    assign m0_has_active_bootrom_r = m0_bootrom_r_outstanding_cnt > 0;
+
+    logic m1_has_active_sram_r;
+    logic m1_has_active_bootrom_r;
+    logic m1_has_active_itcm_r;
+    logic m1_has_active_dtcm_r;
+    logic m1_has_active_dm_r;
+    logic m1_has_active_apb_r;
+    logic m1_has_active_clint_r;
+    logic m1_has_active_plic_r;
+    logic m1_has_active_npu_r;
+    logic m1_has_active_ddr_r;
+
+    assign m1_has_active_sram_r    = m1_sram_r_outstanding_cnt > 0;
+    assign m1_has_active_bootrom_r = m1_bootrom_r_outstanding_cnt > 0;
+    assign m1_has_active_itcm_r    = m1_itcm_r_outstanding_cnt > 0;
+    assign m1_has_active_dtcm_r    = m1_dtcm_r_outstanding_cnt > 0;
+    assign m1_has_active_dm_r      = m1_dm_r_outstanding_cnt > 0;
+    assign m1_has_active_apb_r     = m1_apb_r_outstanding_cnt > 0;
+    assign m1_has_active_clint_r   = m1_clint_r_outstanding_cnt > 0;
+    assign m1_has_active_plic_r    = m1_plic_r_outstanding_cnt > 0;
+    assign m1_has_active_npu_r     = m1_npu_r_outstanding_cnt > 0;
+    assign m1_has_active_ddr_r     = m1_ddr_r_outstanding_cnt > 0;
 
     // M0 未命中地址 DECERR 响应状态（单事务串行返回 DECERR，防止总线挂死）
     logic                      m0_decerr_r_active_q;
     logic [C_AXI_ID_WIDTH-1:0] m0_decerr_rid_q;
     logic [7:0]                m0_decerr_len_q;
 
-    // M1 未命中地址 DECERR 读写响应状态（单事务串行返回 DECERR，防止访问非法地址时总线/SBA 挂死）
+    // -------------------------------------------------------------------------
+    // M1 未命中地址 DECERR 响应状态机（读写分离，单事务串行返回 2'b11 DECERR）
+    // -------------------------------------------------------------------------
+    // 当 M1 访问未映射地址窗口时，互连在清空实体从端在途事务后接管该笔请求：
+    //   - 读通道：按 ARLEN 逐拍返回全零数据与 RRESP=DECERR，末拍置位 RLAST；
+    //   - 写通道：先接收并吞掉全部 W beat 直至 WLAST，再返回 BRESP=DECERR，防止总线/SBA 挂死。
     logic                      m1_decerr_r_active_q;
     logic [C_AXI_ID_WIDTH-1:0] m1_decerr_rid_q;
     logic [7:0]                m1_decerr_rlen_q;
@@ -1328,169 +1386,275 @@ module axi_interconnect #(
     logic                      m1_decerr_wb_active;
     assign m1_decerr_wb_active = m1_decerr_w_active_q || m1_decerr_b_active_q;
 
-    wire m0_sram_ar_trans    = m0_sram_ar_grant    && sram_xbar_axi_ARREADY;
-    wire m0_bootrom_ar_trans = m0_bootrom_ar_grant && bootrom_xbar_axi_ARREADY;
-    wire m0_sram_r_trans     = m0_fabric_axi_rvalid && m0_fabric_axi_rready &&
+    logic m0_sram_ar_trans;
+    logic m0_bootrom_ar_trans;
+    logic m0_sram_r_trans;
+    logic m0_bootrom_r_trans;
+
+    assign m0_sram_ar_trans    = m0_sram_ar_grant    && sram_xbar_axi_ARREADY;
+    assign m0_bootrom_ar_trans = m0_bootrom_ar_grant && bootrom_xbar_axi_ARREADY;
+    assign m0_sram_r_trans     = m0_fabric_axi_rvalid && m0_fabric_axi_rready &&
                                m0_fabric_axi_rlast && m0_has_active_sram_r;
-    wire m0_bootrom_r_trans  = m0_fabric_axi_rvalid && m0_fabric_axi_rready &&
+    assign m0_bootrom_r_trans  = m0_fabric_axi_rvalid && m0_fabric_axi_rready &&
                                m0_fabric_axi_rlast && m0_has_active_bootrom_r;
 
-    wire m1_sram_ar_trans    = m1_sram_ar_grant    && sram_xbar_axi_ARREADY;
-    wire m1_bootrom_ar_trans = m1_bootrom_ar_grant && bootrom_xbar_axi_ARREADY;
-    wire m1_itcm_ar_trans    = m1_itcm_ar_grant    && itcm_xbar_axi_ARREADY;
-    wire m1_dtcm_ar_trans    = m1_dtcm_ar_grant    && dtcm_xbar_axi_ARREADY;
-    wire m1_dm_ar_trans      = m1_dm_ar_grant      && dm_xbar_axi_ARREADY;
-    wire m1_apb_ar_trans     = m1_apb_ar_grant     && om0_xbar_axi_ARREADY;
-    wire m1_clint_ar_trans   = m1_clint_ar_grant   && om1_xbar_axi_ARREADY;
-    wire m1_plic_ar_trans    = m1_plic_ar_grant    && om2_xbar_axi_ARREADY;
-    wire m1_npu_ar_trans     = m1_npu_ar_grant     && om3_xbar_axi_ARREADY;
-    wire m1_ddr_ar_trans     = m1_ddr_ar_grant     && om4_xbar_axi_ARREADY;
+    logic m1_sram_ar_trans;
+    logic m1_bootrom_ar_trans;
+    logic m1_itcm_ar_trans;
+    logic m1_dtcm_ar_trans;
+    logic m1_dm_ar_trans;
+    logic m1_apb_ar_trans;
+    logic m1_clint_ar_trans;
+    logic m1_plic_ar_trans;
+    logic m1_npu_ar_trans;
+    logic m1_ddr_ar_trans;
+
+    assign m1_sram_ar_trans    = m1_sram_ar_grant    && sram_xbar_axi_ARREADY;
+    assign m1_bootrom_ar_trans = m1_bootrom_ar_grant && bootrom_xbar_axi_ARREADY;
+    assign m1_itcm_ar_trans    = m1_itcm_ar_grant    && itcm_xbar_axi_ARREADY;
+    assign m1_dtcm_ar_trans    = m1_dtcm_ar_grant    && dtcm_xbar_axi_ARREADY;
+    assign m1_dm_ar_trans      = m1_dm_ar_grant      && dm_xbar_axi_ARREADY;
+    assign m1_apb_ar_trans     = m1_apb_ar_grant     && om0_xbar_axi_ARREADY;
+    assign m1_clint_ar_trans   = m1_clint_ar_grant   && om1_xbar_axi_ARREADY;
+    assign m1_plic_ar_trans    = m1_plic_ar_grant    && om2_xbar_axi_ARREADY;
+    assign m1_npu_ar_trans     = m1_npu_ar_grant     && om3_xbar_axi_ARREADY;
+    assign m1_ddr_ar_trans     = m1_ddr_ar_grant     && om4_xbar_axi_ARREADY;
 
     // 10 位 one-hot 槽位映射：
     // [0]=SRAM, [1]=BOOTROM, [2]=ITCM, [3]=DTCM, [4]=DM,
     // [5]=OM0(APB), [6]=OM1(CLINT), [7]=OM2(PLIC), [8]=OM3(NPU), [9]=DDR_SIM
-    wire [9:0] m1_ar_trans_target = {
+    logic [9:0] m1_ar_trans_target;
+
+    assign m1_ar_trans_target = {
         m1_ddr_ar_trans, m1_npu_ar_trans, m1_plic_ar_trans, m1_clint_ar_trans, m1_apb_ar_trans,
         m1_dm_ar_trans, m1_dtcm_ar_trans, m1_itcm_ar_trans, m1_bootrom_ar_trans, m1_sram_ar_trans
     };
 
     // 各从端读完成脉冲直接采用本从端 RVALID，避免经由 10 路 RVALID 合路树回环
-    wire m1_sram_r_trans    = sram_xbar_axi_RVALID    && m1_fabric_axi_rready && m1_select_sram_r_ctrl && sram_xbar_axi_RLAST;
-    wire m1_bootrom_r_trans = bootrom_xbar_axi_RVALID && m1_fabric_axi_rready && m1_select_bootrom_r && bootrom_xbar_axi_RLAST;
-    wire m1_itcm_r_trans    = itcm_xbar_axi_RVALID    && m1_fabric_axi_rready && m1_select_itcm_r    && itcm_xbar_axi_RLAST;
-    wire m1_dtcm_r_trans    = dtcm_xbar_axi_RVALID    && m1_fabric_axi_rready && m1_select_dtcm_r    && dtcm_xbar_axi_RLAST;
-    wire m1_dm_r_trans      = dm_xbar_axi_RVALID      && m1_fabric_axi_rready && m1_select_dm_r      && dm_xbar_axi_RLAST;
-    wire m1_apb_r_trans     = om0_xbar_axi_RVALID     && m1_fabric_axi_rready && m1_select_apb_r     && om0_xbar_axi_RLAST;
-    wire m1_clint_r_trans   = om1_xbar_axi_RVALID     && m1_fabric_axi_rready && m1_select_clint_r   && om1_xbar_axi_RLAST;
-    wire m1_plic_r_trans    = om2_xbar_axi_RVALID     && m1_fabric_axi_rready && m1_select_plic_r    && om2_xbar_axi_RLAST;
-    wire m1_npu_r_trans     = om3_xbar_axi_RVALID     && m1_fabric_axi_rready && m1_select_npu_r     && om3_xbar_axi_RLAST;
-    wire m1_ddr_r_trans     = om4_xbar_axi_RVALID     && m1_fabric_axi_rready && m1_select_ddr_r     && om4_xbar_axi_RLAST;
+    logic m1_sram_r_trans;
+    logic m1_bootrom_r_trans;
+    logic m1_itcm_r_trans;
+    logic m1_dtcm_r_trans;
+    logic m1_dm_r_trans;
+    logic m1_apb_r_trans;
+    logic m1_clint_r_trans;
+    logic m1_plic_r_trans;
+    logic m1_npu_r_trans;
+    logic m1_ddr_r_trans;
+
+    assign m1_sram_r_trans    = sram_xbar_axi_RVALID    && m1_fabric_axi_rready &&
+        m1_select_sram_r_ctrl && sram_xbar_axi_RLAST;
+    assign m1_bootrom_r_trans = bootrom_xbar_axi_RVALID && m1_fabric_axi_rready &&
+        m1_select_bootrom_r && bootrom_xbar_axi_RLAST;
+    assign m1_itcm_r_trans    = itcm_xbar_axi_RVALID    && m1_fabric_axi_rready &&
+        m1_select_itcm_r    && itcm_xbar_axi_RLAST;
+    assign m1_dtcm_r_trans    = dtcm_xbar_axi_RVALID    && m1_fabric_axi_rready &&
+        m1_select_dtcm_r    && dtcm_xbar_axi_RLAST;
+    assign m1_dm_r_trans      = dm_xbar_axi_RVALID      && m1_fabric_axi_rready &&
+        m1_select_dm_r      && dm_xbar_axi_RLAST;
+    assign m1_apb_r_trans     = om0_xbar_axi_RVALID     && m1_fabric_axi_rready &&
+        m1_select_apb_r     && om0_xbar_axi_RLAST;
+    assign m1_clint_r_trans   = om1_xbar_axi_RVALID     && m1_fabric_axi_rready &&
+        m1_select_clint_r   && om1_xbar_axi_RLAST;
+    assign m1_plic_r_trans    = om2_xbar_axi_RVALID     && m1_fabric_axi_rready &&
+        m1_select_plic_r    && om2_xbar_axi_RLAST;
+    assign m1_npu_r_trans     = om3_xbar_axi_RVALID     && m1_fabric_axi_rready &&
+        m1_select_npu_r     && om3_xbar_axi_RLAST;
+    assign m1_ddr_r_trans     = om4_xbar_axi_RVALID     && m1_fabric_axi_rready &&
+        m1_select_ddr_r     && om4_xbar_axi_RLAST;
 
     // 已接受 AW 但尚未完成最后一个 W beat 的写事务计数
-    wire [3:0] m1_sram_w_outstanding_cnt;
-    wire [3:0] m1_bootrom_w_outstanding_cnt;
-    wire [3:0] m1_itcm_w_outstanding_cnt;
-    wire [3:0] m1_dtcm_w_outstanding_cnt;
-    wire [3:0] m1_dm_w_outstanding_cnt;
-    wire [3:0] m1_apb_w_outstanding_cnt;
-    wire [3:0] m1_clint_w_outstanding_cnt;
-    wire [3:0] m1_plic_w_outstanding_cnt;
-    wire [3:0] m1_npu_w_outstanding_cnt;
-    wire [3:0] m1_ddr_w_outstanding_cnt;
+    logic [3:0] m1_sram_w_outstanding_cnt;
+    logic [3:0] m1_bootrom_w_outstanding_cnt;
+    logic [3:0] m1_itcm_w_outstanding_cnt;
+    logic [3:0] m1_dtcm_w_outstanding_cnt;
+    logic [3:0] m1_dm_w_outstanding_cnt;
+    logic [3:0] m1_apb_w_outstanding_cnt;
+    logic [3:0] m1_clint_w_outstanding_cnt;
+    logic [3:0] m1_plic_w_outstanding_cnt;
+    logic [3:0] m1_npu_w_outstanding_cnt;
+    logic [3:0] m1_ddr_w_outstanding_cnt;
 
-    wire m1_has_active_sram_w    = m1_sram_w_outstanding_cnt > 0;
-    wire m1_has_active_bootrom_w = m1_bootrom_w_outstanding_cnt > 0;
-    wire m1_has_active_itcm_w    = m1_itcm_w_outstanding_cnt > 0;
-    wire m1_has_active_dtcm_w    = m1_dtcm_w_outstanding_cnt > 0;
-    wire m1_has_active_dm_w      = m1_dm_w_outstanding_cnt > 0;
-    wire m1_has_active_apb_w     = m1_apb_w_outstanding_cnt > 0;
-    wire m1_has_active_clint_w   = m1_clint_w_outstanding_cnt > 0;
-    wire m1_has_active_plic_w    = m1_plic_w_outstanding_cnt > 0;
-    wire m1_has_active_npu_w     = m1_npu_w_outstanding_cnt > 0;
-    wire m1_has_active_ddr_w     = m1_ddr_w_outstanding_cnt > 0;
+    logic m1_has_active_sram_w;
+    logic m1_has_active_bootrom_w;
+    logic m1_has_active_itcm_w;
+    logic m1_has_active_dtcm_w;
+    logic m1_has_active_dm_w;
+    logic m1_has_active_apb_w;
+    logic m1_has_active_clint_w;
+    logic m1_has_active_plic_w;
+    logic m1_has_active_npu_w;
+    logic m1_has_active_ddr_w;
 
-    wire m1_sram_aw_trans    = m1_sram_aw_grant    && sram_xbar_axi_AWREADY;
-    wire m1_bootrom_aw_trans = m1_bootrom_aw_grant && bootrom_xbar_axi_AWREADY;
-    wire m1_itcm_aw_trans    = m1_itcm_aw_grant    && itcm_xbar_axi_AWREADY;
-    wire m1_dtcm_aw_trans    = m1_dtcm_aw_grant    && dtcm_xbar_axi_AWREADY;
-    wire m1_dm_aw_trans      = m1_dm_aw_grant      && dm_xbar_axi_AWREADY;
-    wire m1_apb_aw_trans     = m1_apb_aw_grant     && om0_xbar_axi_AWREADY;
-    wire m1_clint_aw_trans   = m1_clint_aw_grant   && om1_xbar_axi_AWREADY;
-    wire m1_plic_aw_trans    = m1_plic_aw_grant    && om2_xbar_axi_AWREADY;
-    wire m1_npu_aw_trans     = m1_npu_aw_grant     && om3_xbar_axi_AWREADY;
-    wire m1_ddr_aw_trans     = m1_ddr_aw_grant     && om4_xbar_axi_AWREADY;
+    assign m1_has_active_sram_w    = m1_sram_w_outstanding_cnt > 0;
+    assign m1_has_active_bootrom_w = m1_bootrom_w_outstanding_cnt > 0;
+    assign m1_has_active_itcm_w    = m1_itcm_w_outstanding_cnt > 0;
+    assign m1_has_active_dtcm_w    = m1_dtcm_w_outstanding_cnt > 0;
+    assign m1_has_active_dm_w      = m1_dm_w_outstanding_cnt > 0;
+    assign m1_has_active_apb_w     = m1_apb_w_outstanding_cnt > 0;
+    assign m1_has_active_clint_w   = m1_clint_w_outstanding_cnt > 0;
+    assign m1_has_active_plic_w    = m1_plic_w_outstanding_cnt > 0;
+    assign m1_has_active_npu_w     = m1_npu_w_outstanding_cnt > 0;
+    assign m1_has_active_ddr_w     = m1_ddr_w_outstanding_cnt > 0;
 
-    wire [9:0] m1_aw_trans_target = {
+    logic m1_sram_aw_trans;
+    logic m1_bootrom_aw_trans;
+    logic m1_itcm_aw_trans;
+    logic m1_dtcm_aw_trans;
+    logic m1_dm_aw_trans;
+    logic m1_apb_aw_trans;
+    logic m1_clint_aw_trans;
+    logic m1_plic_aw_trans;
+    logic m1_npu_aw_trans;
+    logic m1_ddr_aw_trans;
+
+    assign m1_sram_aw_trans    = m1_sram_aw_grant    && sram_xbar_axi_AWREADY;
+    assign m1_bootrom_aw_trans = m1_bootrom_aw_grant && bootrom_xbar_axi_AWREADY;
+    assign m1_itcm_aw_trans    = m1_itcm_aw_grant    && itcm_xbar_axi_AWREADY;
+    assign m1_dtcm_aw_trans    = m1_dtcm_aw_grant    && dtcm_xbar_axi_AWREADY;
+    assign m1_dm_aw_trans      = m1_dm_aw_grant      && dm_xbar_axi_AWREADY;
+    assign m1_apb_aw_trans     = m1_apb_aw_grant     && om0_xbar_axi_AWREADY;
+    assign m1_clint_aw_trans   = m1_clint_aw_grant   && om1_xbar_axi_AWREADY;
+    assign m1_plic_aw_trans    = m1_plic_aw_grant    && om2_xbar_axi_AWREADY;
+    assign m1_npu_aw_trans     = m1_npu_aw_grant     && om3_xbar_axi_AWREADY;
+    assign m1_ddr_aw_trans     = m1_ddr_aw_grant     && om4_xbar_axi_AWREADY;
+
+    logic [9:0] m1_aw_trans_target;
+
+    assign m1_aw_trans_target = {
         m1_ddr_aw_trans, m1_npu_aw_trans, m1_plic_aw_trans, m1_clint_aw_trans, m1_apb_aw_trans,
         m1_dm_aw_trans, m1_dtcm_aw_trans, m1_itcm_aw_trans, m1_bootrom_aw_trans, m1_sram_aw_trans
     };
 
-    wire m1_sram_w_trans    = m1_fabric_axi_wvalid && sram_xbar_axi_WREADY    && m1_select_sram_w    && m1_fabric_axi_wlast;
-    wire m1_bootrom_w_trans = m1_fabric_axi_wvalid && bootrom_xbar_axi_WREADY && m1_select_bootrom_w && m1_fabric_axi_wlast;
-    wire m1_itcm_w_trans    = m1_fabric_axi_wvalid && itcm_xbar_axi_WREADY    && m1_select_itcm_w    && m1_fabric_axi_wlast;
-    wire m1_dtcm_w_trans    = m1_fabric_axi_wvalid && dtcm_xbar_axi_WREADY    && m1_select_dtcm_w    && m1_fabric_axi_wlast;
-    wire m1_dm_w_trans      = m1_fabric_axi_wvalid && dm_xbar_axi_WREADY      && m1_select_dm_w      && m1_fabric_axi_wlast;
-    wire m1_apb_w_trans     = m1_fabric_axi_wvalid && om0_xbar_axi_WREADY     && m1_select_apb_w     && m1_fabric_axi_wlast;
-    wire m1_clint_w_trans   = m1_fabric_axi_wvalid && om1_xbar_axi_WREADY     && m1_select_clint_w   && m1_fabric_axi_wlast;
-    wire m1_plic_w_trans    = m1_fabric_axi_wvalid && om2_xbar_axi_WREADY     && m1_select_plic_w    && m1_fabric_axi_wlast;
-    wire m1_npu_w_trans     = m1_fabric_axi_wvalid && om3_xbar_axi_WREADY     && m1_select_npu_w     && m1_fabric_axi_wlast;
-    wire m1_ddr_w_trans     = m1_fabric_axi_wvalid && om4_xbar_axi_WREADY     && m1_select_ddr_w     && m1_fabric_axi_wlast;
+    logic m1_sram_w_trans;
+    logic m1_bootrom_w_trans;
+    logic m1_itcm_w_trans;
+    logic m1_dtcm_w_trans;
+    logic m1_dm_w_trans;
+    logic m1_apb_w_trans;
+    logic m1_clint_w_trans;
+    logic m1_plic_w_trans;
+    logic m1_npu_w_trans;
+    logic m1_ddr_w_trans;
+
+    assign m1_sram_w_trans    = m1_fabric_axi_wvalid && sram_xbar_axi_WREADY &&
+        m1_select_sram_w    && m1_fabric_axi_wlast;
+    assign m1_bootrom_w_trans = m1_fabric_axi_wvalid && bootrom_xbar_axi_WREADY &&
+        m1_select_bootrom_w && m1_fabric_axi_wlast;
+    assign m1_itcm_w_trans    = m1_fabric_axi_wvalid && itcm_xbar_axi_WREADY &&
+        m1_select_itcm_w    && m1_fabric_axi_wlast;
+    assign m1_dtcm_w_trans    = m1_fabric_axi_wvalid && dtcm_xbar_axi_WREADY &&
+        m1_select_dtcm_w    && m1_fabric_axi_wlast;
+    assign m1_dm_w_trans      = m1_fabric_axi_wvalid && dm_xbar_axi_WREADY &&
+        m1_select_dm_w      && m1_fabric_axi_wlast;
+    assign m1_apb_w_trans     = m1_fabric_axi_wvalid && om0_xbar_axi_WREADY &&
+        m1_select_apb_w     && m1_fabric_axi_wlast;
+    assign m1_clint_w_trans   = m1_fabric_axi_wvalid && om1_xbar_axi_WREADY &&
+        m1_select_clint_w   && m1_fabric_axi_wlast;
+    assign m1_plic_w_trans    = m1_fabric_axi_wvalid && om2_xbar_axi_WREADY &&
+        m1_select_plic_w    && m1_fabric_axi_wlast;
+    assign m1_npu_w_trans     = m1_fabric_axi_wvalid && om3_xbar_axi_WREADY &&
+        m1_select_npu_w     && m1_fabric_axi_wlast;
+    assign m1_ddr_w_trans     = m1_fabric_axi_wvalid && om4_xbar_axi_WREADY &&
+        m1_select_ddr_w     && m1_fabric_axi_wlast;
 
     // 已完成最后一个 W beat 但尚未向 M1 返回 B 响应的写事务计数
-    wire [3:0] m1_sram_b_outstanding_cnt;
-    wire [3:0] m1_bootrom_b_outstanding_cnt;
-    wire [3:0] m1_itcm_b_outstanding_cnt;
-    wire [3:0] m1_dtcm_b_outstanding_cnt;
-    wire [3:0] m1_dm_b_outstanding_cnt;
-    wire [3:0] m1_apb_b_outstanding_cnt;
-    wire [3:0] m1_clint_b_outstanding_cnt;
-    wire [3:0] m1_plic_b_outstanding_cnt;
-    wire [3:0] m1_npu_b_outstanding_cnt;
-    wire [3:0] m1_ddr_b_outstanding_cnt;
+    logic [3:0] m1_sram_b_outstanding_cnt;
+    logic [3:0] m1_bootrom_b_outstanding_cnt;
+    logic [3:0] m1_itcm_b_outstanding_cnt;
+    logic [3:0] m1_dtcm_b_outstanding_cnt;
+    logic [3:0] m1_dm_b_outstanding_cnt;
+    logic [3:0] m1_apb_b_outstanding_cnt;
+    logic [3:0] m1_clint_b_outstanding_cnt;
+    logic [3:0] m1_plic_b_outstanding_cnt;
+    logic [3:0] m1_npu_b_outstanding_cnt;
+    logic [3:0] m1_ddr_b_outstanding_cnt;
 
-    wire m1_has_active_sram_b    = m1_sram_b_outstanding_cnt > 0;
-    wire m1_has_active_bootrom_b = m1_bootrom_b_outstanding_cnt > 0;
-    wire m1_has_active_itcm_b    = m1_itcm_b_outstanding_cnt > 0;
-    wire m1_has_active_dtcm_b    = m1_dtcm_b_outstanding_cnt > 0;
-    wire m1_has_active_dm_b      = m1_dm_b_outstanding_cnt > 0;
-    wire m1_has_active_apb_b     = m1_apb_b_outstanding_cnt > 0;
-    wire m1_has_active_clint_b   = m1_clint_b_outstanding_cnt > 0;
-    wire m1_has_active_plic_b    = m1_plic_b_outstanding_cnt > 0;
-    wire m1_has_active_npu_b     = m1_npu_b_outstanding_cnt > 0;
-    wire m1_has_active_ddr_b     = m1_ddr_b_outstanding_cnt > 0;
+    logic m1_has_active_sram_b;
+    logic m1_has_active_bootrom_b;
+    logic m1_has_active_itcm_b;
+    logic m1_has_active_dtcm_b;
+    logic m1_has_active_dm_b;
+    logic m1_has_active_apb_b;
+    logic m1_has_active_clint_b;
+    logic m1_has_active_plic_b;
+    logic m1_has_active_npu_b;
+    logic m1_has_active_ddr_b;
 
-    wire m1_sram_b_trans    = sram_xbar_axi_BVALID    && m1_fabric_axi_bready && m1_select_sram_b;
-    wire m1_bootrom_b_trans = bootrom_xbar_axi_BVALID && m1_fabric_axi_bready && m1_select_bootrom_b;
-    wire m1_itcm_b_trans    = itcm_xbar_axi_BVALID    && m1_fabric_axi_bready && m1_select_itcm_b;
-    wire m1_dtcm_b_trans    = dtcm_xbar_axi_BVALID    && m1_fabric_axi_bready && m1_select_dtcm_b;
-    wire m1_dm_b_trans      = dm_xbar_axi_BVALID      && m1_fabric_axi_bready && m1_select_dm_b;
-    wire m1_apb_b_trans     = om0_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_apb_b;
-    wire m1_clint_b_trans   = om1_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_clint_b;
-    wire m1_plic_b_trans    = om2_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_plic_b;
-    wire m1_npu_b_trans     = om3_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_npu_b;
-    wire m1_ddr_b_trans     = om4_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_ddr_b;
+    assign m1_has_active_sram_b    = m1_sram_b_outstanding_cnt > 0;
+    assign m1_has_active_bootrom_b = m1_bootrom_b_outstanding_cnt > 0;
+    assign m1_has_active_itcm_b    = m1_itcm_b_outstanding_cnt > 0;
+    assign m1_has_active_dtcm_b    = m1_dtcm_b_outstanding_cnt > 0;
+    assign m1_has_active_dm_b      = m1_dm_b_outstanding_cnt > 0;
+    assign m1_has_active_apb_b     = m1_apb_b_outstanding_cnt > 0;
+    assign m1_has_active_clint_b   = m1_clint_b_outstanding_cnt > 0;
+    assign m1_has_active_plic_b    = m1_plic_b_outstanding_cnt > 0;
+    assign m1_has_active_npu_b     = m1_npu_b_outstanding_cnt > 0;
+    assign m1_has_active_ddr_b     = m1_ddr_b_outstanding_cnt > 0;
 
-    wire [3:0] m0_sram_r_outstanding_cnt_nxt;
-    wire [3:0] m0_bootrom_r_outstanding_cnt_nxt;
+    logic m1_sram_b_trans;
+    logic m1_bootrom_b_trans;
+    logic m1_itcm_b_trans;
+    logic m1_dtcm_b_trans;
+    logic m1_dm_b_trans;
+    logic m1_apb_b_trans;
+    logic m1_clint_b_trans;
+    logic m1_plic_b_trans;
+    logic m1_npu_b_trans;
+    logic m1_ddr_b_trans;
 
-    wire [3:0] m1_sram_r_outstanding_cnt_nxt;
-    wire [3:0] m1_bootrom_r_outstanding_cnt_nxt;
-    wire [3:0] m1_itcm_r_outstanding_cnt_nxt;
-    wire [3:0] m1_dtcm_r_outstanding_cnt_nxt;
-    wire [3:0] m1_dm_r_outstanding_cnt_nxt;
-    wire [3:0] m1_apb_r_outstanding_cnt_nxt;
-    wire [3:0] m1_clint_r_outstanding_cnt_nxt;
-    wire [3:0] m1_plic_r_outstanding_cnt_nxt;
-    wire [3:0] m1_npu_r_outstanding_cnt_nxt;
-    wire [3:0] m1_ddr_r_outstanding_cnt_nxt;
+    assign m1_sram_b_trans    = sram_xbar_axi_BVALID    && m1_fabric_axi_bready && m1_select_sram_b;
+    assign m1_bootrom_b_trans = bootrom_xbar_axi_BVALID && m1_fabric_axi_bready && m1_select_bootrom_b;
+    assign m1_itcm_b_trans    = itcm_xbar_axi_BVALID    && m1_fabric_axi_bready && m1_select_itcm_b;
+    assign m1_dtcm_b_trans    = dtcm_xbar_axi_BVALID    && m1_fabric_axi_bready && m1_select_dtcm_b;
+    assign m1_dm_b_trans      = dm_xbar_axi_BVALID      && m1_fabric_axi_bready && m1_select_dm_b;
+    assign m1_apb_b_trans     = om0_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_apb_b;
+    assign m1_clint_b_trans   = om1_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_clint_b;
+    assign m1_plic_b_trans    = om2_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_plic_b;
+    assign m1_npu_b_trans     = om3_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_npu_b;
+    assign m1_ddr_b_trans     = om4_xbar_axi_BVALID     && m1_fabric_axi_bready && m1_select_ddr_b;
 
-    wire [3:0] m1_sram_w_outstanding_cnt_nxt;
-    wire [3:0] m1_bootrom_w_outstanding_cnt_nxt;
-    wire [3:0] m1_itcm_w_outstanding_cnt_nxt;
-    wire [3:0] m1_dtcm_w_outstanding_cnt_nxt;
-    wire [3:0] m1_dm_w_outstanding_cnt_nxt;
-    wire [3:0] m1_apb_w_outstanding_cnt_nxt;
-    wire [3:0] m1_clint_w_outstanding_cnt_nxt;
-    wire [3:0] m1_plic_w_outstanding_cnt_nxt;
-    wire [3:0] m1_npu_w_outstanding_cnt_nxt;
-    wire [3:0] m1_ddr_w_outstanding_cnt_nxt;
+    logic [3:0] m0_sram_r_outstanding_cnt_nxt;
+    logic [3:0] m0_bootrom_r_outstanding_cnt_nxt;
 
-    wire [3:0] m1_sram_b_outstanding_cnt_nxt;
-    wire [3:0] m1_bootrom_b_outstanding_cnt_nxt;
-    wire [3:0] m1_itcm_b_outstanding_cnt_nxt;
-    wire [3:0] m1_dtcm_b_outstanding_cnt_nxt;
-    wire [3:0] m1_dm_b_outstanding_cnt_nxt;
-    wire [3:0] m1_apb_b_outstanding_cnt_nxt;
-    wire [3:0] m1_clint_b_outstanding_cnt_nxt;
-    wire [3:0] m1_plic_b_outstanding_cnt_nxt;
-    wire [3:0] m1_npu_b_outstanding_cnt_nxt;
-    wire [3:0] m1_ddr_b_outstanding_cnt_nxt;
+    logic [3:0] m1_sram_r_outstanding_cnt_nxt;
+    logic [3:0] m1_bootrom_r_outstanding_cnt_nxt;
+    logic [3:0] m1_itcm_r_outstanding_cnt_nxt;
+    logic [3:0] m1_dtcm_r_outstanding_cnt_nxt;
+    logic [3:0] m1_dm_r_outstanding_cnt_nxt;
+    logic [3:0] m1_apb_r_outstanding_cnt_nxt;
+    logic [3:0] m1_clint_r_outstanding_cnt_nxt;
+    logic [3:0] m1_plic_r_outstanding_cnt_nxt;
+    logic [3:0] m1_npu_r_outstanding_cnt_nxt;
+    logic [3:0] m1_ddr_r_outstanding_cnt_nxt;
+
+    logic [3:0] m1_sram_w_outstanding_cnt_nxt;
+    logic [3:0] m1_bootrom_w_outstanding_cnt_nxt;
+    logic [3:0] m1_itcm_w_outstanding_cnt_nxt;
+    logic [3:0] m1_dtcm_w_outstanding_cnt_nxt;
+    logic [3:0] m1_dm_w_outstanding_cnt_nxt;
+    logic [3:0] m1_apb_w_outstanding_cnt_nxt;
+    logic [3:0] m1_clint_w_outstanding_cnt_nxt;
+    logic [3:0] m1_plic_w_outstanding_cnt_nxt;
+    logic [3:0] m1_npu_w_outstanding_cnt_nxt;
+    logic [3:0] m1_ddr_w_outstanding_cnt_nxt;
+
+    logic [3:0] m1_sram_b_outstanding_cnt_nxt;
+    logic [3:0] m1_bootrom_b_outstanding_cnt_nxt;
+    logic [3:0] m1_itcm_b_outstanding_cnt_nxt;
+    logic [3:0] m1_dtcm_b_outstanding_cnt_nxt;
+    logic [3:0] m1_dm_b_outstanding_cnt_nxt;
+    logic [3:0] m1_apb_b_outstanding_cnt_nxt;
+    logic [3:0] m1_clint_b_outstanding_cnt_nxt;
+    logic [3:0] m1_plic_b_outstanding_cnt_nxt;
+    logic [3:0] m1_npu_b_outstanding_cnt_nxt;
+    logic [3:0] m1_ddr_b_outstanding_cnt_nxt;
 
     // 通用 4 位在途计数增减函数
-    function automatic [3:0] cnt_nxt(
-        input [3:0] cnt,
-        input       inc_trans,
-        input       dec_trans
+    function automatic logic [3:0] cnt_nxt(
+        input logic [3:0] cnt,
+        input logic       inc_trans,
+        input logic       dec_trans
     );
         begin
             cnt_nxt = ({4{ inc_trans & ~dec_trans}} & (cnt + 4'd1)) |
@@ -1499,49 +1663,84 @@ module axi_interconnect #(
         end
     endfunction
 
-    assign m0_sram_r_outstanding_cnt_nxt    = cnt_nxt(m0_sram_r_outstanding_cnt,    m0_sram_ar_trans,    m0_sram_r_trans);
-    assign m0_bootrom_r_outstanding_cnt_nxt = cnt_nxt(m0_bootrom_r_outstanding_cnt, m0_bootrom_ar_trans, m0_bootrom_r_trans);
+    assign m0_sram_r_outstanding_cnt_nxt    =
+        cnt_nxt(m0_sram_r_outstanding_cnt, m0_sram_ar_trans, m0_sram_r_trans);
+    assign m0_bootrom_r_outstanding_cnt_nxt =
+        cnt_nxt(m0_bootrom_r_outstanding_cnt, m0_bootrom_ar_trans, m0_bootrom_r_trans);
 
-    assign m1_sram_r_outstanding_cnt_nxt    = cnt_nxt(m1_sram_r_outstanding_cnt,    m1_sram_ar_trans,    m1_sram_r_trans);
-    assign m1_bootrom_r_outstanding_cnt_nxt = cnt_nxt(m1_bootrom_r_outstanding_cnt, m1_bootrom_ar_trans, m1_bootrom_r_trans);
-    assign m1_itcm_r_outstanding_cnt_nxt    = cnt_nxt(m1_itcm_r_outstanding_cnt,    m1_itcm_ar_trans,    m1_itcm_r_trans);
-    assign m1_dtcm_r_outstanding_cnt_nxt    = cnt_nxt(m1_dtcm_r_outstanding_cnt,    m1_dtcm_ar_trans,    m1_dtcm_r_trans);
+    assign m1_sram_r_outstanding_cnt_nxt    =
+        cnt_nxt(m1_sram_r_outstanding_cnt, m1_sram_ar_trans, m1_sram_r_trans);
+    assign m1_bootrom_r_outstanding_cnt_nxt =
+        cnt_nxt(m1_bootrom_r_outstanding_cnt, m1_bootrom_ar_trans, m1_bootrom_r_trans);
+    assign m1_itcm_r_outstanding_cnt_nxt    =
+        cnt_nxt(m1_itcm_r_outstanding_cnt, m1_itcm_ar_trans, m1_itcm_r_trans);
+    assign m1_dtcm_r_outstanding_cnt_nxt    =
+        cnt_nxt(m1_dtcm_r_outstanding_cnt, m1_dtcm_ar_trans, m1_dtcm_r_trans);
     assign m1_dm_r_outstanding_cnt_nxt      = cnt_nxt(m1_dm_r_outstanding_cnt,      m1_dm_ar_trans,      m1_dm_r_trans);
-    assign m1_apb_r_outstanding_cnt_nxt     = cnt_nxt(m1_apb_r_outstanding_cnt,     m1_apb_ar_trans,     m1_apb_r_trans);
-    assign m1_clint_r_outstanding_cnt_nxt   = cnt_nxt(m1_clint_r_outstanding_cnt,   m1_clint_ar_trans,   m1_clint_r_trans);
-    assign m1_plic_r_outstanding_cnt_nxt    = cnt_nxt(m1_plic_r_outstanding_cnt,    m1_plic_ar_trans,    m1_plic_r_trans);
-    assign m1_npu_r_outstanding_cnt_nxt     = cnt_nxt(m1_npu_r_outstanding_cnt,     m1_npu_ar_trans,     m1_npu_r_trans);
-    assign m1_ddr_r_outstanding_cnt_nxt     = cnt_nxt(m1_ddr_r_outstanding_cnt,     m1_ddr_ar_trans,     m1_ddr_r_trans);
+    assign m1_apb_r_outstanding_cnt_nxt     =
+        cnt_nxt(m1_apb_r_outstanding_cnt, m1_apb_ar_trans, m1_apb_r_trans);
+    assign m1_clint_r_outstanding_cnt_nxt   =
+        cnt_nxt(m1_clint_r_outstanding_cnt, m1_clint_ar_trans, m1_clint_r_trans);
+    assign m1_plic_r_outstanding_cnt_nxt    =
+        cnt_nxt(m1_plic_r_outstanding_cnt, m1_plic_ar_trans, m1_plic_r_trans);
+    assign m1_npu_r_outstanding_cnt_nxt     =
+        cnt_nxt(m1_npu_r_outstanding_cnt, m1_npu_ar_trans, m1_npu_r_trans);
+    assign m1_ddr_r_outstanding_cnt_nxt     =
+        cnt_nxt(m1_ddr_r_outstanding_cnt, m1_ddr_ar_trans, m1_ddr_r_trans);
 
-    assign m1_sram_w_outstanding_cnt_nxt    = cnt_nxt(m1_sram_w_outstanding_cnt,    m1_sram_aw_trans,    m1_sram_w_trans);
-    assign m1_bootrom_w_outstanding_cnt_nxt = cnt_nxt(m1_bootrom_w_outstanding_cnt, m1_bootrom_aw_trans, m1_bootrom_w_trans);
-    assign m1_itcm_w_outstanding_cnt_nxt    = cnt_nxt(m1_itcm_w_outstanding_cnt,    m1_itcm_aw_trans,    m1_itcm_w_trans);
-    assign m1_dtcm_w_outstanding_cnt_nxt    = cnt_nxt(m1_dtcm_w_outstanding_cnt,    m1_dtcm_aw_trans,    m1_dtcm_w_trans);
+    assign m1_sram_w_outstanding_cnt_nxt    =
+        cnt_nxt(m1_sram_w_outstanding_cnt, m1_sram_aw_trans, m1_sram_w_trans);
+    assign m1_bootrom_w_outstanding_cnt_nxt =
+        cnt_nxt(m1_bootrom_w_outstanding_cnt, m1_bootrom_aw_trans, m1_bootrom_w_trans);
+    assign m1_itcm_w_outstanding_cnt_nxt    =
+        cnt_nxt(m1_itcm_w_outstanding_cnt, m1_itcm_aw_trans, m1_itcm_w_trans);
+    assign m1_dtcm_w_outstanding_cnt_nxt    =
+        cnt_nxt(m1_dtcm_w_outstanding_cnt, m1_dtcm_aw_trans, m1_dtcm_w_trans);
     assign m1_dm_w_outstanding_cnt_nxt      = cnt_nxt(m1_dm_w_outstanding_cnt,      m1_dm_aw_trans,      m1_dm_w_trans);
-    assign m1_apb_w_outstanding_cnt_nxt     = cnt_nxt(m1_apb_w_outstanding_cnt,     m1_apb_aw_trans,     m1_apb_w_trans);
-    assign m1_clint_w_outstanding_cnt_nxt   = cnt_nxt(m1_clint_w_outstanding_cnt,   m1_clint_aw_trans,   m1_clint_w_trans);
-    assign m1_plic_w_outstanding_cnt_nxt    = cnt_nxt(m1_plic_w_outstanding_cnt,    m1_plic_aw_trans,    m1_plic_w_trans);
-    assign m1_npu_w_outstanding_cnt_nxt     = cnt_nxt(m1_npu_w_outstanding_cnt,     m1_npu_aw_trans,     m1_npu_w_trans);
-    assign m1_ddr_w_outstanding_cnt_nxt     = cnt_nxt(m1_ddr_w_outstanding_cnt,     m1_ddr_aw_trans,     m1_ddr_w_trans);
+    assign m1_apb_w_outstanding_cnt_nxt     =
+        cnt_nxt(m1_apb_w_outstanding_cnt, m1_apb_aw_trans, m1_apb_w_trans);
+    assign m1_clint_w_outstanding_cnt_nxt   =
+        cnt_nxt(m1_clint_w_outstanding_cnt, m1_clint_aw_trans, m1_clint_w_trans);
+    assign m1_plic_w_outstanding_cnt_nxt    =
+        cnt_nxt(m1_plic_w_outstanding_cnt, m1_plic_aw_trans, m1_plic_w_trans);
+    assign m1_npu_w_outstanding_cnt_nxt     =
+        cnt_nxt(m1_npu_w_outstanding_cnt, m1_npu_aw_trans, m1_npu_w_trans);
+    assign m1_ddr_w_outstanding_cnt_nxt     =
+        cnt_nxt(m1_ddr_w_outstanding_cnt, m1_ddr_aw_trans, m1_ddr_w_trans);
 
-    assign m1_sram_b_outstanding_cnt_nxt    = cnt_nxt(m1_sram_b_outstanding_cnt,    m1_sram_w_trans,     m1_sram_b_trans);
-    assign m1_bootrom_b_outstanding_cnt_nxt = cnt_nxt(m1_bootrom_b_outstanding_cnt, m1_bootrom_w_trans,  m1_bootrom_b_trans);
-    assign m1_itcm_b_outstanding_cnt_nxt    = cnt_nxt(m1_itcm_b_outstanding_cnt,    m1_itcm_w_trans,     m1_itcm_b_trans);
-    assign m1_dtcm_b_outstanding_cnt_nxt    = cnt_nxt(m1_dtcm_b_outstanding_cnt,    m1_dtcm_w_trans,     m1_dtcm_b_trans);
+    assign m1_sram_b_outstanding_cnt_nxt    =
+        cnt_nxt(m1_sram_b_outstanding_cnt, m1_sram_w_trans, m1_sram_b_trans);
+    assign m1_bootrom_b_outstanding_cnt_nxt =
+        cnt_nxt(m1_bootrom_b_outstanding_cnt, m1_bootrom_w_trans, m1_bootrom_b_trans);
+    assign m1_itcm_b_outstanding_cnt_nxt    =
+        cnt_nxt(m1_itcm_b_outstanding_cnt, m1_itcm_w_trans, m1_itcm_b_trans);
+    assign m1_dtcm_b_outstanding_cnt_nxt    =
+        cnt_nxt(m1_dtcm_b_outstanding_cnt, m1_dtcm_w_trans, m1_dtcm_b_trans);
     assign m1_dm_b_outstanding_cnt_nxt      = cnt_nxt(m1_dm_b_outstanding_cnt,      m1_dm_w_trans,       m1_dm_b_trans);
-    assign m1_apb_b_outstanding_cnt_nxt     = cnt_nxt(m1_apb_b_outstanding_cnt,     m1_apb_w_trans,      m1_apb_b_trans);
-    assign m1_clint_b_outstanding_cnt_nxt   = cnt_nxt(m1_clint_b_outstanding_cnt,   m1_clint_w_trans,    m1_clint_b_trans);
-    assign m1_plic_b_outstanding_cnt_nxt    = cnt_nxt(m1_plic_b_outstanding_cnt,    m1_plic_w_trans,     m1_plic_b_trans);
-    assign m1_npu_b_outstanding_cnt_nxt     = cnt_nxt(m1_npu_b_outstanding_cnt,     m1_npu_w_trans,      m1_npu_b_trans);
-    assign m1_ddr_b_outstanding_cnt_nxt     = cnt_nxt(m1_ddr_b_outstanding_cnt,     m1_ddr_w_trans,      m1_ddr_b_trans);
+    assign m1_apb_b_outstanding_cnt_nxt     =
+        cnt_nxt(m1_apb_b_outstanding_cnt, m1_apb_w_trans, m1_apb_b_trans);
+    assign m1_clint_b_outstanding_cnt_nxt   =
+        cnt_nxt(m1_clint_b_outstanding_cnt, m1_clint_w_trans, m1_clint_b_trans);
+    assign m1_plic_b_outstanding_cnt_nxt    =
+        cnt_nxt(m1_plic_b_outstanding_cnt, m1_plic_w_trans, m1_plic_b_trans);
+    assign m1_npu_b_outstanding_cnt_nxt     =
+        cnt_nxt(m1_npu_b_outstanding_cnt, m1_npu_w_trans, m1_npu_b_trans);
+    assign m1_ddr_b_outstanding_cnt_nxt     =
+        cnt_nxt(m1_ddr_b_outstanding_cnt, m1_ddr_w_trans, m1_ddr_b_trans);
 
-    // ==================== 10 路从端目标选择寄存器（one-hot） ====================
+    // -------------------------------------------------------------------------
+    // 10 路从端目标选择寄存器（one-hot 编码）
+    // -------------------------------------------------------------------------
     // 位 0..9 依次对应 SRAM、BOOTROM、ITCM、DTCM、DM、APB、CLINT、PLIC、NPU 和 DDR_SIM
-    reg [9:0] m1_slave_sel_r;
-    reg [9:0] m1_slave_sel_b;
-    reg [9:0] m1_slave_sel_w;
+    logic [9:0] m1_slave_sel_r;
+    logic [9:0] m1_slave_sel_b;
+    logic [9:0] m1_slave_sel_w;
 
-    wire [9:0] m1_active_r = {
+    logic [9:0] m1_active_r;
+    logic [9:0] m1_active_w;
+    logic [9:0] m1_active_b;
+
+    assign m1_active_r = {
         m1_has_active_ddr_r,
         m1_has_active_npu_r,
         m1_has_active_plic_r,
@@ -1553,7 +1752,7 @@ module axi_interconnect #(
         m1_has_active_bootrom_r,
         m1_has_active_sram_r
     };
-    wire [9:0] m1_active_w = {
+    assign m1_active_w = {
         m1_has_active_ddr_w,
         m1_has_active_npu_w,
         m1_has_active_plic_w,
@@ -1565,7 +1764,7 @@ module axi_interconnect #(
         m1_has_active_bootrom_w,
         m1_has_active_sram_w
     };
-    wire [9:0] m1_active_b = {
+    assign m1_active_b = {
         m1_has_active_ddr_b,
         m1_has_active_npu_b,
         m1_has_active_plic_b,
@@ -1579,7 +1778,11 @@ module axi_interconnect #(
     };
 
     // 保留次态观测向量供互连定向测试使用
-    wire [9:0] m1_active_r_nxt = {
+    logic [9:0] m1_active_r_nxt;
+    logic [9:0] m1_active_w_nxt;
+    logic [9:0] m1_active_b_nxt;
+
+    assign m1_active_r_nxt = {
         (m1_ddr_r_outstanding_cnt_nxt     > 0),
         (m1_npu_r_outstanding_cnt_nxt     > 0),
         (m1_plic_r_outstanding_cnt_nxt    > 0),
@@ -1591,7 +1794,7 @@ module axi_interconnect #(
         (m1_bootrom_r_outstanding_cnt_nxt > 0),
         (m1_sram_r_outstanding_cnt_nxt    > 0)
     };
-    wire [9:0] m1_active_w_nxt = {
+    assign m1_active_w_nxt = {
         (m1_ddr_w_outstanding_cnt_nxt     > 0),
         (m1_npu_w_outstanding_cnt_nxt     > 0),
         (m1_plic_w_outstanding_cnt_nxt    > 0),
@@ -1603,7 +1806,7 @@ module axi_interconnect #(
         (m1_bootrom_w_outstanding_cnt_nxt > 0),
         (m1_sram_w_outstanding_cnt_nxt    > 0)
     };
-    wire [9:0] m1_active_b_nxt = {
+    assign m1_active_b_nxt = {
         (m1_ddr_b_outstanding_cnt_nxt     > 0),
         (m1_npu_b_outstanding_cnt_nxt     > 0),
         (m1_plic_b_outstanding_cnt_nxt    > 0),
@@ -1616,12 +1819,16 @@ module axi_interconnect #(
         (m1_sram_b_outstanding_cnt_nxt    > 0)
     };
 
-    wire [9:0] m1_active_write_target = m1_active_w | m1_active_b;
-    wire [9:0] m1_ar_target = {
+    logic [9:0] m1_active_write_target;
+    logic [9:0] m1_ar_target;
+    logic [9:0] m1_aw_target;
+
+    assign m1_active_write_target = m1_active_w | m1_active_b;
+    assign m1_ar_target = {
         is_m1_ddr_r, is_m1_npu_r, is_m1_plic_r, is_m1_clint_r, is_m1_apb_r,
         is_m1_dm_r, is_m1_dtcm_r, is_m1_itcm_r, is_m1_bootrom_r, is_m1_sram_r
     };
-    wire [9:0] m1_aw_target = {
+    assign m1_aw_target = {
         is_m1_ddr_w, is_m1_npu_w, is_m1_plic_w, is_m1_clint_w, is_m1_apb_w,
         is_m1_dm_w, is_m1_dtcm_w, is_m1_itcm_w, is_m1_bootrom_w, is_m1_sram_w
     };
@@ -1630,11 +1837,19 @@ module axi_interconnect #(
     // M1 读/写活跃计数与从设备选择解耦（仅统计 10 路实体从端，DECERR 独立串行隔离）
     // -------------------------------------------------------------------------
     // AR/AW 发起脉冲直接由 10 路实体从端握手向量归约，彻底剥离 is_m1_decerr_r/w 与 11 路 READY 合路链
-    wire m1_any_ar_trans = |m1_ar_trans_target;
-    wire m1_any_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready && m1_fabric_axi_rlast && !m1_decerr_r_active_q;
-    wire m1_any_aw_trans = |m1_aw_trans_target;
-    wire m1_any_w_trans  = m1_fabric_axi_wvalid && m1_fabric_axi_wready && m1_fabric_axi_wlast && !m1_decerr_w_active_q;
-    wire m1_any_b_trans  = m1_fabric_axi_bvalid && m1_fabric_axi_bready && !m1_decerr_b_active_q;
+    logic m1_any_ar_trans;
+    logic m1_any_r_trans;
+    logic m1_any_aw_trans;
+    logic m1_any_w_trans;
+    logic m1_any_b_trans;
+
+    assign m1_any_ar_trans = |m1_ar_trans_target;
+    assign m1_any_r_trans  = m1_fabric_axi_rvalid && m1_fabric_axi_rready &&
+        m1_fabric_axi_rlast && !m1_decerr_r_active_q;
+    assign m1_any_aw_trans = |m1_aw_trans_target;
+    assign m1_any_w_trans  = m1_fabric_axi_wvalid && m1_fabric_axi_wready &&
+        m1_fabric_axi_wlast && !m1_decerr_w_active_q;
+    assign m1_any_b_trans  = m1_fabric_axi_bvalid && m1_fabric_axi_bready && !m1_decerr_b_active_q;
 
     logic [3:0] m1_r_total_cnt_q;
     logic [3:0] m1_w_total_cnt_q;
@@ -1644,7 +1859,10 @@ module axi_interconnect #(
     logic       m1_wb_any_active_q;
 
     // 在途写数据计数更新：空闲同拍 AW+W 直通仅决定 bit[0]，避免 aw_trans -> wready 串入 4-bit 加减器
-    wire m1_wready_active =
+    logic m1_wready_active;
+    logic m1_any_w_trans_active;
+
+    assign m1_wready_active = 
         (m1_slave_sel_w[0] && sram_xbar_axi_WREADY)    ||
         (m1_slave_sel_w[1] && bootrom_xbar_axi_WREADY) ||
         (m1_slave_sel_w[2] && itcm_xbar_axi_WREADY)    ||
@@ -1655,21 +1873,29 @@ module axi_interconnect #(
         (m1_slave_sel_w[7] && om2_xbar_axi_WREADY)     ||
         (m1_slave_sel_w[8] && om3_xbar_axi_WREADY)     ||
         (m1_slave_sel_w[9] && om4_xbar_axi_WREADY);
-    wire m1_any_w_trans_active = m1_fabric_axi_wvalid && m1_wready_active && m1_fabric_axi_wlast;
+    assign m1_any_w_trans_active = m1_fabric_axi_wvalid && m1_wready_active && m1_fabric_axi_wlast;
 
-    wire [3:0] m1_r_total_cnt_nxt  = cnt_nxt(m1_r_total_cnt_q,  m1_any_ar_trans, m1_any_r_trans);
-    wire [3:0] m1_w_total_cnt_nxt  = m1_w_any_active_q
+    logic [3:0] m1_r_total_cnt_nxt;
+    logic [3:0] m1_w_total_cnt_nxt;
+    logic [3:0] m1_wb_total_cnt_nxt;
+
+    assign m1_r_total_cnt_nxt  = cnt_nxt(m1_r_total_cnt_q,  m1_any_ar_trans, m1_any_r_trans);
+    assign m1_w_total_cnt_nxt  = m1_w_any_active_q
                                    ? cnt_nxt(m1_w_total_cnt_q, m1_any_aw_trans, m1_any_w_trans_active)
                                    : {3'd0, (m1_any_aw_trans && !m1_any_w_trans)};
-    wire [3:0] m1_wb_total_cnt_nxt = cnt_nxt(m1_wb_total_cnt_q, m1_any_aw_trans, m1_any_b_trans);
+    assign m1_wb_total_cnt_nxt = cnt_nxt(m1_wb_total_cnt_q, m1_any_aw_trans, m1_any_b_trans);
 
-    wire m1_r_any_active_nxt  = (|m1_r_total_cnt_q[3:1]) ||
+    logic m1_r_any_active_nxt;
+    logic m1_w_any_active_nxt;
+    logic m1_wb_any_active_nxt;
+
+    assign m1_r_any_active_nxt  = (|m1_r_total_cnt_q[3:1]) ||
                                 (m1_r_total_cnt_q[0]  ? (m1_any_ar_trans || !m1_any_r_trans) :
                                                         (m1_any_ar_trans && !m1_any_r_trans));
-    wire m1_w_any_active_nxt  = (|m1_w_total_cnt_q[3:1]) ||
+    assign m1_w_any_active_nxt  = (|m1_w_total_cnt_q[3:1]) ||
                                 (m1_w_total_cnt_q[0]  ? (m1_any_aw_trans || !m1_any_w_trans) :
                                                         (m1_any_aw_trans && !m1_any_w_trans));
-    wire m1_wb_any_active_nxt = (|m1_wb_total_cnt_q[3:1]) ||
+    assign m1_wb_any_active_nxt = (|m1_wb_total_cnt_q[3:1]) ||
                                 (m1_wb_total_cnt_q[0] ? (m1_any_aw_trans || !m1_any_b_trans) :
                                                         (m1_any_aw_trans && !m1_any_b_trans));
 
@@ -1692,17 +1918,23 @@ module axi_interconnect #(
     end
 
     // 纯寄存器驱动的 10 路逐从端允许掩码（DECERR 活跃期间暂停向实体从端派发新事务）
-    wire [9:0] m1_ar_allow_mask = m1_decerr_r_active_q ? 10'h000 :
+    logic [9:0] m1_ar_allow_mask;
+    logic [9:0] m1_aw_allow_mask;
+
+    assign m1_ar_allow_mask = m1_decerr_r_active_q ? 10'h000 :
                                   (m1_r_any_active_q   ? m1_slave_sel_r : 10'h3FF);
-    wire [9:0] m1_aw_allow_mask = m1_decerr_wb_active  ? 10'h000 :
+    assign m1_aw_allow_mask = m1_decerr_wb_active  ? 10'h000 :
                                   (m1_wb_any_active_q  ? m1_slave_sel_b : 10'h3FF);
 
     // 逐从端解耦 m1_select_r_q[9:2] 次态：
     // - 空闲态（m1_r_any_active_q==0）：仅由本从端 m1_ar_trans_target[i] 置位，无需跨从端 10 路归约；
     // - 活跃态（m1_r_any_active_q==1）：m1_ar_allow_mask 已锁定单从端 m1_slave_sel_r，仅本槽可维持或续发。
     logic [9:2] m1_select_r_q;
-    wire  [9:0] m1_slave_sel_r_nxt     = (|m1_ar_trans_target) ? m1_ar_trans_target : m1_slave_sel_r;
-    wire        m1_r_stay_active_no_ar = (|m1_r_total_cnt_q[3:1]) || !m1_any_r_trans;
+    logic [9:0] m1_slave_sel_r_nxt;
+    logic m1_r_stay_active_no_ar;
+
+    assign m1_slave_sel_r_nxt     = (|m1_ar_trans_target) ? m1_ar_trans_target : m1_slave_sel_r;
+    assign m1_r_stay_active_no_ar = (|m1_r_total_cnt_q[3:1]) || !m1_any_r_trans;
 
     integer sel_r_i;
     always_ff @(posedge clk or negedge rst_n) begin
@@ -1731,62 +1963,158 @@ module axi_interconnect #(
     end
 
     // 在途计数寄存器组
-    gnrl_dfflr #(.DW(4)) m0_sram_r_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m0_sram_r_outstanding_cnt_nxt),    .qout(m0_sram_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m0_bootrom_r_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m0_bootrom_r_outstanding_cnt_nxt), .qout(m0_bootrom_r_outstanding_cnt));
+    gnrl_dfflr #(.DW(4)) m0_sram_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m0_sram_r_outstanding_cnt_nxt), .qout(m0_sram_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m0_bootrom_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m0_bootrom_r_outstanding_cnt_nxt), .qout(m0_bootrom_r_outstanding_cnt)
+    );
 
-    gnrl_dfflr #(.DW(4)) m1_sram_r_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_sram_r_outstanding_cnt_nxt),    .qout(m1_sram_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_bootrom_r_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_bootrom_r_outstanding_cnt_nxt), .qout(m1_bootrom_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_itcm_r_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_itcm_r_outstanding_cnt_nxt),    .qout(m1_itcm_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_dtcm_r_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dtcm_r_outstanding_cnt_nxt),    .qout(m1_dtcm_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_dm_r_cnt_dfflr      (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dm_r_outstanding_cnt_nxt),      .qout(m1_dm_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_apb_r_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_apb_r_outstanding_cnt_nxt),     .qout(m1_apb_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_clint_r_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_r_outstanding_cnt_nxt),   .qout(m1_clint_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_plic_r_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_r_outstanding_cnt_nxt),    .qout(m1_plic_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_npu_r_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_npu_r_outstanding_cnt_nxt),     .qout(m1_npu_r_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_ddr_r_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_ddr_r_outstanding_cnt_nxt),     .qout(m1_ddr_r_outstanding_cnt));
+    gnrl_dfflr #(.DW(4)) m1_sram_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_sram_r_outstanding_cnt_nxt), .qout(m1_sram_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_bootrom_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_bootrom_r_outstanding_cnt_nxt), .qout(m1_bootrom_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_itcm_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_itcm_r_outstanding_cnt_nxt), .qout(m1_itcm_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_dtcm_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_dtcm_r_outstanding_cnt_nxt), .qout(m1_dtcm_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_dm_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_dm_r_outstanding_cnt_nxt), .qout(m1_dm_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_apb_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_apb_r_outstanding_cnt_nxt), .qout(m1_apb_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_clint_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_clint_r_outstanding_cnt_nxt), .qout(m1_clint_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_plic_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_plic_r_outstanding_cnt_nxt), .qout(m1_plic_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_npu_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_npu_r_outstanding_cnt_nxt), .qout(m1_npu_r_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_ddr_r_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_ddr_r_outstanding_cnt_nxt), .qout(m1_ddr_r_outstanding_cnt)
+    );
 
-    gnrl_dfflr #(.DW(4)) m1_sram_w_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_sram_w_outstanding_cnt_nxt),    .qout(m1_sram_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_bootrom_w_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_bootrom_w_outstanding_cnt_nxt), .qout(m1_bootrom_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_itcm_w_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_itcm_w_outstanding_cnt_nxt),    .qout(m1_itcm_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_dtcm_w_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dtcm_w_outstanding_cnt_nxt),    .qout(m1_dtcm_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_dm_w_cnt_dfflr      (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dm_w_outstanding_cnt_nxt),      .qout(m1_dm_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_apb_w_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_apb_w_outstanding_cnt_nxt),     .qout(m1_apb_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_clint_w_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_w_outstanding_cnt_nxt),   .qout(m1_clint_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_plic_w_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_w_outstanding_cnt_nxt),    .qout(m1_plic_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_npu_w_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_npu_w_outstanding_cnt_nxt),     .qout(m1_npu_w_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_ddr_w_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_ddr_w_outstanding_cnt_nxt),     .qout(m1_ddr_w_outstanding_cnt));
+    gnrl_dfflr #(.DW(4)) m1_sram_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_sram_w_outstanding_cnt_nxt), .qout(m1_sram_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_bootrom_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_bootrom_w_outstanding_cnt_nxt), .qout(m1_bootrom_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_itcm_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_itcm_w_outstanding_cnt_nxt), .qout(m1_itcm_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_dtcm_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_dtcm_w_outstanding_cnt_nxt), .qout(m1_dtcm_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_dm_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_dm_w_outstanding_cnt_nxt), .qout(m1_dm_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_apb_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_apb_w_outstanding_cnt_nxt), .qout(m1_apb_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_clint_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_clint_w_outstanding_cnt_nxt), .qout(m1_clint_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_plic_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_plic_w_outstanding_cnt_nxt), .qout(m1_plic_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_npu_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_npu_w_outstanding_cnt_nxt), .qout(m1_npu_w_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_ddr_w_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_ddr_w_outstanding_cnt_nxt), .qout(m1_ddr_w_outstanding_cnt)
+    );
 
-    gnrl_dfflr #(.DW(4)) m1_sram_b_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_sram_b_outstanding_cnt_nxt),    .qout(m1_sram_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_bootrom_b_cnt_dfflr (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_bootrom_b_outstanding_cnt_nxt), .qout(m1_bootrom_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_itcm_b_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_itcm_b_outstanding_cnt_nxt),    .qout(m1_itcm_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_dtcm_b_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dtcm_b_outstanding_cnt_nxt),    .qout(m1_dtcm_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_dm_b_cnt_dfflr      (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_dm_b_outstanding_cnt_nxt),      .qout(m1_dm_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_apb_b_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_apb_b_outstanding_cnt_nxt),     .qout(m1_apb_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_clint_b_cnt_dfflr   (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_clint_b_outstanding_cnt_nxt),   .qout(m1_clint_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_plic_b_cnt_dfflr    (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_plic_b_outstanding_cnt_nxt),    .qout(m1_plic_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_npu_b_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_npu_b_outstanding_cnt_nxt),     .qout(m1_npu_b_outstanding_cnt));
-    gnrl_dfflr #(.DW(4)) m1_ddr_b_cnt_dfflr     (.clk(clk), .rst_n(rst_n), .lden(1'b1), .dnxt(m1_ddr_b_outstanding_cnt_nxt),     .qout(m1_ddr_b_outstanding_cnt));
+    gnrl_dfflr #(.DW(4)) m1_sram_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_sram_b_outstanding_cnt_nxt), .qout(m1_sram_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_bootrom_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_bootrom_b_outstanding_cnt_nxt), .qout(m1_bootrom_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_itcm_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_itcm_b_outstanding_cnt_nxt), .qout(m1_itcm_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_dtcm_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_dtcm_b_outstanding_cnt_nxt), .qout(m1_dtcm_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_dm_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_dm_b_outstanding_cnt_nxt), .qout(m1_dm_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_apb_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_apb_b_outstanding_cnt_nxt), .qout(m1_apb_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_clint_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_clint_b_outstanding_cnt_nxt), .qout(m1_clint_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_plic_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_plic_b_outstanding_cnt_nxt), .qout(m1_plic_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_npu_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_npu_b_outstanding_cnt_nxt), .qout(m1_npu_b_outstanding_cnt)
+    );
+    gnrl_dfflr #(.DW(4)) m1_ddr_b_cnt_dfflr (
+        .clk(clk), .rst_n(rst_n), .lden(1'b1),
+        .dnxt(m1_ddr_b_outstanding_cnt_nxt), .qout(m1_ddr_b_outstanding_cnt)
+    );
 
     // -------------------------------------------------------------------------
     // M2（NPU DMA）在 SRAM 与 DTCM 上的显式归属状态（单读单写串行化）
     // -------------------------------------------------------------------------
-    reg  m2_sram_r_active_q;
-    reg  m2_sram_w_active_q;
-    reg  m2_dtcm_r_active_q;
-    reg  m2_dtcm_w_active_q;
-    wire m2_sram_ar_grant;
-    wire m2_sram_aw_grant;
-    wire m2_sram_ar_trans;
-    wire m2_sram_aw_trans;
-    wire m2_sram_r_trans;
-    wire m2_sram_b_trans;
-    wire m2_dtcm_ar_grant;
-    wire m2_dtcm_aw_grant;
-    wire m2_dtcm_ar_trans;
-    wire m2_dtcm_aw_trans;
-    wire m2_dtcm_r_owned;
-    wire m2_dtcm_r_trans;
-    wire m2_dtcm_b_trans;
+    logic  m2_sram_r_active_q;
+    logic  m2_sram_w_active_q;
+    logic  m2_dtcm_r_active_q;
+    logic  m2_dtcm_w_active_q;
+    logic m2_sram_ar_grant;
+    logic m2_sram_aw_grant;
+    logic m2_sram_ar_trans;
+    logic m2_sram_aw_trans;
+    logic m2_sram_r_trans;
+    logic m2_sram_b_trans;
+    logic m2_dtcm_ar_grant;
+    logic m2_dtcm_aw_grant;
+    logic m2_dtcm_ar_trans;
+    logic m2_dtcm_aw_trans;
+    logic m2_dtcm_r_owned;
+    logic m2_dtcm_r_trans;
+    logic m2_dtcm_b_trans;
 
     // -------------------------------------------------------------------------
     // 共享从端读响应归属 FIFO：确保 SRAM（M0/M1/M2）与 BootROM（M0/M1）R 通道严格保序不串扰
@@ -1822,52 +2150,79 @@ module axi_interconnect #(
     logic                   bootrom_r_owner_is_m1_q;
 
     // 队列入队/出队与深度次态
-    wire       sram_r_owner_empty    = sram_r_owner_empty_q;
-    wire       sram_r_owner_full     = (sram_r_owner_count == OWNER_FIFO_FULL);
-    wire [1:0] sram_r_owner_head     = sram_r_owner_mem[0];
-    wire       sram_r_owner_push     = m1_sram_ar_trans || m0_sram_ar_trans || m2_sram_ar_trans;
-    wire [1:0] sram_r_owner_din      = m1_sram_ar_trans ? OWNER_M1 :
+    logic sram_r_owner_empty;
+    logic sram_r_owner_full;
+    logic [1:0] sram_r_owner_head;
+    logic sram_r_owner_push;
+    logic [1:0] sram_r_owner_din;
+    logic sram_r_owner_pop;
+
+    assign sram_r_owner_empty    = sram_r_owner_empty_q;
+    assign sram_r_owner_full     = (sram_r_owner_count == OWNER_FIFO_FULL);
+    assign sram_r_owner_head     = sram_r_owner_mem[0];
+    assign sram_r_owner_push     = m1_sram_ar_trans || m0_sram_ar_trans || m2_sram_ar_trans;
+    assign sram_r_owner_din      = m1_sram_ar_trans ? OWNER_M1 :
                                        m0_sram_ar_trans ? OWNER_M0 : OWNER_M2;
-    wire       sram_r_owner_pop      = !sram_r_owner_empty &&
+    assign sram_r_owner_pop      = !sram_r_owner_empty &&
                                        sram_xbar_axi_RVALID && sram_xbar_axi_RREADY && sram_xbar_axi_RLAST;
 
-    wire       bootrom_r_owner_empty = bootrom_r_owner_empty_q;
-    wire       bootrom_r_owner_full  = (bootrom_r_owner_count == OWNER_FIFO_FULL);
-    wire       bootrom_r_owner_head  = bootrom_r_owner_mem[0];
-    wire       bootrom_r_owner_push  = m1_bootrom_ar_trans || m0_bootrom_ar_trans;
-    wire       bootrom_r_owner_din   = m1_bootrom_ar_trans ? 1'b1 : 1'b0;
-    wire       bootrom_r_owner_pop   = !bootrom_r_owner_empty &&
+    logic bootrom_r_owner_empty;
+    logic bootrom_r_owner_full;
+    logic bootrom_r_owner_head;
+    logic bootrom_r_owner_push;
+    logic bootrom_r_owner_din;
+    logic bootrom_r_owner_pop;
+
+    assign bootrom_r_owner_empty = bootrom_r_owner_empty_q;
+    assign bootrom_r_owner_full  = (bootrom_r_owner_count == OWNER_FIFO_FULL);
+    assign bootrom_r_owner_head  = bootrom_r_owner_mem[0];
+    assign bootrom_r_owner_push  = m1_bootrom_ar_trans || m0_bootrom_ar_trans;
+    assign bootrom_r_owner_din   = m1_bootrom_ar_trans ? 1'b1 : 1'b0;
+    assign bootrom_r_owner_pop   = !bootrom_r_owner_empty &&
                                        bootrom_xbar_axi_RVALID && bootrom_xbar_axi_RREADY && bootrom_xbar_axi_RLAST;
 
-    wire [OWNER_FIFO_AW:0] sram_r_owner_count_nxt =
+    logic [OWNER_FIFO_AW:0] sram_r_owner_count_nxt;
+
+    assign sram_r_owner_count_nxt = 
         (sram_r_owner_push && sram_r_owner_pop)   ? sram_r_owner_count :
         (sram_r_owner_push && !sram_r_owner_full) ? (sram_r_owner_count + (OWNER_FIFO_AW+1)'(1)) :
         sram_r_owner_pop                          ? (sram_r_owner_count - (OWNER_FIFO_AW+1)'(1)) :
                                                     sram_r_owner_count;
 
-    wire [OWNER_FIFO_AW:0] bootrom_r_owner_count_nxt =
+    logic [OWNER_FIFO_AW:0] bootrom_r_owner_count_nxt;
+
+    assign bootrom_r_owner_count_nxt = 
         (bootrom_r_owner_push && bootrom_r_owner_pop)   ? bootrom_r_owner_count :
         (bootrom_r_owner_push && !bootrom_r_owner_full) ? (bootrom_r_owner_count + (OWNER_FIFO_AW+1)'(1)) :
         bootrom_r_owner_pop                             ? (bootrom_r_owner_count - (OWNER_FIFO_AW+1)'(1)) :
                                                           bootrom_r_owner_count;
 
     // 队头直选控制与保持值均不依赖本拍 AR 握手，使 *_ar_trans 到 *_owner_is_*_q 仅余 1 级 2:1 LUT
-    wire sram_r_head_takes_din    = sram_r_owner_empty_q || (sram_r_owner_cnt_eq1_q && sram_r_owner_pop);
-    wire sram_r_head_hold_m0      = sram_r_owner_pop
+    logic sram_r_head_takes_din;
+    logic sram_r_head_hold_m0;
+    logic sram_r_head_hold_m1;
+    logic sram_r_head_hold_m2;
+
+    assign sram_r_head_takes_din    = sram_r_owner_empty_q || (sram_r_owner_cnt_eq1_q && sram_r_owner_pop);
+    assign sram_r_head_hold_m0      = sram_r_owner_pop
                                   ? (sram_r_owner_cnt_gt1_q && (sram_r_owner_mem[1] == OWNER_M0))
                                   : sram_r_owner_is_m0_q;
-    wire sram_r_head_hold_m1      = sram_r_owner_pop
+    assign sram_r_head_hold_m1      = sram_r_owner_pop
                                   ? (sram_r_owner_cnt_gt1_q && (sram_r_owner_mem[1] == OWNER_M1))
                                   : sram_r_owner_is_m1_q;
-    wire sram_r_head_hold_m2      = sram_r_owner_pop
+    assign sram_r_head_hold_m2      = sram_r_owner_pop
                                   ? (sram_r_owner_cnt_gt1_q && (sram_r_owner_mem[1] == OWNER_M2))
                                   : sram_r_owner_is_m2_q;
 
-    wire bootrom_r_head_takes_din = bootrom_r_owner_empty_q || (bootrom_r_owner_cnt_eq1_q && bootrom_r_owner_pop);
-    wire bootrom_r_head_hold_m0   = bootrom_r_owner_pop
+    logic bootrom_r_head_takes_din;
+    logic bootrom_r_head_hold_m0;
+    logic bootrom_r_head_hold_m1;
+
+    assign bootrom_r_head_takes_din = bootrom_r_owner_empty_q || (bootrom_r_owner_cnt_eq1_q && bootrom_r_owner_pop);
+    assign bootrom_r_head_hold_m0   = bootrom_r_owner_pop
                                   ? (bootrom_r_owner_cnt_gt1_q && (bootrom_r_owner_mem[1] == 1'b0))
                                   : bootrom_r_owner_is_m0_q;
-    wire bootrom_r_head_hold_m1   = bootrom_r_owner_pop
+    assign bootrom_r_head_hold_m1   = bootrom_r_owner_pop
                                   ? (bootrom_r_owner_cnt_gt1_q && (bootrom_r_owner_mem[1] == 1'b1))
                                   : bootrom_r_owner_is_m1_q;
 
@@ -1964,30 +2319,42 @@ module axi_interconnect #(
     localparam [RDATA_FIFO_ADDR_WIDTH-1:0] RDATA_FIFO_LAST_INDEX =
         RDATA_FIFO_ADDR_WIDTH'(RDATA_FIFO_DEPTH - 1);
 
-    reg [C_AXI_DATA_WIDTH-1:0]      m0_rdata_rdata [RDATA_FIFO_DEPTH-1:0];
-    reg [1:0]                       m0_rdata_rresp [RDATA_FIFO_DEPTH-1:0];
-    reg [C_AXI_ID_WIDTH-1:0]        m0_rdata_rid   [RDATA_FIFO_DEPTH-1:0];
-    reg                             m0_rdata_rlast [RDATA_FIFO_DEPTH-1:0];
-    reg [RDATA_FIFO_ADDR_WIDTH-1:0] m0_rdata_wr_ptr;
-    reg [RDATA_FIFO_ADDR_WIDTH-1:0] m0_rdata_rd_ptr;
-    reg [RDATA_FIFO_ADDR_WIDTH:0]   m0_rdata_count;
+    logic [C_AXI_DATA_WIDTH-1:0]      m0_rdata_rdata [RDATA_FIFO_DEPTH-1:0];
+    logic [1:0]                       m0_rdata_rresp [RDATA_FIFO_DEPTH-1:0];
+    logic [C_AXI_ID_WIDTH-1:0]        m0_rdata_rid   [RDATA_FIFO_DEPTH-1:0];
+    logic                             m0_rdata_rlast [RDATA_FIFO_DEPTH-1:0];
+    logic [RDATA_FIFO_ADDR_WIDTH-1:0] m0_rdata_wr_ptr;
+    logic [RDATA_FIFO_ADDR_WIDTH-1:0] m0_rdata_rd_ptr;
+    logic [RDATA_FIFO_ADDR_WIDTH:0]   m0_rdata_count;
 
-    wire m0_rdata_empty = (m0_rdata_count == 0);
-    wire m0_rdata_full  = (m0_rdata_count == RDATA_FIFO_FULL_COUNT);
+    logic m0_rdata_empty;
+    logic m0_rdata_full;
+
+    assign m0_rdata_empty = (m0_rdata_count == 0);
+    assign m0_rdata_full  = (m0_rdata_count == RDATA_FIFO_FULL_COUNT);
 
     // M0 串行访问 SRAM 与 BootROM，同一拍至多有一个从端向 M0 返回有效数据
-    wire                        m0_slave_rvalid = (m0_select_sram_r && sram_xbar_axi_RVALID) ||
-                                                  (m0_select_bootrom_r && bootrom_xbar_axi_RVALID);
-    wire [C_AXI_DATA_WIDTH-1:0] m0_slave_rdata  = m0_select_bootrom_r ? bootrom_xbar_axi_RDATA : sram_xbar_axi_RDATA;
-    wire [1:0]                  m0_slave_rresp  = m0_select_bootrom_r ? bootrom_xbar_axi_RRESP : sram_xbar_axi_RRESP;
-    wire [C_AXI_ID_WIDTH-1:0]   m0_slave_rid    = m0_select_bootrom_r ? bootrom_xbar_axi_RID   : sram_xbar_axi_RID;
-    wire                        m0_slave_rlast  = m0_select_bootrom_r ? bootrom_xbar_axi_RLAST : sram_xbar_axi_RLAST;
+    logic m0_slave_rvalid;
+    logic [C_AXI_DATA_WIDTH-1:0] m0_slave_rdata;
+    logic [1:0] m0_slave_rresp;
+    logic [C_AXI_ID_WIDTH-1:0] m0_slave_rid;
+    logic m0_slave_rlast;
 
-    wire m0_rdata_push = m0_slave_rvalid && ((!m0_fabric_axi_rready) || (m0_rdata_count > 0));
-    wire m0_rdata_pop  = !m0_rdata_empty && m0_fabric_axi_rready;
+    assign m0_slave_rvalid = (m0_select_sram_r && sram_xbar_axi_RVALID) ||
+                                                  (m0_select_bootrom_r && bootrom_xbar_axi_RVALID);
+    assign m0_slave_rdata  = m0_select_bootrom_r ? bootrom_xbar_axi_RDATA : sram_xbar_axi_RDATA;
+    assign m0_slave_rresp  = m0_select_bootrom_r ? bootrom_xbar_axi_RRESP : sram_xbar_axi_RRESP;
+    assign m0_slave_rid    = m0_select_bootrom_r ? bootrom_xbar_axi_RID   : sram_xbar_axi_RID;
+    assign m0_slave_rlast  = m0_select_bootrom_r ? bootrom_xbar_axi_RLAST : sram_xbar_axi_RLAST;
+
+    logic m0_rdata_push;
+    logic m0_rdata_pop;
+
+    assign m0_rdata_push = m0_slave_rvalid && ((!m0_fabric_axi_rready) || (m0_rdata_count > 0));
+    assign m0_rdata_pop  = !m0_rdata_empty && m0_fabric_axi_rready;
 
     integer fifo_i;
-    always @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m0_rdata_wr_ptr <= '0;
             m0_rdata_rd_ptr <= '0;
@@ -2177,13 +2544,20 @@ module axi_interconnect #(
     assign m1_has_ddr_ar_req     = m1_fabric_axi_arvalid && is_m1_ddr_r;
 
     // 具备发起资格的共享从端读请求（用于在同拍仲裁中区分优先级）
-    wire m1_sram_ar_req_elig    = m1_has_sram_ar_req    && m1_ar_allow_mask[0];
-    wire m0_sram_ar_req_elig    = m0_has_sram_ar_req    && !m0_has_active_bootrom_r && !m0_decerr_r_active_q;
-    wire m2_sram_ar_req_elig    = is_m2_sram_r && M2_AXI_ARVALID &&
+    logic m1_sram_ar_req_elig;
+    logic m0_sram_ar_req_elig;
+    logic m2_sram_ar_req_elig;
+
+    assign m1_sram_ar_req_elig    = m1_has_sram_ar_req    && m1_ar_allow_mask[0];
+    assign m0_sram_ar_req_elig    = m0_has_sram_ar_req    && !m0_has_active_bootrom_r && !m0_decerr_r_active_q;
+    assign m2_sram_ar_req_elig    = is_m2_sram_r && M2_AXI_ARVALID &&
                                   !m2_sram_r_active_q && !m2_dtcm_r_active_q && !dtcm_ar_lock_m2_q;
 
-    wire m1_bootrom_ar_req_elig = m1_has_bootrom_ar_req && m1_ar_allow_mask[1];
-    wire m0_bootrom_ar_req_elig = m0_has_bootrom_ar_req && !m0_has_active_sram_r && !m0_decerr_r_active_q;
+    logic m1_bootrom_ar_req_elig;
+    logic m0_bootrom_ar_req_elig;
+
+    assign m1_bootrom_ar_req_elig = m1_has_bootrom_ar_req && m1_ar_allow_mask[1];
+    assign m0_bootrom_ar_req_elig = m0_has_bootrom_ar_req && !m0_has_active_sram_r && !m0_decerr_r_active_q;
 
     // SRAM AR 仲裁：默认 M0 > M1 > M2，M1 冲突后由 sram_ar_m1_prio_q 提升为 M1 > M0 > M2
     assign m0_sram_ar_grant = (sram_ar_lock_q == LOCK_M0) ||
@@ -2235,7 +2609,9 @@ module axi_interconnect #(
     // 读响应选择与 RREADY 分发
     // -------------------------------------------------------------------------
     // 直接使用预寄存的 1-bit 队头归属与从端选择标志，消除 R 通道上的归约与高扇出 LUT
-    wire m2_sram_r_selected    = sram_r_owner_is_m2_q;
+    logic m2_sram_r_selected;
+
+    assign m2_sram_r_selected    = sram_r_owner_is_m2_q;
 
     assign m0_select_sram_r      = sram_r_owner_is_m0_q;
     assign m0_select_bootrom_r   = bootrom_r_owner_is_m0_q;
@@ -2253,7 +2629,9 @@ module axi_interconnect #(
     assign m1_select_ddr_r       = m1_select_r_q[9];
 
     // M0 RREADY 与从端 RVALID 解耦：FIFO 未满或 M0 就绪即可接收
-    wire m0_can_accept_r    = !m0_rdata_full || m0_fabric_axi_rready;
+    logic m0_can_accept_r;
+
+    assign m0_can_accept_r    = !m0_rdata_full || m0_fabric_axi_rready;
     assign m0_sram_rready    = m0_select_sram_r    && m0_can_accept_r;
     assign m0_bootrom_rready = m0_select_bootrom_r && m0_can_accept_r;
 
@@ -2311,7 +2689,7 @@ module axi_interconnect #(
     assign m2_sram_aw_trans = m2_sram_aw_grant && sram_xbar_axi_AWREADY;
     assign m2_dtcm_aw_trans = m2_dtcm_aw_grant && dtcm_xbar_axi_AWREADY;
 
-    always @(posedge clk or negedge rst_n) begin
+    always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m2_sram_r_active_q <= 1'b0;
             m2_sram_w_active_q <= 1'b0;
@@ -2380,25 +2758,39 @@ module axi_interconnect #(
     // -------------------------------------------------------------------------
     // AR 通道路由至 10 路从端
     // -------------------------------------------------------------------------
-    wire sram_ar_sel_m1 = (sram_ar_lock_q == LOCK_M1) ||
+    logic sram_ar_sel_m1;
+    logic sram_ar_sel_m2;
+
+    assign sram_ar_sel_m1 = (sram_ar_lock_q == LOCK_M1) ||
                           ((sram_ar_lock_q == LOCK_NONE) && m1_sram_ar_req_elig &&
                            (sram_ar_m1_prio_q || !m0_sram_ar_req_elig));
-    wire sram_ar_sel_m2 = (sram_ar_lock_q == LOCK_M2) ||
+    assign sram_ar_sel_m2 = (sram_ar_lock_q == LOCK_M2) ||
                           ((sram_ar_lock_q == LOCK_NONE) && !sram_ar_m1_prio_q &&
                            m2_sram_ar_req_elig && !m1_sram_ar_req_elig && !m0_sram_ar_req_elig);
 
-    assign sram_xbar_axi_ARADDR  = sram_ar_sel_m1 ? m1_fabric_axi_araddr  : (sram_ar_sel_m2 ? M2_AXI_ARADDR  : m0_fabric_axi_araddr);
-    assign sram_xbar_axi_ARID    = sram_ar_sel_m1 ? m1_fabric_axi_arid    : (sram_ar_sel_m2 ? M2_AXI_ARID    : m0_fabric_axi_arid);
-    assign sram_xbar_axi_ARLEN   = sram_ar_sel_m1 ? m1_fabric_axi_arlen   : (sram_ar_sel_m2 ? M2_AXI_ARLEN   : m0_fabric_axi_arlen);
-    assign sram_xbar_axi_ARSIZE  = sram_ar_sel_m1 ? m1_fabric_axi_arsize  : (sram_ar_sel_m2 ? M2_AXI_ARSIZE  : m0_fabric_axi_arsize);
-    assign sram_xbar_axi_ARBURST = sram_ar_sel_m1 ? m1_fabric_axi_arburst : (sram_ar_sel_m2 ? M2_AXI_ARBURST : m0_fabric_axi_arburst);
-    assign sram_xbar_axi_ARLOCK  = sram_ar_sel_m1 ? m1_fabric_axi_arlock  : (sram_ar_sel_m2 ? M2_AXI_ARLOCK  : m0_fabric_axi_arlock);
-    assign sram_xbar_axi_ARCACHE = sram_ar_sel_m1 ? m1_fabric_axi_arcache : (sram_ar_sel_m2 ? M2_AXI_ARCACHE : m0_fabric_axi_arcache);
-    assign sram_xbar_axi_ARPROT  = sram_ar_sel_m1 ? m1_fabric_axi_arprot  : (sram_ar_sel_m2 ? M2_AXI_ARPROT  : m0_fabric_axi_arprot);
-    assign sram_xbar_axi_ARQOS   = sram_ar_sel_m1 ? m1_fabric_axi_arqos   : (sram_ar_sel_m2 ? M2_AXI_ARQOS   : m0_fabric_axi_arqos);
+    assign sram_xbar_axi_ARADDR  = sram_ar_sel_m1 ? m1_fabric_axi_araddr  :
+        (sram_ar_sel_m2 ? M2_AXI_ARADDR  : m0_fabric_axi_araddr);
+    assign sram_xbar_axi_ARID    = sram_ar_sel_m1 ? m1_fabric_axi_arid    :
+        (sram_ar_sel_m2 ? M2_AXI_ARID    : m0_fabric_axi_arid);
+    assign sram_xbar_axi_ARLEN   = sram_ar_sel_m1 ? m1_fabric_axi_arlen   :
+        (sram_ar_sel_m2 ? M2_AXI_ARLEN   : m0_fabric_axi_arlen);
+    assign sram_xbar_axi_ARSIZE  = sram_ar_sel_m1 ? m1_fabric_axi_arsize  :
+        (sram_ar_sel_m2 ? M2_AXI_ARSIZE  : m0_fabric_axi_arsize);
+    assign sram_xbar_axi_ARBURST = sram_ar_sel_m1 ? m1_fabric_axi_arburst :
+        (sram_ar_sel_m2 ? M2_AXI_ARBURST : m0_fabric_axi_arburst);
+    assign sram_xbar_axi_ARLOCK  = sram_ar_sel_m1 ? m1_fabric_axi_arlock  :
+        (sram_ar_sel_m2 ? M2_AXI_ARLOCK  : m0_fabric_axi_arlock);
+    assign sram_xbar_axi_ARCACHE = sram_ar_sel_m1 ? m1_fabric_axi_arcache :
+        (sram_ar_sel_m2 ? M2_AXI_ARCACHE : m0_fabric_axi_arcache);
+    assign sram_xbar_axi_ARPROT  = sram_ar_sel_m1 ? m1_fabric_axi_arprot  :
+        (sram_ar_sel_m2 ? M2_AXI_ARPROT  : m0_fabric_axi_arprot);
+    assign sram_xbar_axi_ARQOS   = sram_ar_sel_m1 ? m1_fabric_axi_arqos   :
+        (sram_ar_sel_m2 ? M2_AXI_ARQOS   : m0_fabric_axi_arqos);
     assign sram_xbar_axi_ARVALID = m1_sram_ar_grant || m0_sram_ar_grant || m2_sram_ar_grant;
 
-    wire bootrom_ar_sel_m1 = (bootrom_ar_lock_q == LOCK_M1) ||
+    logic bootrom_ar_sel_m1;
+
+    assign bootrom_ar_sel_m1 = (bootrom_ar_lock_q == LOCK_M1) ||
                              ((bootrom_ar_lock_q == LOCK_NONE) && m1_bootrom_ar_req_elig &&
                               (bootrom_ar_m1_prio_q || !m0_bootrom_ar_req_elig));
 
@@ -2753,10 +3145,12 @@ module axi_interconnect #(
 
     // AWREADY 与本端 AWVALID 解耦，避免组合回环
     assign m1_fabric_axi_awready =
-        (is_m1_sram_w    && m1_aw_allow_mask[0] && !m2_sram_w_active_q && !sram_aw_lock_m2_q && sram_xbar_axi_AWREADY) ||
+        (is_m1_sram_w    && m1_aw_allow_mask[0] && !m2_sram_w_active_q && !sram_aw_lock_m2_q &&
+         sram_xbar_axi_AWREADY) ||
         (is_m1_bootrom_w && m1_aw_allow_mask[1] && bootrom_xbar_axi_AWREADY) ||
         (is_m1_itcm_w    && m1_aw_allow_mask[2] && itcm_xbar_axi_AWREADY)    ||
-        (is_m1_dtcm_w    && m1_aw_allow_mask[3] && !m2_dtcm_w_active_q && !dtcm_aw_lock_m2_q && dtcm_xbar_axi_AWREADY) ||
+        (is_m1_dtcm_w    && m1_aw_allow_mask[3] && !m2_dtcm_w_active_q && !dtcm_aw_lock_m2_q &&
+         dtcm_xbar_axi_AWREADY) ||
         (is_m1_dm_w      && m1_aw_allow_mask[4] && dm_xbar_axi_AWREADY)      ||
         (is_m1_apb_w     && m1_aw_allow_mask[5] && om0_xbar_axi_AWREADY)     ||
         (is_m1_clint_w   && m1_aw_allow_mask[6] && om1_xbar_axi_AWREADY)     ||
@@ -2978,3 +3372,5 @@ module axi_interconnect #(
 `undef ALKAID_DECLARE_AXI_LINK
 
 endmodule
+
+`default_nettype wire

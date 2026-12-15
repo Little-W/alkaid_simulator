@@ -5,6 +5,7 @@
  */
 
 `include "config.svh"
+`default_nettype none
 
 // ============================================================================
 // 模块名称：itcm_wrapper
@@ -71,10 +72,10 @@ module itcm_wrapper #(
     input  wire                              S_AXI_RREADY    // 读数据就绪
 );
 
-    localparam int STRB_WIDTH = DATA_WIDTH / 8;
-    localparam logic [1:0] AXI_RESP_OKAY   = 2'b00;
-    localparam logic [1:0] AXI_BURST_FIXED = 2'b00;
-    localparam logic [ADDR_WIDTH-1:0] ADDR_ONE = {{(ADDR_WIDTH - 1){1'b0}}, 1'b1};
+    localparam int                    STRB_WIDTH      = DATA_WIDTH / 8;
+    localparam logic [1:0]            AXI_RESP_OKAY   = 2'b00;
+    localparam logic [1:0]            AXI_BURST_FIXED = 2'b00;
+    localparam logic [ADDR_WIDTH-1:0] ADDR_ONE        = {{(ADDR_WIDTH - 1){1'b0}}, 1'b1};
 
     // ========================================================================
     // 1. AXI4 后门写通道状态机（独占 RAM 写端口，完全不阻塞 IFU 读）
@@ -85,27 +86,27 @@ module itcm_wrapper #(
         W_RESP = 2'd2
     } w_state_t;
 
-    w_state_t                        w_state_q;
-    logic [C_S_AXI_ID_WIDTH-1:0]     aw_id_q;
-    logic [ADDR_WIDTH-1:0]           aw_addr_q;
-    logic [7:0]                      aw_len_q;
-    logic [3:0]                      aw_step_q;
-    logic [1:0]                      aw_burst_q;
-    logic [7:0]                      w_beat_cnt_q;
-    // 两段进位选择低 8 位和，缩短写突发地址递增进位链
-    wire  [8:0]                      aw_addr_lo_sum = {1'b0, aw_addr_q[7:0]} + {5'd0, aw_step_q};
+    w_state_t                    w_state_q;
+    logic [C_S_AXI_ID_WIDTH-1:0] aw_id_q;
+    logic [ADDR_WIDTH-1:0]       aw_addr_q;
+    logic [7:0]                  aw_len_q;
+    logic [3:0]                  aw_step_q;
+    logic [1:0]                  aw_burst_q;
+    logic [7:0]                  w_beat_cnt_q;
+    logic [8:0]                  aw_addr_lo_sum;  // 两段进位选择低 8 位和，缩短写突发地址递增进位链
 
-    logic                            aw_ready_comb;
-    logic                            w_ready_comb;
-    logic                            b_valid_comb;
-    logic                            ram_we;
-    logic [STRB_WIDTH-1:0]           ram_we_mask;
-    logic [ADDR_WIDTH-1:0]           ram_waddr;
-    logic [DATA_WIDTH-1:0]           ram_wdata;
+    logic                        aw_ready_comb;
+    logic                        w_ready_comb;
+    logic                        b_valid_comb;
+    logic                        ram_we;
+    logic [STRB_WIDTH-1:0]       ram_we_mask;
+    logic [ADDR_WIDTH-1:0]       ram_waddr;
+    logic [DATA_WIDTH-1:0]       ram_wdata;
 
-    assign aw_ready_comb = (w_state_q == W_IDLE);
-    assign w_ready_comb  = (w_state_q == W_DATA);
-    assign b_valid_comb  = (w_state_q == W_RESP);
+    assign aw_addr_lo_sum = {1'b0, aw_addr_q[7:0]} + {5'd0, aw_step_q};
+    assign aw_ready_comb  = (w_state_q == W_IDLE);
+    assign w_ready_comb   = (w_state_q == W_DATA);
+    assign b_valid_comb   = (w_state_q == W_RESP);
 
     assign ram_we      = (w_state_q == W_DATA) && S_AXI_WVALID;
     assign ram_we_mask = S_AXI_WSTRB;
@@ -179,43 +180,43 @@ module itcm_wrapper #(
         R_ACTIVE = 1'b1
     } r_state_t;
 
-    r_state_t                        r_state_q;
-    logic [C_S_AXI_ID_WIDTH-1:0]     ar_id_q;
-    logic [ADDR_WIDTH-1:0]           ar_addr_q;
-    logic [7:0]                      ar_len_q;
-    logic [3:0]                      ar_step_q;
-    logic [1:0]                      ar_burst_q;
-    logic [7:0]                      ar_beat_cnt_q;
-    // 两段进位选择低 8 位和，缩短读突发地址递增进位链
-    wire  [8:0]                      ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
+    r_state_t                    r_state_q;
+    logic [C_S_AXI_ID_WIDTH-1:0] ar_id_q;
+    logic [ADDR_WIDTH-1:0]       ar_addr_q;
+    logic [7:0]                  ar_len_q;
+    logic [3:0]                  ar_step_q;
+    logic [1:0]                  ar_burst_q;
+    logic [7:0]                  ar_beat_cnt_q;
+    logic [8:0]                  ar_addr_lo_sum;     // 两段进位选择低 8 位和，缩短读突发地址递增进位链
 
     // 防饥饿计数：当 AXI 等待读且 IFU 占用读端口时递增，达到阈值后强制让出 1 拍给 AXI
-    logic [1:0]                      axi_rd_wait_cnt_q;
+    logic [1:0]                  axi_rd_wait_cnt_q;
 
     // AXI 读请求待发标志、已发流水标志与 1 项输出保持寄存器
-    logic                            axi_rd_want_q;
-    logic                            axi_rd_issued_q;
-    logic                            r_hold_valid_q;
-    logic [DATA_WIDTH-1:0]           r_hold_data_q;
-    logic                            r_hold_last_q;
+    logic                        axi_rd_want_q;
+    logic                        axi_rd_issued_q;
+    logic                        r_hold_valid_q;
+    logic [DATA_WIDTH-1:0]       r_hold_data_q;
+    logic                        r_hold_last_q;
 
-    // IFU 读响应寄存
-    logic                            itcm_rvalid_q;
+    // IFU 读响应打拍寄存
+    logic                        itcm_rvalid_q;
 
-    logic                            ar_ready_comb;
-    logic                            axi_rd_ready;
-    logic                            axi_rd_force;
-    logic                            axi_rd_grant;
-    logic                            itcm_gnt_comb;
-    logic [ADDR_WIDTH-1:0]           ram_raddr;
-    wire  [DATA_WIDTH-1:0]           ram_rdata;
+    logic                        ar_ready_comb;
+    logic                        axi_rd_ready;
+    logic                        axi_rd_force;
+    logic                        axi_rd_grant;
+    logic                        itcm_gnt_comb;
+    logic [ADDR_WIDTH-1:0]       ram_raddr;
+    logic [DATA_WIDTH-1:0]       ram_rdata;
 
-    assign ar_ready_comb = (r_state_q == R_IDLE);
-    assign axi_rd_ready  = axi_rd_want_q && !axi_rd_issued_q;
-    assign axi_rd_force  = (axi_rd_wait_cnt_q >= 2'd2);
-    assign axi_rd_grant  = axi_rd_ready && (!itcm_req_i || axi_rd_force);
-    assign itcm_gnt_comb = !(axi_rd_ready && axi_rd_force);
-    assign ram_raddr     = axi_rd_grant ? ar_addr_q : itcm_addr_i;
+    assign ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
+    assign ar_ready_comb  = (r_state_q == R_IDLE);
+    assign axi_rd_ready   = axi_rd_want_q && !axi_rd_issued_q;
+    assign axi_rd_force   = (axi_rd_wait_cnt_q >= 2'd2);
+    assign axi_rd_grant   = axi_rd_ready && (!itcm_req_i || axi_rd_force);
+    assign itcm_gnt_comb  = !(axi_rd_ready && axi_rd_force);
+    assign ram_raddr      = axi_rd_grant ? ar_addr_q : itcm_addr_i;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -330,3 +331,5 @@ module itcm_wrapper #(
     );
 
 endmodule
+
+`default_nettype wire

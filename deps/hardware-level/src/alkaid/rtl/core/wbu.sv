@@ -31,6 +31,8 @@
 //           commit_id 最新写回编号表过滤 WAW 过期结果，并打拍输出至 GPR 与 CSR。
 //           通过 PIPELINE_STAGES 参数隔离 P3 紧凑实现与 P4/P5 缓冲实现。
 // ============================================================================
+`default_nettype none
+
 module wbu #(
     parameter int PIPELINE_STAGES     = 5,     // 流水线级数（3/4/5）
     parameter bit ENABLE_BPU_ENHANCED = 1'b0   // 增强分支预测开关
@@ -670,3 +672,5 @@ module wbu #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

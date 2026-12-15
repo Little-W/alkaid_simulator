@@ -22,50 +22,69 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
-// bus_trans_cnt 记录 AXI 尚未结束的事务数量，并向仲裁逻辑提供当前和下一周期的忙状态
+// =============================================================================
+// 模块名称：bus_trans_cnt
+// 功能说明：AXI 在途事务计数器，记录当前尚未完成的事务总数，并同步输出本拍寄存值与
+//           组合次态值，供上级仲裁逻辑在本周期判断通道忙状态及是否允许新事务进入。
+// =============================================================================
 module bus_trans_cnt #(
-    parameter int COUNTER_WIDTH = 4  // 计数器位宽
+    parameter int COUNTER_WIDTH = 4  // 在途事务计数器位宽
 ) (
-    input  wire clk,
-    input  wire rst_n,
+    input  wire                     clk,                        // 系统时钟
+    input  wire                     rst_n,                      // 低有效异步复位
 
-    // transaction_start 与 transaction_end 分别在事务开始和结束时置位；同拍发生时计数不变
-    input  wire transaction_start,
-    input  wire transaction_end,
+    // 事务发起/完成脉冲（同拍同时拉高时净变化为 0）
+    input  wire                     transaction_start,          // 事务开始握手脉冲
+    input  wire                     transaction_end,            // 事务完成握手脉冲
 
-    // 输出同时给出寄存器化计数及组合计算的下一值，供上级在本周期决定是否允许新事务进入
-    output wire [COUNTER_WIDTH-1:0] outstanding_count,
-    output wire [COUNTER_WIDTH-1:0] outstanding_count_nxt,
-    output wire has_active_transaction,
-    output wire has_active_transaction_nxt
+    // 当前寄存态与组合次态在途事务指示
+    output wire [COUNTER_WIDTH-1:0] outstanding_count,          // 当前在途事务计数（寄存态）
+    output wire [COUNTER_WIDTH-1:0] outstanding_count_nxt,      // 下一拍在途事务计数（组合次态）
+    output wire                     has_active_transaction,     // 当前是否存在在途事务
+    output wire                     has_active_transaction_nxt  // 下一拍是否存在在途事务
 );
 
-    // 仅开始时加一、仅结束时减一、其余两种组合保持计数，以避免同拍开始和结束出现假计数变化
-    wire counter_inc = transaction_start & ~transaction_end;
-    wire counter_dec = ~transaction_start & transaction_end;
-    wire counter_keep = (transaction_start & transaction_end) |
-                        (~transaction_start & ~transaction_end);
+    // -------------------------------------------------------------------------
+    // 内部组合控制信号声明
+    // -------------------------------------------------------------------------
+    logic counter_inc;   // 仅发起事务：计数加 1
+    logic counter_dec;   // 仅完成事务：计数减 1
+    logic counter_keep;  // 同时发起/完成或均无效：计数保持
+
+    // -------------------------------------------------------------------------
+    // 次态计数与在途忙标志组合计算
+    // -------------------------------------------------------------------------
+    assign counter_inc  = transaction_start & ~transaction_end;
+    assign counter_dec  = ~transaction_start & transaction_end;
+    assign counter_keep = (transaction_start & transaction_end) |
+                          (~transaction_start & ~transaction_end);
 
     assign outstanding_count_nxt =
-        ({COUNTER_WIDTH{counter_inc}} & (outstanding_count + {{COUNTER_WIDTH-1{1'b0}}, 1'b1})) |
-        ({COUNTER_WIDTH{counter_dec}} & (outstanding_count - {{COUNTER_WIDTH-1{1'b0}}, 1'b1})) |
+        ({COUNTER_WIDTH{counter_inc}}  & (outstanding_count + {{COUNTER_WIDTH-1{1'b0}}, 1'b1})) |
+        ({COUNTER_WIDTH{counter_dec}}  & (outstanding_count - {{COUNTER_WIDTH-1{1'b0}}, 1'b1})) |
         ({COUNTER_WIDTH{counter_keep}} & outstanding_count);
 
-    // 任一当前或下一计数大于零时，分别将对应的 has_active_transaction 标志置位
-    assign has_active_transaction = outstanding_count > 0;
-    assign has_active_transaction_nxt = outstanding_count_nxt > 0;
+    // 当前或次态计数大于零时，分别将对应的活跃标志置位
+    assign has_active_transaction     = (outstanding_count > 0);
+    assign has_active_transaction_nxt = (outstanding_count_nxt > 0);
 
-    // counter_dfflr 在每个时钟周期写入下一计数；复位时清零所有未完成事务记录
+    // -------------------------------------------------------------------------
+    // 在途计数寄存器实例（复位清零，每拍锁存次态计数）
+    // -------------------------------------------------------------------------
     gnrl_dfflr #(
-        .DW(COUNTER_WIDTH)
+        .DW (COUNTER_WIDTH)
     ) counter_dfflr (
-        .clk  (clk),
-        .rst_n(rst_n),
-        .lden (1'b1),
-        .dnxt (outstanding_count_nxt),
-        .qout (outstanding_count)
+        .clk   (clk),
+        .rst_n (rst_n),
+        .lden  (1'b1),
+        .dnxt  (outstanding_count_nxt),
+        .qout  (outstanding_count)
     );
 
 endmodule
+
+`default_nettype wire

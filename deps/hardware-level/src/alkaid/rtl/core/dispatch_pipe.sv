@@ -22,6 +22,8 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
 // ============================================================================
@@ -328,7 +330,7 @@ module dispatch_pipe #(
 
             if (ENABLE_BPU_ENHANCED) begin : gen_direct_bpu_recovery
                 assign bpu_cond_recovery_pc_o = pred_taken_i ?
-                    (inst_addr_i + (ENABLE_C && inst_len_2_i ?
+                    (inst_addr_i + ((ENABLE_C && inst_len_2_i) ?
                         `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
                     bjp_adder_result_i;
             end else begin : gen_no_direct_bpu_recovery
@@ -573,7 +575,7 @@ module dispatch_pipe #(
                 logic [`INST_ADDR_WIDTH-1:0] bpu_cond_recovery_pc_d;
 
                 assign bpu_cond_recovery_pc_d = pred_taken_i ?
-                    (inst_addr_i + (ENABLE_C && inst_len_2_i ?
+                    (inst_addr_i + ((ENABLE_C && inst_len_2_i) ?
                         `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4)) :
                     bjp_adder_result_i;
 
@@ -813,3 +815,5 @@ module dispatch_pipe #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

@@ -22,6 +22,8 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
 // ============================================================================
@@ -31,59 +33,60 @@
 //   1. 寄存最近完成的 ALU（双 Bank 乒乓）、LSU 与 MUL 结果，供执行级指令直接
 //      前递，缩短寄存器堆回写相关停顿。
 //   2. 复用 ALU/LSU 预选数据通路给本地条件分支比较器，消除重复 2:1 选择树。
-//   3. RV32 本地条件分支比较采用 4 组并行字节比较 + 两级平衡归约，缩短进位链。
+//   3. RV32 本地条件分支比较通过翻转 MSB 复用原生无符号进位链，压缩 LUT 级数。
 // ============================================================================
 module exu_bypass_bank #(
-    parameter bit ENABLE_MISALIGNED_DATA      = 1'b0,                  // 非对齐访存使能
-    parameter bit USE_ASSOC_BYPASS_SELECT     = ENABLE_MISALIGNED_DATA,// 结合型旁路选择树使能
+    parameter bit ENABLE_MISALIGNED_DATA      = 1'b0,                   // 非对齐访存使能
+    parameter bit USE_ASSOC_BYPASS_SELECT     = ENABLE_MISALIGNED_DATA, // 结合型旁路选择树使能
     // P3/P4 复用 ALU 比较标志，仅在保留本地分支比较器时生成下方比较电路
     parameter bit ENABLE_LOCAL_BRANCH_COMPARE = 1'b1
 ) (
-    input  logic                         clk,                     // 系统时钟
-    input  logic                         rst_n,                   // 低有效异步复位
+    input  wire                         clk,                     // 系统时钟
+    input  wire                         rst_n,                   // 低有效异步复位
 
     // 各执行单元写回旁路银行的写端口
-    input  logic                         alu_write_en_i,          // ALU 旁路写使能
-    input  logic                         alu_write_bank_i,        // ALU 双 Bank 写选择
-    input  logic [`REG_DATA_WIDTH-1:0]   alu_write_data_i,        // ALU 旁路写入数据
-    input  logic                         lsu_write_en_i,          // LSU 旁路写使能
-    input  logic [`REG_DATA_WIDTH-1:0]   lsu_write_data_i,        // LSU 旁路写入数据
-    input  logic                         mul_write_en_i,          // MUL 旁路写使能
-    input  logic [`REG_DATA_WIDTH-1:0]   mul_write_data_i,        // MUL 旁路写入数据
+    input  wire                         alu_write_en_i,          // ALU 旁路写使能
+    input  wire                         alu_write_bank_i,        // ALU 双 Bank 写选择
+    input  wire [`REG_DATA_WIDTH-1:0]   alu_write_data_i,        // ALU 旁路写入数据
+    input  wire                         lsu_write_en_i,          // LSU 旁路写使能
+    input  wire [`REG_DATA_WIDTH-1:0]   lsu_write_data_i,        // LSU 旁路写入数据
+    input  wire                         mul_write_en_i,          // MUL 旁路写使能
+    input  wire [`REG_DATA_WIDTH-1:0]   mul_write_data_i,        // MUL 旁路写入数据
 
     // 操作数 1/2 旁路来源编码与 ALU Bank 选择
-    input  logic [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i,        // op1 旁路源（NONE/ALU/LSU/MUL）
-    input  logic [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,        // op2 旁路源（NONE/ALU/LSU/MUL）
-    input  logic                         bypass_bank_op1_i,       // op1 读取 ALU Bank 号
-    input  logic                         bypass_bank_op2_i,       // op2 读取 ALU Bank 号
+    input  wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op1_i,        // op1 旁路源（NONE/ALU/LSU/MUL）
+    input  wire [`BYPASS_SRC_WIDTH-1:0] bypass_src_op2_i,        // op2 旁路源（NONE/ALU/LSU/MUL）
+    input  wire                         bypass_bank_op1_i,       // op1 读取 ALU Bank 号
+    input  wire                         bypass_bank_op2_i,       // op2 读取 ALU Bank 号
 
     // 本地条件分支比较输入
-    input  logic [`REG_DATA_WIDTH-1:0]   branch_raw_op1_i,        // 未旁路分支源操作数 1
-    input  logic [`REG_DATA_WIDTH-1:0]   branch_raw_op2_i,        // 未旁路分支源操作数 2
-    input  logic [1:0]                   branch_compare_mode_i,   // 分支比较模式（00无/01等/10有符号小/11无符号小）
-    input  logic                         branch_compare_invert_i, // 分支比较结果取反标志
+    input  wire [`REG_DATA_WIDTH-1:0]   branch_raw_op1_i,        // 未旁路分支源操作数 1
+    input  wire [`REG_DATA_WIDTH-1:0]   branch_raw_op2_i,        // 未旁路分支源操作数 2
+    input  wire [1:0]                   branch_compare_mode_i,   // 分支比较模式（00无/01等/10有符号小/11无符号小）
+    input  wire                         branch_compare_invert_i, // 分支比较结果取反标志
 
     // 旁路输出与分支判定输出
-    output logic [`REG_DATA_WIDTH-1:0]   bypass_data_op1_o,       // op1 旁路输出数据
-    output logic [`REG_DATA_WIDTH-1:0]   bypass_data_op2_o,       // op2 旁路输出数据
-    output logic [`REG_DATA_WIDTH-1:0]   lsu_bypass_data_o,       // LSU 最近一次写回旁路数据
-    output logic                         cond_branch_taken_o,     // 本地条件分支跳转判定结果
-    output logic                         alu_bypass_bank_o        // 当前 ALU 写 Bank 透传
+    output wire [`REG_DATA_WIDTH-1:0]   bypass_data_op1_o,       // op1 旁路输出数据
+    output wire [`REG_DATA_WIDTH-1:0]   bypass_data_op2_o,       // op2 旁路输出数据
+    output wire [`REG_DATA_WIDTH-1:0]   lsu_bypass_data_o,       // LSU 最近一次写回旁路数据
+    output wire                         cond_branch_taken_o,     // 本地条件分支跳转判定结果
+    output wire                         alu_bypass_bank_o        // 当前 ALU 写 Bank 透传
 );
 
     // ========================================================================
     // 1. 旁路打拍寄存器组（ALU 双 Bank、LSU 单 Bank、MUL 单 Bank）
     // ========================================================================
-    logic [`REG_DATA_WIDTH-1:0] alu_bank0;
-    logic [`REG_DATA_WIDTH-1:0] alu_bank1;
-    logic [`REG_DATA_WIDTH-1:0] lsu_bank0;
-    logic [7:0]                 lsu_bank0_lo;
-    logic [7:0]                 lsu_bank0_byte1;
+    logic [`REG_DATA_WIDTH-1:0]  alu_bank0;
+    logic [`REG_DATA_WIDTH-1:0]  alu_bank1;
+    logic [`REG_DATA_WIDTH-1:0]  lsu_bank0;
+    logic [7:0]                  lsu_bank0_lo;
+    logic [7:0]                  lsu_bank0_byte1;
     logic [`REG_DATA_WIDTH-17:0] lsu_bank0_hi;
-    logic [`REG_DATA_WIDTH-1:0] mul_bank0;
+    logic [`REG_DATA_WIDTH-1:0]  mul_bank0;
 
     assign alu_bypass_bank_o = alu_write_bank_i;
 
+    // 数据通路打拍寄存器：ALU 双 Bank、LSU 低字节与 MUL 寄存器免复位以降低复位扇出
     always_ff @(posedge clk) begin
         if (alu_write_en_i) begin
             if (alu_write_bank_i) begin
@@ -143,15 +146,15 @@ module exu_bypass_bank #(
             logic [`REG_DATA_WIDTH-1:0] branch_compare_op2;
             logic                       branch_compare_eq;
             logic                       branch_compare_lt_unsigned;
+            logic                       cond_branch_taken;
 
             assign branch_compare_op1 =
                 bypass_src_op1_i[1] ? lsu_bank0 : none_or_alu_op1;
             assign branch_compare_op2 =
                 bypass_src_op2_i[1] ? lsu_bank0 : none_or_alu_op2;
 
-            logic cond_branch_taken;
             if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
-                // RV32：使用原生 32 位进位链并行比较（面向 7-Series CARRY4），
+                // RV32：使用原生 32 位进位链并行比较，
                 // 有符号比较通过翻转 MSB 复用同一条无符号比较链，消除字节级联后的 4 级 LUT 归约树
                 logic        branch_is_eq_mode;
                 logic        branch_is_lt_signed;
@@ -162,11 +165,11 @@ module exu_bypass_bank #(
                 assign branch_is_lt_signed = (branch_compare_mode_i == 2'b10);
 
                 assign branch_lt_op1 = {
-                    branch_compare_op1[31] ^ branch_is_lt_signed,
+                    (branch_compare_op1[31] ^ branch_is_lt_signed),
                     branch_compare_op1[30:0]
                 };
                 assign branch_lt_op2 = {
-                    branch_compare_op2[31] ^ branch_is_lt_signed,
+                    (branch_compare_op2[31] ^ branch_is_lt_signed),
                     branch_compare_op2[30:0]
                 };
 
@@ -183,12 +186,13 @@ module exu_bypass_bank #(
                 logic                     branch_compare_signs_differ;
                 logic                     branch_compare_lt_signed;
 
-                assign branch_compare_sub = {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
+                assign branch_compare_sub =
+                    {1'b0, branch_compare_op1} - {1'b0, branch_compare_op2};
                 assign branch_compare_signs_differ =
                     branch_compare_op1[`REG_DATA_WIDTH-1] ^ branch_compare_op2[`REG_DATA_WIDTH-1];
 
-                assign branch_compare_eq          = ~|(branch_compare_op1 ^ branch_compare_op2);
-                assign branch_compare_lt_signed   = branch_compare_signs_differ ?
+                assign branch_compare_eq = ~|(branch_compare_op1 ^ branch_compare_op2);
+                assign branch_compare_lt_signed = branch_compare_signs_differ ?
                     branch_compare_op1[`REG_DATA_WIDTH-1] :
                     branch_compare_sub[`REG_DATA_WIDTH-1];
                 assign branch_compare_lt_unsigned = branch_compare_sub[`REG_DATA_WIDTH];
@@ -202,6 +206,7 @@ module exu_bypass_bank #(
                     endcase
                 end
             end
+
             assign cond_branch_taken_o = cond_branch_taken;
         end else begin : gen_no_local_branch_compare
             assign cond_branch_taken_o = 1'b0;
@@ -216,3 +221,5 @@ module exu_bypass_bank #(
     assign bypass_data_op2_o = bypass_src_op2_i[1] ? lsu_or_mul_op2 : none_or_alu_op2;
 
 endmodule
+
+`default_nettype wire

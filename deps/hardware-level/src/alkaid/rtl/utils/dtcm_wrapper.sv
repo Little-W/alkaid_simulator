@@ -5,6 +5,7 @@
  */
 
 `include "config.svh"
+`default_nettype none
 
 // ============================================================================
 // 模块名称：dtcm_wrapper
@@ -26,63 +27,63 @@ module dtcm_wrapper #(
     parameter bit    INIT_MEM           = 1'b0,              // 是否通过 $readmemh 初始化存储
     parameter string INIT_FILE          = "main_dtcm.mem"    // 初始化镜像文件名
 ) (
-    input  wire                              clk,            // 系统时钟
-    input  wire                              rst_n,          // 低有效异步复位
+    input  wire                              clk,                 // 系统时钟
+    input  wire                              rst_n,               // 低有效异步复位
 
     // ---------------- 内核 LSU 直连读写端口 ----------------
-    input  wire                              dtcm_re_i,      // LSU 读使能
-    input  wire [ADDR_WIDTH-1:0]             dtcm_raddr_i,   // LSU 读字节地址
-    output wire [DATA_WIDTH-1:0]             dtcm_rdata_o,   // LSU 读返回数据（含同拍 RAW 旁路）
-    output wire                              dtcm_rvalid_o,  // LSU 读数据有效（同步一拍）
-    input  wire                              dtcm_we_i,      // LSU 写使能
-    input  wire [(DATA_WIDTH/8)-1:0]         dtcm_wstrb_i,   // LSU 写字节掩码
-    input  wire [ADDR_WIDTH-1:0]             dtcm_waddr_i,   // LSU 写字节地址
-    input  wire [DATA_WIDTH-1:0]             dtcm_wdata_i,   // LSU 写数据
-    output wire                              dtcm_gnt_o,     // LSU 授权信号（恒为 1'b1）
-    output wire                              dtcm_axi_rd_busy_o, // AXI 后门读待发标志（纯寄存器输出）
+    input  wire                              dtcm_re_i,           // LSU 读使能
+    input  wire [ADDR_WIDTH-1:0]             dtcm_raddr_i,        // LSU 读字节地址
+    output wire [DATA_WIDTH-1:0]             dtcm_rdata_o,        // LSU 读返回数据（含同拍 RAW 旁路）
+    output wire                              dtcm_rvalid_o,       // LSU 读数据有效（同步一拍）
+    input  wire                              dtcm_we_i,           // LSU 写使能
+    input  wire [(DATA_WIDTH/8)-1:0]         dtcm_wstrb_i,        // LSU 写字节掩码
+    input  wire [ADDR_WIDTH-1:0]             dtcm_waddr_i,        // LSU 写字节地址
+    input  wire [DATA_WIDTH-1:0]             dtcm_wdata_i,        // LSU 写数据
+    output wire                              dtcm_gnt_o,          // LSU 授权信号（恒为 1'b1）
+    output wire                              dtcm_axi_rd_busy_o,  // AXI 后门读待发标志（纯寄存器输出）
 
     // ---------------- AXI4-Full 从端后门写通道 ----------------
-    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_AWID,     // 写地址 ID
-    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,   // 写起始字节地址
-    input  wire [7:0]                        S_AXI_AWLEN,    // 写突发长度（拍数 - 1）
-    input  wire [2:0]                        S_AXI_AWSIZE,   // 写单拍字节数编码
-    input  wire [1:0]                        S_AXI_AWBURST,  // 写突发类型（支持 FIXED / INCR）
-    input  wire                              S_AXI_AWVALID,  // 写地址有效
-    output wire                              S_AXI_AWREADY,  // 写地址就绪
+    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_AWID,          // 写地址 ID
+    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_AWADDR,        // 写起始字节地址
+    input  wire [7:0]                        S_AXI_AWLEN,         // 写突发长度（拍数 - 1）
+    input  wire [2:0]                        S_AXI_AWSIZE,        // 写单拍字节数编码
+    input  wire [1:0]                        S_AXI_AWBURST,       // 写突发类型（支持 FIXED / INCR）
+    input  wire                              S_AXI_AWVALID,       // 写地址有效
+    output wire                              S_AXI_AWREADY,       // 写地址就绪
 
-    input  wire [DATA_WIDTH-1:0]             S_AXI_WDATA,    // 写数据
-    input  wire [(DATA_WIDTH/8)-1:0]         S_AXI_WSTRB,    // 写字节使能掩码
-    input  wire                              S_AXI_WLAST,    // 写突发末拍标志
-    input  wire                              S_AXI_WVALID,   // 写数据有效
-    output wire                              S_AXI_WREADY,   // 写数据就绪
+    input  wire [DATA_WIDTH-1:0]             S_AXI_WDATA,         // 写数据
+    input  wire [(DATA_WIDTH/8)-1:0]         S_AXI_WSTRB,         // 写字节使能掩码
+    input  wire                              S_AXI_WLAST,         // 写突发末拍标志
+    input  wire                              S_AXI_WVALID,        // 写数据有效
+    output wire                              S_AXI_WREADY,        // 写数据就绪
 
-    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_BID,      // 写响应 ID
-    output wire [1:0]                        S_AXI_BRESP,    // 写响应状态（固定 OKAY）
-    output wire                              S_AXI_BVALID,   // 写响应有效
-    input  wire                              S_AXI_BREADY,   // 写响应就绪
+    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_BID,           // 写响应 ID
+    output wire [1:0]                        S_AXI_BRESP,         // 写响应状态（固定 OKAY）
+    output wire                              S_AXI_BVALID,        // 写响应有效
+    input  wire                              S_AXI_BREADY,        // 写响应就绪
 
     // ---------------- AXI4-Full 从端后门读通道 ----------------
-    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_ARID,     // 读地址 ID
-    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,   // 读起始字节地址
-    input  wire [7:0]                        S_AXI_ARLEN,    // 读突发长度（拍数 - 1）
-    input  wire [2:0]                        S_AXI_ARSIZE,   // 读单拍字节数编码
-    input  wire [1:0]                        S_AXI_ARBURST,  // 读突发类型（支持 FIXED / INCR）
-    input  wire                              S_AXI_ARVALID,  // 读地址有效
-    output wire                              S_AXI_ARREADY,  // 读地址就绪
+    input  wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_ARID,          // 读地址 ID
+    input  wire [C_S_AXI_ADDR_WIDTH-1:0]     S_AXI_ARADDR,        // 读起始字节地址
+    input  wire [7:0]                        S_AXI_ARLEN,         // 读突发长度（拍数 - 1）
+    input  wire [2:0]                        S_AXI_ARSIZE,        // 读单拍字节数编码
+    input  wire [1:0]                        S_AXI_ARBURST,       // 读突发类型（支持 FIXED / INCR）
+    input  wire                              S_AXI_ARVALID,       // 读地址有效
+    output wire                              S_AXI_ARREADY,       // 读地址就绪
 
-    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_RID,      // 读数据 ID
-    output wire [DATA_WIDTH-1:0]             S_AXI_RDATA,    // 读返回数据
-    output wire [1:0]                        S_AXI_RRESP,    // 读响应状态（固定 OKAY）
-    output wire                              S_AXI_RLAST,    // 读突发末拍标志
-    output wire                              S_AXI_RVALID,   // 读数据有效
-    input  wire                              S_AXI_RREADY    // 读数据就绪
+    output wire [C_S_AXI_ID_WIDTH-1:0]       S_AXI_RID,           // 读数据 ID
+    output wire [DATA_WIDTH-1:0]             S_AXI_RDATA,         // 读返回数据
+    output wire [1:0]                        S_AXI_RRESP,         // 读响应状态（固定 OKAY）
+    output wire                              S_AXI_RLAST,         // 读突发末拍标志
+    output wire                              S_AXI_RVALID,        // 读数据有效
+    input  wire                              S_AXI_RREADY         // 读数据就绪
 );
 
-    localparam int STRB_WIDTH = DATA_WIDTH / 8;
-    localparam int ADDR_LSB   = $clog2(STRB_WIDTH);
-    localparam logic [1:0] AXI_RESP_OKAY   = 2'b00;
-    localparam logic [1:0] AXI_BURST_FIXED = 2'b00;
-    localparam logic [ADDR_WIDTH-1:0] ADDR_ONE = {{(ADDR_WIDTH - 1){1'b0}}, 1'b1};
+    localparam int                    STRB_WIDTH      = DATA_WIDTH / 8;
+    localparam int                    ADDR_LSB        = $clog2(STRB_WIDTH);
+    localparam logic [1:0]            AXI_RESP_OKAY   = 2'b00;
+    localparam logic [1:0]            AXI_BURST_FIXED = 2'b00;
+    localparam logic [ADDR_WIDTH-1:0] ADDR_ONE        = {{(ADDR_WIDTH - 1){1'b0}}, 1'b1};
 
     // 内核 LSU 始终享有绝对优先级
     assign dtcm_gnt_o = 1'b1;
@@ -96,30 +97,30 @@ module dtcm_wrapper #(
         W_RESP = 2'd2
     } w_state_t;
 
-    w_state_t                        w_state_q;
-    logic [C_S_AXI_ID_WIDTH-1:0]     aw_id_q;
-    logic [ADDR_WIDTH-1:0]           aw_addr_q;
-    logic [7:0]                      aw_len_q;
-    logic [3:0]                      aw_step_q;
-    logic [1:0]                      aw_burst_q;
-    logic [7:0]                      w_beat_cnt_q;
-    // 两段进位选择低 8 位和，缩短写突发地址递增进位链
-    wire  [8:0]                      aw_addr_lo_sum = {1'b0, aw_addr_q[7:0]} + {5'd0, aw_step_q};
+    w_state_t                    w_state_q;
+    logic [C_S_AXI_ID_WIDTH-1:0] aw_id_q;
+    logic [ADDR_WIDTH-1:0]       aw_addr_q;
+    logic [7:0]                  aw_len_q;
+    logic [3:0]                  aw_step_q;
+    logic [1:0]                  aw_burst_q;
+    logic [7:0]                  w_beat_cnt_q;
+    logic [8:0]                  aw_addr_lo_sum;  // 两段进位选择低 8 位和，缩短写突发地址递增进位链
 
-    logic                            aw_ready_comb;
-    logic                            w_ready_comb;
-    logic                            b_valid_comb;
-    logic                            axi_w_fire;
-    logic                            ram_we;
-    logic [STRB_WIDTH-1:0]           ram_we_mask;
-    logic [ADDR_WIDTH-1:0]           ram_waddr;
-    logic [DATA_WIDTH-1:0]           ram_wdata;
+    logic                        aw_ready_comb;
+    logic                        w_ready_comb;
+    logic                        b_valid_comb;
+    logic                        axi_w_fire;
+    logic                        ram_we;
+    logic [STRB_WIDTH-1:0]       ram_we_mask;
+    logic [ADDR_WIDTH-1:0]       ram_waddr;
+    logic [DATA_WIDTH-1:0]       ram_wdata;
 
-    assign aw_ready_comb = (w_state_q == W_IDLE);
+    assign aw_addr_lo_sum = {1'b0, aw_addr_q[7:0]} + {5'd0, aw_step_q};
+    assign aw_ready_comb  = (w_state_q == W_IDLE);
     // LSU 写使能有效时通过 WREADY 对 AXI 后门写施加反压
-    assign w_ready_comb  = (w_state_q == W_DATA) && !dtcm_we_i;
-    assign b_valid_comb  = (w_state_q == W_RESP);
-    assign axi_w_fire    = w_ready_comb && S_AXI_WVALID;
+    assign w_ready_comb   = (w_state_q == W_DATA) && !dtcm_we_i;
+    assign b_valid_comb   = (w_state_q == W_RESP);
+    assign axi_w_fire     = w_ready_comb && S_AXI_WVALID;
 
     assign ram_we      = dtcm_we_i || axi_w_fire;
     assign ram_we_mask = dtcm_we_i ? dtcm_wstrb_i : S_AXI_WSTRB;
@@ -193,49 +194,49 @@ module dtcm_wrapper #(
         R_ACTIVE = 1'b1
     } r_state_t;
 
-    r_state_t                        r_state_q;
-    logic [C_S_AXI_ID_WIDTH-1:0]     ar_id_q;
-    logic [ADDR_WIDTH-1:0]           ar_addr_q;
-    logic [7:0]                      ar_len_q;
-    logic [3:0]                      ar_step_q;
-    logic [1:0]                      ar_burst_q;
-    logic [7:0]                      ar_beat_cnt_q;
-    // 两段进位选择低 8 位和，缩短读突发地址递增进位链
-    wire  [8:0]                      ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
+    r_state_t                       r_state_q;
+    logic [C_S_AXI_ID_WIDTH-1:0]    ar_id_q;
+    logic [ADDR_WIDTH-1:0]          ar_addr_q;
+    logic [7:0]                     ar_len_q;
+    logic [3:0]                     ar_step_q;
+    logic [1:0]                     ar_burst_q;
+    logic [7:0]                     ar_beat_cnt_q;
+    logic [8:0]                     ar_addr_lo_sum;  // 两段进位选择低 8 位和，缩短读突发地址递增进位链
 
     // AXI 读请求待发标志、已发流水标志与 1 项输出保持寄存器
-    logic                            axi_rd_want_q;
-    logic                            axi_rd_issued_q;
-    logic                            r_hold_valid_q;
-    logic [DATA_WIDTH-1:0]           r_hold_data_q;
-    logic                            r_hold_last_q;
+    logic                           axi_rd_want_q;
+    logic                           axi_rd_issued_q;
+    logic                           r_hold_valid_q;
+    logic [DATA_WIDTH-1:0]          r_hold_data_q;
+    logic                           r_hold_last_q;
 
-    // 内核 LSU 读有效与同拍同字 RAW 旁路寄存器
-    logic                            dtcm_rvalid_q;
-    logic                            raw_hit_q;
-    logic [STRB_WIDTH-1:0]           raw_wstrb_q;
-    logic [DATA_WIDTH-1:0]           raw_wdata_q;
+    // 内核 LSU 读有效与同拍同字 RAW 旁路打拍寄存器
+    logic                           dtcm_rvalid_q;
+    logic                           raw_hit_q;
+    logic [STRB_WIDTH-1:0]          raw_wstrb_q;
+    logic [DATA_WIDTH-1:0]          raw_wdata_q;
 
-    logic                            ar_ready_comb;
-    logic                            axi_rd_grant;
-    logic [ADDR_WIDTH-1:0]           ram_raddr;
-    wire  [DATA_WIDTH-1:0]           ram_rdata;
+    logic                           ar_ready_comb;
+    logic                           axi_rd_grant;
+    logic [ADDR_WIDTH-1:0]          ram_raddr;
+    logic [DATA_WIDTH-1:0]          ram_rdata;
 
-    logic [ADDR_WIDTH-ADDR_LSB-1:0]  core_rword;
-    logic [ADDR_WIDTH-ADDR_LSB-1:0]  core_wword;
-    logic                            raw_hit_d;
-    logic [DATA_WIDTH-1:0]           dtcm_rdata_mux;
+    logic [ADDR_WIDTH-ADDR_LSB-1:0] core_rword;
+    logic [ADDR_WIDTH-ADDR_LSB-1:0] core_wword;
+    logic                           raw_hit_d;
+    logic [DATA_WIDTH-1:0]          dtcm_rdata_mux;
 
-    assign core_rword    = dtcm_raddr_i[ADDR_WIDTH-1:ADDR_LSB];
-    assign core_wword    = dtcm_waddr_i[ADDR_WIDTH-1:ADDR_LSB];
+    assign ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
+    assign core_rword     = dtcm_raddr_i[ADDR_WIDTH-1:ADDR_LSB];
+    assign core_wword     = dtcm_waddr_i[ADDR_WIDTH-1:ADDR_LSB];
     // 只要同拍写使能有效且读写字地址匹配即触发 RAW 旁路，解耦对 dtcm_re_i 的依赖
-    assign raw_hit_d     = dtcm_we_i && (core_rword == core_wword);
+    assign raw_hit_d      = dtcm_we_i && (core_rword == core_wword);
 
-    assign ar_ready_comb = (r_state_q == R_IDLE);
+    assign ar_ready_comb  = (r_state_q == R_IDLE);
     // 仅当 AXI 有待发拍、上一拍未发出且 LSU 不读时授权 AXI 读
-    assign axi_rd_grant  = axi_rd_want_q && !axi_rd_issued_q && !dtcm_re_i;
+    assign axi_rd_grant   = axi_rd_want_q && !axi_rd_issued_q && !dtcm_re_i;
     // 默认投机读内核地址，仅在 AXI 获授权拍切换至 ar_addr_q，彻底移除提前读使能对 BRAM 地址的依赖
-    assign ram_raddr     = axi_rd_grant ? ar_addr_q : dtcm_raddr_i;
+    assign ram_raddr      = axi_rd_grant ? ar_addr_q : dtcm_raddr_i;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -358,3 +359,5 @@ module dtcm_wrapper #(
     );
 
 endmodule
+
+`default_nettype wire

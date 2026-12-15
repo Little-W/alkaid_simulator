@@ -6,6 +6,8 @@
 // 功能描述: CLINT 软件中断与定时器 AXI4-Full 从端模块
 //           实现 msip、mtime、mtimecmp 寄存器的读写访问，输出 timer_irq 与 soft_irq。
 // ============================================================================
+`default_nettype none
+
 module clint_swi #(
     parameter int C_S_AXI_ID_WIDTH   = 2,
     parameter int C_S_AXI_DATA_WIDTH = 32,
@@ -318,3 +320,5 @@ module clint_swi #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

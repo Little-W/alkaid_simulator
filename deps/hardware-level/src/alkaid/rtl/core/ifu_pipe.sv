@@ -27,6 +27,8 @@
 // IF/ID 级间打拍寄存器模块
 // 功能：锁存取指返回的指令、PC、RVC 压缩长度标记及分支预测元数据，并处理 stall 保持与单拍延迟冲刷屏蔽。
 //       在三级流水配置中，该级同时承担 IF/EX 边界寄存职责，译码与发射位于其后以组合逻辑完成。
+`default_nettype none
+
 module ifu_pipe #(
     parameter int PIPELINE_STAGES     = 5,    // 流水线级数（3/4/5）
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64（用于 RVC 解压器）
@@ -213,3 +215,5 @@ module ifu_pipe #(
     assign inst_valid_o     = registered_inst_valid;
 
 endmodule
+
+`default_nettype wire

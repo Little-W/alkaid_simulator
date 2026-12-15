@@ -22,17 +22,19 @@
  SOFTWARE.
  */
 
+`default_nettype none
 `include "defines.svh"
 
 // ============================================================================
 // 模块名称: axi_m1_dbg_mux
-// 功能描述: 轻量级 2:1 AXI4-Full 仲裁多路器，将处理器核 M1（S0）与 JTAG DM
-//           System Bus Access 主端（S1）合路接入 u_axi_interconnect M1。
-//           常规运行期间 S1 空闲时默认零周期直通 S0，仅在 S0 无在途事务时切给 S1，
-//           保证 AXI4 事务顺序安全且不影响核心访存吞吐。
-//           S1 侧内置单拍请求/响应寄存切片（AW/W/AR/B/R），完全隔离 jtag_dm
-//           与 M1 关键路径的组合负载，同时用单比特寄存控制（s0_en_q/grant_s1_q）
-//           将 S0 侧门控开销压缩至最小。
+// 功能描述: 面向 150 MHz 时序收敛的轻量级 2:1 AXI4-Full 仲裁多路器，将处理器核
+//           M1（S0）与 JTAG DM System Bus Access 主端（S1）合路接入 u_axi_interconnect M1。
+//           1. 常规运行期间 S1 空闲时默认零周期直通 S0，仅在 S0 无在途事务时切给 S1，
+//              保证 AXI4 事务顺序安全且不影响核心访存吞吐；
+//           2. S1 侧内置 150 MHz 双向寄存切片（前向 AW/W/AR 请求切片 + 反向 B/R 响应切片），
+//              彻底切断 jtag_dm 与核心 M1 关键路径之间的组合扇出与握手环路；
+//           3. 仲裁状态机同步预译码单比特寄存控制（grant_s1_q / s0_en_q），将 S0 侧门控
+//              与多路选择逻辑压缩至最低级数。
 // ============================================================================
 module axi_m1_dbg_mux #(
     parameter int ID_WIDTH   = `BUS_ID_WIDTH,
@@ -160,11 +162,19 @@ module axi_m1_dbg_mux #(
     output wire                        M_AXI_RREADY
 );
 
-    // 仲裁状态：
-    //   ARB_S0      : 默认直通核 M1；若 S1 请求且 S0 无在途事务则切至 S1
-    //   ARB_DRAIN_S0: 屏蔽 S0 新请求，等待 S0 在途读写完成再切给 S1
-    //   ARB_S1_WR   : S1 单笔写事务独占，直至 B 通道锁存至 S1 响应寄存切片
-    //   ARB_S1_RD   : S1 单笔读事务独占，直至 RLAST 锁存至 S1 响应寄存切片
+    // ========================================================================
+    // 1. 仲裁状态机定义与 S0 在途计数器
+    // ========================================================================
+    // 仲裁状态转移：
+    //   ARB_S0       : 默认直通核 M1（s0_en_q=1, grant_s1_q=0）；若 S1 寄存切片存在
+    //                  待发请求，且 S0 无在途事务且当前拍无新 AW/AR 握手，则直接切至 S1，
+    //                  否则先转入 ARB_DRAIN_S0 排空 S0 在途事务；
+    //   ARB_DRAIN_S0 : 屏蔽 S0 新 AW/AR（s0_en_q=0），继续放行 W/B/R 通道直至 S0
+    //                  在途读写计数归零后切给 S1（写优先于读）；
+    //   ARB_S1_WR    : S1 单笔写事务独占（grant_s1_q=1），直至下游 B 响应捕获至
+    //                  S1 反向响应寄存切片后立即归还总线给 S0；
+    //   ARB_S1_RD    : S1 单笔读事务独占（grant_s1_q=1），直至下游 RLAST 捕获至
+    //                  S1 反向响应寄存切片后立即归还总线给 S0。
     typedef enum logic [1:0] {
         ARB_S0       = 2'd0,
         ARB_DRAIN_S0 = 2'd1,
@@ -174,12 +184,16 @@ module axi_m1_dbg_mux #(
 
     arb_state_e arb_state_q;
     arb_state_e arb_state_nxt;
-    logic       grant_s1_q;
-    logic       s0_en_q;
-    logic [3:0] s0_wr_cnt_q;
-    logic [3:0] s0_rd_cnt_q;
+    logic       grant_s1_q;   // 预译码单比特寄存器：1 表示当前拍由 S1 独占 M 通道
+    logic       s0_en_q;      // 预译码单比特寄存器：1 表示允许 S0 发起新 AW/AR 请求
+    logic [3:0] s0_wr_cnt_q;  // S0 在途写事务计数（AW 握手递增，B 握手递减）
+    logic [3:0] s0_rd_cnt_q;  // S0 在途读事务计数（AR 握手递增，RLAST 握手递减）
 
-    // S1 单项请求寄存切片（AW / W / AR）
+    // ========================================================================
+    // 2. S1 侧 150 MHz 双向寄存切片寄存器组（前向 AW/W/AR + 反向 B/R）
+    // ========================================================================
+    // S1 前向请求寄存切片（AW / W / AR）：
+    // 上游 S1_*READY 仅由对应 valid_q 取反驱动，完全隔断下游 M_*READY 组合回传路径。
     logic                      s1_aw_valid_q;
     logic [ID_WIDTH-1:0]       s1_awid_q;
     logic [ADDR_WIDTH-1:0]     s1_awaddr_q;
@@ -207,7 +221,8 @@ module axi_m1_dbg_mux #(
     logic [2:0]                s1_arprot_q;
     logic [3:0]                s1_arqos_q;
 
-    // S1 单项响应寄存切片（B / R）
+    // S1 反向响应寄存切片（B / R）：
+    // 在 S1 独占态下锁存下游 B/R 响应后再向 S1 输出，避免 jtag_dm 响应侧逻辑串入 M 通道关键路径。
     logic                      s1_b_valid_q;
     logic [ID_WIDTH-1:0]       s1_bid_q;
     logic [1:0]                s1_bresp_q;
@@ -218,6 +233,9 @@ module axi_m1_dbg_mux #(
     logic [1:0]                s1_rresp_q;
     logic                      s1_rlast_q;
 
+    // ========================================================================
+    // 3. 仲裁握手监测与次态组合逻辑
+    // ========================================================================
     logic s1_req_wr;
     logic s1_req_rd;
     logic s1_req_any;
@@ -231,18 +249,19 @@ module axi_m1_dbg_mux #(
     logic s1_b_cap;
     logic s1_r_cap;
 
+    // S1 仅在前向切片有效且对应反向响应切片已排空时参与仲裁，防止响应覆盖
     assign s1_req_wr  = (s1_aw_valid_q || s1_w_valid_q) && !s1_b_valid_q;
     assign s1_req_rd  = s1_ar_valid_q && !s1_r_valid_q;
     assign s1_req_any = s1_req_wr || s1_req_rd;
     assign s0_idle    = (s0_wr_cnt_q == 4'd0) && (s0_rd_cnt_q == 4'd0);
 
-    // 统计 S0 在途读写事务计数
+    // 统计 S0 在途读写事务握手事件
     assign s0_aw_fire = s0_en_q && S0_AXI_AWVALID && M_AXI_AWREADY;
     assign s0_b_fire  = !grant_s1_q && M_AXI_BVALID && S0_AXI_BREADY;
     assign s0_ar_fire = s0_en_q && S0_AXI_ARVALID && M_AXI_ARREADY;
     assign s0_r_fire  = !grant_s1_q && M_AXI_RVALID && S0_AXI_RREADY && M_AXI_RLAST;
 
-    // S1 响应捕获条件（仅在 S1 独占且响应寄存切片空闲时接收下游响应）
+    // S1 响应捕获条件（仅在 S1 独占且反向响应寄存切片空闲时接收下游响应）
     assign s1_b_cap = (arb_state_q == ARB_S1_WR) && M_AXI_BVALID && !s1_b_valid_q;
     assign s1_r_cap = (arb_state_q == ARB_S1_RD) && M_AXI_RVALID && !s1_r_valid_q;
 
@@ -288,6 +307,9 @@ module axi_m1_dbg_mux #(
         endcase
     end
 
+    // ========================================================================
+    // 4. 时序逻辑：仲裁状态寄存器、S0 在途计数与 S1 双向寄存切片更新
+    // ========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             arb_state_q   <= ARB_S0;
@@ -338,7 +360,7 @@ module axi_m1_dbg_mux #(
             grant_s1_q  <= (arb_state_nxt == ARB_S1_WR) || (arb_state_nxt == ARB_S1_RD);
             s0_en_q     <= (arb_state_nxt == ARB_S0);
 
-            // 更新 S0 在途计数
+            // 更新 S0 在途读写事务计数
             case ({s0_aw_fire, s0_b_fire})
                 2'b10:   s0_wr_cnt_q <= s0_wr_cnt_q + 4'd1;
                 2'b01:   s0_wr_cnt_q <= (s0_wr_cnt_q != 4'd0) ? (s0_wr_cnt_q - 4'd1) : 4'd0;
@@ -351,7 +373,7 @@ module axi_m1_dbg_mux #(
                 default: s0_rd_cnt_q <= s0_rd_cnt_q;
             endcase
 
-            // S1 AW 寄存切片：空则接收 S1，满且下游握手则清零
+            // S1 AW 前向寄存切片：空则接收 S1，满且下游握手则清零
             if (!s1_aw_valid_q) begin
                 if (S1_AXI_AWVALID) begin
                     s1_aw_valid_q <= 1'b1;
@@ -369,7 +391,7 @@ module axi_m1_dbg_mux #(
                 s1_aw_valid_q <= 1'b0;
             end
 
-            // S1 W 寄存切片：与 AW 独立握手，支持同拍同时接收 AW+W
+            // S1 W 前向寄存切片：与 AW 独立握手，支持同拍同时接收 AW+W
             if (!s1_w_valid_q) begin
                 if (S1_AXI_WVALID) begin
                     s1_w_valid_q <= 1'b1;
@@ -381,7 +403,7 @@ module axi_m1_dbg_mux #(
                 s1_w_valid_q <= 1'b0;
             end
 
-            // S1 AR 寄存切片
+            // S1 AR 前向寄存切片
             if (!s1_ar_valid_q) begin
                 if (S1_AXI_ARVALID) begin
                     s1_ar_valid_q <= 1'b1;
@@ -399,7 +421,7 @@ module axi_m1_dbg_mux #(
                 s1_ar_valid_q <= 1'b0;
             end
 
-            // S1 B 响应寄存切片：空则捕获下游 B，满且 S1 接收则清零
+            // S1 B 反向响应寄存切片：空则捕获下游 B，满且 S1 接收则清零
             if (!s1_b_valid_q) begin
                 if (s1_b_cap) begin
                     s1_b_valid_q <= 1'b1;
@@ -410,7 +432,7 @@ module axi_m1_dbg_mux #(
                 s1_b_valid_q <= 1'b0;
             end
 
-            // S1 R 响应寄存切片：空则捕获下游 R，满且 S1 接收则清零
+            // S1 R 反向响应寄存切片：空则捕获下游 R，满且 S1 接收则清零
             if (!s1_r_valid_q) begin
                 if (s1_r_cap) begin
                     s1_r_valid_q <= 1'b1;
@@ -425,7 +447,10 @@ module axi_m1_dbg_mux #(
         end
     end
 
-    // AW 通道合路（S1 来自寄存切片，S0 仅经单比特 s0_en_q 门控）
+    // ========================================================================
+    // 5. AXI4-Full 五通道合路与分路输出
+    // ========================================================================
+    // AW 通道合路（S1 来自前向寄存切片，S0 仅经单比特 s0_en_q 门控）
     assign M_AXI_AWID     = grant_s1_q ? s1_awid_q     : S0_AXI_AWID;
     assign M_AXI_AWADDR   = grant_s1_q ? s1_awaddr_q   : S0_AXI_AWADDR;
     assign M_AXI_AWLEN    = grant_s1_q ? s1_awlen_q    : S0_AXI_AWLEN;
@@ -447,7 +472,7 @@ module axi_m1_dbg_mux #(
     assign S0_AXI_WREADY  = !grant_s1_q ? M_AXI_WREADY : 1'b0;
     assign S1_AXI_WREADY  = !s1_w_valid_q;
 
-    // B 通道分路（S1 响应完全由寄存切片输出）
+    // B 通道分路（S1 响应完全由反向寄存切片输出）
     assign S0_AXI_BID     = M_AXI_BID;
     assign S0_AXI_BRESP   = M_AXI_BRESP;
     assign S0_AXI_BVALID  = !grant_s1_q ? M_AXI_BVALID : 1'b0;
@@ -470,7 +495,7 @@ module axi_m1_dbg_mux #(
     assign S0_AXI_ARREADY = s0_en_q    ? M_AXI_ARREADY : 1'b0;
     assign S1_AXI_ARREADY = !s1_ar_valid_q;
 
-    // R 通道分路（S1 响应完全由寄存切片输出）
+    // R 通道分路（S1 响应完全由反向寄存切片输出）
     assign S0_AXI_RID     = M_AXI_RID;
     assign S0_AXI_RDATA   = M_AXI_RDATA;
     assign S0_AXI_RRESP   = M_AXI_RRESP;
@@ -484,3 +509,5 @@ module axi_m1_dbg_mux #(
     assign M_AXI_RREADY   = grant_s1_q  ? ((arb_state_q == ARB_S1_RD) && !s1_r_valid_q) : S0_AXI_RREADY;
 
 endmodule
+
+`default_nettype wire

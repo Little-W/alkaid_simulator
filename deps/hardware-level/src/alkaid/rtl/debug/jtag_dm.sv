@@ -22,6 +22,7 @@
  SOFTWARE.
  */
 
+`default_nettype none
 `include "defines.svh"
 
 // ============================================================================
@@ -31,7 +32,8 @@
 //              ndmreset、resethaltreq、ackhavereset）；
 //           2. 抽象指令（Abstract Command）：支持 Access Register（cmdtype=0）
 //              读写全部 32 位 GPR（0x1000..0x101F）与 CSR（0x0000..0x0FFF），
-//              并支持 postexec 触发程序缓存执行；
+//              并通过 2 拍读等待（ABS_RD_WAIT）对齐 150 MHz 双向寄存切片时序，
+//              同时支持 postexec 触发程序缓存执行；
 //           3. 简单程序缓存（Program Buffer）：progbuf0..progbuf3（4 条指令 + 隐式 ebreak）；
 //           4. 系统总线访问主控（SBA Master）：通过 AXI4-Full 主口直接读写片上
 //              SRAM / ITCM / DTCM / BootROM / APB / CLINT / PLIC。
@@ -125,28 +127,28 @@ module jtag_dm #(
     output wire                        SBA_AXI_RREADY
 );
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // 1. DMI 寄存器地址与错误码常量
-    // ------------------------------------------------------------------------
-    localparam logic [6:0] DM_DATA0       = 7'h04;
-    localparam logic [6:0] DM_DATA1       = 7'h05;
-    localparam logic [6:0] DM_DMCONTROL   = 7'h10;
-    localparam logic [6:0] DM_DMSTATUS    = 7'h11;
-    localparam logic [6:0] DM_HARTINFO    = 7'h12;
-    localparam logic [6:0] DM_ABSTRACTCS  = 7'h16;
-    localparam logic [6:0] DM_COMMAND     = 7'h17;
+    // ========================================================================
+    localparam logic [6:0] DM_DATA0        = 7'h04;
+    localparam logic [6:0] DM_DATA1        = 7'h05;
+    localparam logic [6:0] DM_DMCONTROL    = 7'h10;
+    localparam logic [6:0] DM_DMSTATUS     = 7'h11;
+    localparam logic [6:0] DM_HARTINFO     = 7'h12;
+    localparam logic [6:0] DM_ABSTRACTCS   = 7'h16;
+    localparam logic [6:0] DM_COMMAND      = 7'h17;
     localparam logic [6:0] DM_ABSTRACTAUTO = 7'h18;
-    localparam logic [6:0] DM_PROGBUF0    = 7'h20;
-    localparam logic [6:0] DM_PROGBUF1    = 7'h21;
-    localparam logic [6:0] DM_PROGBUF2    = 7'h22;
-    localparam logic [6:0] DM_PROGBUF3    = 7'h23;
-    localparam logic [6:0] DM_SBCS        = 7'h38;
-    localparam logic [6:0] DM_SBADDRESS0  = 7'h39;
-    localparam logic [6:0] DM_SBDATA0     = 7'h3C;
+    localparam logic [6:0] DM_PROGBUF0     = 7'h20;
+    localparam logic [6:0] DM_PROGBUF1     = 7'h21;
+    localparam logic [6:0] DM_PROGBUF2     = 7'h22;
+    localparam logic [6:0] DM_PROGBUF3     = 7'h23;
+    localparam logic [6:0] DM_SBCS         = 7'h38;
+    localparam logic [6:0] DM_SBADDRESS0   = 7'h39;
+    localparam logic [6:0] DM_SBDATA0      = 7'h3C;
 
-    localparam logic [1:0] DMI_OP_READ    = 2'b01;
-    localparam logic [1:0] DMI_OP_WRITE   = 2'b10;
-    localparam logic [1:0] DMI_RESP_OK    = 2'b00;
+    localparam logic [1:0] DMI_OP_READ     = 2'b01;
+    localparam logic [1:0] DMI_OP_WRITE    = 2'b10;
+    localparam logic [1:0] DMI_RESP_OK     = 2'b00;
 
     localparam logic [2:0] CMDERR_NONE        = 3'd0;
     localparam logic [2:0] CMDERR_BUSY        = 3'd1;
@@ -157,9 +159,9 @@ module jtag_dm #(
     localparam logic [2:0] SBERR_BADADDR      = 3'd2;
     localparam logic [2:0] SBERR_UNSUPPORTED  = 3'd4;
 
-    // ------------------------------------------------------------------------
-    // 2. DM 核心控制寄存器与抽象指令状态机
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 2. DM 核心控制寄存器与抽象指令状态机（含 150 MHz 双向寄存拍数对齐）
+    // ========================================================================
     logic        dmactive_q;
     logic        ndmreset_q;
     logic        haltreq_q;
@@ -173,6 +175,12 @@ module jtag_dm #(
     logic [31:0] progbuf_q [0:3];
     logic [2:0]  cmderr_q;
 
+    // 抽象指令状态机：
+    //   ABS_IDLE    : 空闲态，等待 DM_COMMAND 写入；
+    //   ABS_RD_WAIT : 读 GPR/CSR 时的 2 拍流水等待（匹配 150 MHz 前向地址寄存
+    //                 + 核内反向读数据寄存，确保 ABS_EXEC 采样时数据已稳定）；
+    //   ABS_EXEC    : 执行 GPR/CSR 写入或采样读回数据，并在 postexec=1 时启动 ProgBuf；
+    //   ABS_PROGBUF : 等待处理器核执行完 Program Buffer 并返回 dbg_progbuf_done_i。
     typedef enum logic [1:0] {
         ABS_IDLE    = 2'd0,
         ABS_EXEC    = 2'd1,
@@ -191,9 +199,9 @@ module jtag_dm #(
     logic [31:0] dbg_csr_wdata_q;
     logic        dbg_progbuf_run_q;
 
-    // ------------------------------------------------------------------------
-    // 3. System Bus Access (SBA) 寄存器与 AXI4 状态机
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 3. System Bus Access (SBA) 寄存器与 AXI4 主端状态机
+    // ========================================================================
     logic        sbbusyerror_q;
     logic        sbreadonaddr_q;
     logic [2:0]  sbaccess_q;
@@ -203,6 +211,12 @@ module jtag_dm #(
     logic [31:0] sbaddress0_q;
     logic [31:0] sbdata0_q;
 
+    // SBA AXI4-Full 单笔事务状态机：
+    //   SBA_IDLE    : 空闲态；
+    //   SBA_WR_ADDR : 并发驱动 AW/W 通道直至两侧均握手完成（独立记录 sba_aw_done_q / sba_w_done_q）；
+    //   SBA_WR_RESP : 等待 B 通道写响应并按需递增 sbaddress0_q；
+    //   SBA_RD_ADDR : 驱动 AR 通道直至地址握手完成；
+    //   SBA_RD_DATA : 等待 R 通道读回数据、按字节偏移提取并按需递增 sbaddress0_q。
     typedef enum logic [2:0] {
         SBA_IDLE    = 3'd0,
         SBA_WR_ADDR = 3'd1,
@@ -248,43 +262,43 @@ module jtag_dm #(
 
     assign dmstatus_rdata = {
         9'd0,
-        1'b1,              // impebreak = 1（progbuf3 之后隐式执行 ebreak）
+        1'b1,                          // impebreak = 1（progbuf3 之后隐式执行 ebreak）
         2'd0,
-        havereset_q,       // allhavereset
-        havereset_q,       // anyhavereset
-        resumeack_q,       // allresumeack
-        resumeack_q,       // anyresumeack
-        1'b0,              // allnonexistent
-        1'b0,              // anynonexistent
-        ndmreset_q,        // allunavail
-        ndmreset_q,        // anyunavail
+        havereset_q,                   // allhavereset
+        havereset_q,                   // anyhavereset
+        resumeack_q,                   // allresumeack
+        resumeack_q,                   // anyresumeack
+        1'b0,                          // allnonexistent
+        1'b0,                          // anynonexistent
+        ndmreset_q,                    // allunavail
+        ndmreset_q,                    // anyunavail
         !core_halted_i && !ndmreset_q, // allrunning
         !core_halted_i && !ndmreset_q, // anyrunning
         core_halted_i && !ndmreset_q,  // allhalted
         core_halted_i && !ndmreset_q,  // anyhalted
-        1'b1,              // authenticated = 1
+        1'b1,                          // authenticated = 1
         3'd0,
-        4'd2               // version = 2 (v0.13)
+        4'd2                           // version = 2 (v0.13)
     };
 
     assign hartinfo_rdata = {
         8'd0,
-        4'd2,              // nscratch = 2 (dscratch0/dscratch1)
+        4'd2,  // nscratch = 2 (dscratch0/dscratch1)
         3'd0,
-        1'b0,              // dataaccess = 0
-        4'd0,              // datasize = 0
-        12'd0              // dataaddr = 0
+        1'b0,  // dataaccess = 0
+        4'd0,  // datasize = 0
+        12'd0  // dataaddr = 0
     };
 
     assign abstractcs_rdata = {
         3'd0,
-        5'd4,              // progbufsize = 4
+        5'd4,      // progbufsize = 4
         11'd0,
-        abs_busy,          // busy[12]
+        abs_busy,  // busy[12]
         1'b0,
-        cmderr_q,          // cmderr[10:8]
+        cmderr_q,  // cmderr[10:8]
         4'd0,
-        4'd2               // datacount = 2
+        4'd2       // datacount = 2
     };
 
     assign sbcs_rdata = {
@@ -368,9 +382,9 @@ module jtag_dm #(
         endcase
     end
 
-    // ------------------------------------------------------------------------
+    // ========================================================================
     // 4. 主时序逻辑：DMI 读写、抽象指令、Program Buffer 与 SBA 状态机
-    // ------------------------------------------------------------------------
+    // ========================================================================
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             dmactive_q         <= 1'b0;
@@ -453,7 +467,7 @@ module jtag_dm #(
                                 dbg_gpr_addr_q  <= abs_cmd_q[4:0];
                                 dbg_gpr_wdata_q <= data0_q;
                             end else begin
-                                // Read GPR（dbg_gpr_addr_q 已在发起拍驱动，直接采样）
+                                // Read GPR（dbg_gpr_addr_q 已在发起拍驱动，经 2 拍对齐后直接采样）
                                 data0_q <= dbg_gpr_rdata_i;
                             end
                         end else if (abs_cmd_q[15:12] == 4'h0) begin
@@ -550,19 +564,19 @@ module jtag_dm #(
 
                 if (dmi_req_op_i == DMI_OP_READ) begin
                     case (dmi_req_addr_i)
-                        DM_DATA0:      dmi_resp_data_q <= data0_q;
-                        DM_DATA1:      dmi_resp_data_q <= data1_q;
-                        DM_DMCONTROL:  dmi_resp_data_q <= dmcontrol_rdata;
-                        DM_DMSTATUS:   dmi_resp_data_q <= dmstatus_rdata;
-                        DM_HARTINFO:   dmi_resp_data_q <= hartinfo_rdata;
-                        DM_ABSTRACTCS: dmi_resp_data_q <= abstractcs_rdata;
+                        DM_DATA0:        dmi_resp_data_q <= data0_q;
+                        DM_DATA1:        dmi_resp_data_q <= data1_q;
+                        DM_DMCONTROL:    dmi_resp_data_q <= dmcontrol_rdata;
+                        DM_DMSTATUS:     dmi_resp_data_q <= dmstatus_rdata;
+                        DM_HARTINFO:     dmi_resp_data_q <= hartinfo_rdata;
+                        DM_ABSTRACTCS:   dmi_resp_data_q <= abstractcs_rdata;
                         DM_ABSTRACTAUTO: dmi_resp_data_q <= 32'd0;
-                        DM_PROGBUF0:   dmi_resp_data_q <= progbuf_q[0];
-                        DM_PROGBUF1:   dmi_resp_data_q <= progbuf_q[1];
-                        DM_PROGBUF2:   dmi_resp_data_q <= progbuf_q[2];
-                        DM_PROGBUF3:   dmi_resp_data_q <= progbuf_q[3];
-                        DM_SBCS:       dmi_resp_data_q <= sbcs_rdata;
-                        DM_SBADDRESS0: dmi_resp_data_q <= sbaddress0_q;
+                        DM_PROGBUF0:     dmi_resp_data_q <= progbuf_q[0];
+                        DM_PROGBUF1:     dmi_resp_data_q <= progbuf_q[1];
+                        DM_PROGBUF2:     dmi_resp_data_q <= progbuf_q[2];
+                        DM_PROGBUF3:     dmi_resp_data_q <= progbuf_q[3];
+                        DM_SBCS:         dmi_resp_data_q <= sbcs_rdata;
+                        DM_SBADDRESS0:   dmi_resp_data_q <= sbaddress0_q;
                         DM_SBDATA0: begin
                             dmi_resp_data_q <= sbdata0_q;
                             if (sbbusy) begin
@@ -577,22 +591,22 @@ module jtag_dm #(
                                 end
                             end
                         end
-                        default:       dmi_resp_data_q <= 32'd0;
+                        default:         dmi_resp_data_q <= 32'd0;
                     endcase
                 end else if (dmi_req_op_i == DMI_OP_WRITE) begin
                     if (dmi_req_addr_i == DM_DMCONTROL) begin
                         dmactive_q <= dmi_req_data_i[0];
                         if (!dmi_req_data_i[0]) begin
                             // dmactive=0 时软复位 DM 内部状态
-                            ndmreset_q        <= 1'b0;
-                            haltreq_q         <= 1'b0;
-                            resethaltreq_q    <= 1'b0;
-                            resumeack_q       <= 1'b0;
-                            cmderr_q          <= CMDERR_NONE;
-                            abs_state_q       <= ABS_IDLE;
-                            abs_rd_wait_q     <= 2'd0;
-                            sbbusyerror_q     <= 1'b0;
-                            sberror_q         <= SBERR_NONE;
+                            ndmreset_q     <= 1'b0;
+                            haltreq_q      <= 1'b0;
+                            resethaltreq_q <= 1'b0;
+                            resumeack_q    <= 1'b0;
+                            cmderr_q       <= CMDERR_NONE;
+                            abs_state_q    <= ABS_IDLE;
+                            abs_rd_wait_q  <= 2'd0;
+                            sbbusyerror_q  <= 1'b0;
+                            sberror_q      <= SBERR_NONE;
                         end else begin
                             ndmreset_q <= dmi_req_data_i[1];
                             haltreq_q  <= dmi_req_data_i[31];
@@ -645,7 +659,7 @@ module jtag_dm #(
                                                  (dmi_req_data_i[17] && (dmi_req_data_i[22:20] != 3'd2))) begin
                                         cmderr_q <= CMDERR_UNSUPPORTED;
                                     end else begin
-                                        abs_cmd_q      <= dmi_req_data_i;
+                                        abs_cmd_q <= dmi_req_data_i;
                                         // 读操作需等待 2 拍（前向地址寄存 + 核内读回寄存），写/仅 postexec 直接进入 ABS_EXEC
                                         if (dmi_req_data_i[17] && !dmi_req_data_i[16]) begin
                                             abs_state_q   <= ABS_RD_WAIT;
@@ -730,9 +744,9 @@ module jtag_dm #(
         end
     end
 
-    // ------------------------------------------------------------------------
-    // 5. 输出端口连接
-    // ------------------------------------------------------------------------
+    // ========================================================================
+    // 5. 输出端口连接与 SBA AXI4-Full 主端驱动
+    // ========================================================================
     assign ndmreset_o         = ndmreset_q;
     assign dbg_halt_req_o     = haltreq_q;
     assign dbg_resume_req_o   = resume_req_pulse_q;
@@ -752,7 +766,7 @@ module jtag_dm #(
     assign dbg_progbuf2_o     = progbuf_q[2];
     assign dbg_progbuf3_o     = progbuf_q[3];
 
-    // SBA AXI4-Full 主端驱动
+    // SBA AXI4-Full 主端驱动（经 axi_m1_dbg_mux S1 双向寄存切片接入系统互连）
     assign SBA_AXI_AWID    = {ID_WIDTH{1'b0}};
     assign SBA_AXI_AWADDR  = {{(ADDR_WIDTH-32){1'b0}}, sba_tx_addr_q};
     assign SBA_AXI_AWLEN   = 8'd0;
@@ -783,6 +797,9 @@ module jtag_dm #(
     assign SBA_AXI_RREADY  = (sba_state_q == SBA_RD_DATA);
 
     // 显式吸收未用高位信号以保持零 Lint 告警
-    wire unused_sba_signals = (^SBA_AXI_BID) ^ (^SBA_AXI_RID) ^ SBA_AXI_RLAST;
+    logic unused_sba_signals;
+    assign unused_sba_signals = (^SBA_AXI_BID) ^ (^SBA_AXI_RID) ^ SBA_AXI_RLAST;
 
 endmodule
+
+`default_nettype wire

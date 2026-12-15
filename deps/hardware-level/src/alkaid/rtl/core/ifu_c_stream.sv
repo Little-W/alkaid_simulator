@@ -28,6 +28,8 @@
 // 功能：将 AXI 返回的 32 位取指字转换为对齐的 16 位 RVC 或 32 位标准指令流。
 //       模块仅维护一个 16 位高半字暂存寄存器及其 PC，即可处理全部半字对齐与跨字 32 位指令拼接场景；
 //       冲刷时丢弃暂存半字，避免跳转修正后残留旧指令路径数据。
+`default_nettype none
+
 module ifu_c_stream (
     input  wire                        clk,
     input  wire                        rst_n,
@@ -173,3 +175,5 @@ module ifu_c_stream (
     end
 
 endmodule
+
+`default_nettype wire

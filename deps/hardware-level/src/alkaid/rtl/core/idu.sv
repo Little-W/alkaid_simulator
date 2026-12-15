@@ -28,6 +28,8 @@
 // 功能：整合指令保留栈（inst_reserve_stack）、纯组合译码器（idu_decode）与可选 ID/EX 打拍级（idu_id_pipe）。
 //       - 3/4 级流水线配置：不例化 idu_id_pipe，组合输出译码结果直连 dispatch/EX 边界；
 //       - 5 级流水线配置：经 idu_id_pipe 打拍输出，保持原有级间时序与延迟。
+`default_nettype none
+
 module idu #(
     parameter int PIPELINE_STAGES     = 5,    // 流水线级数（3/4/5）
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64 指令集
@@ -259,3 +261,5 @@ module idu #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

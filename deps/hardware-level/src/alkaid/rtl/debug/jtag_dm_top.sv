@@ -22,11 +22,18 @@
  SOFTWARE.
  */
 
+`default_nettype none
 `include "defines.svh"
 
 // ============================================================================
 // 模块名称: jtag_dm_top
 // 功能描述: JTAG DTM + RISC-V Debug Module 顶层封装。
+//           1. 上游通过 jtag_dtm 在 150 MHz 系统时钟域对 JTAG 引脚过采样并完成
+//              TAP 状态机与 DMI 协议转换，避免独立 TCK 时钟域及异步 FIFO；
+//           2. 内部以单驱动 DMI 总线连接 jtag_dm，实现核运行控制、抽象指令访问
+//              GPR/CSR、Program Buffer 执行与 System Bus Access (SBA) 主控；
+//           3. 对外输出至处理器核调试接口（配套 150 MHz 双向寄存切片与 2 拍读对齐）
+//              以及 SBA AXI4-Full 主端接口（接入 axi_m1_dbg_mux S1 双向寄存切片）。
 // ============================================================================
 module jtag_dm_top #(
     parameter logic [31:0] IDCODE_VALUE = 32'h1E20_0A6D,
@@ -111,17 +118,23 @@ module jtag_dm_top #(
     output wire                        SBA_AXI_RREADY
 );
 
+    // ========================================================================
+    // 1. 内部参数与 DMI 互联信号（jtag_dtm <-> jtag_dm 单时钟域同步握手）
+    // ========================================================================
     localparam int ABITS = 7;
 
-    wire             dmi_req_valid;
-    wire             dmi_req_ready;
-    wire [ABITS-1:0] dmi_req_addr;
-    wire [31:0]      dmi_req_data;
-    wire [1:0]       dmi_req_op;
-    wire             dmi_resp_valid;
-    wire [31:0]      dmi_resp_data;
-    wire [1:0]       dmi_resp_op;
+    logic             dmi_req_valid;
+    logic             dmi_req_ready;
+    logic [ABITS-1:0] dmi_req_addr;
+    logic [31:0]      dmi_req_data;
+    logic [1:0]       dmi_req_op;
+    logic             dmi_resp_valid;
+    logic [31:0]      dmi_resp_data;
+    logic [1:0]       dmi_resp_op;
 
+    // ========================================================================
+    // 2. JTAG 传输模块例化（150 MHz 系统时钟域过采样 TAP + DMI 主端）
+    // ========================================================================
     jtag_dtm #(
         .IDCODE_VALUE(IDCODE_VALUE),
         .ABITS       (ABITS)
@@ -143,6 +156,9 @@ module jtag_dm_top #(
         .dmi_resp_op_i   (dmi_resp_op)
     );
 
+    // ========================================================================
+    // 3. RISC-V 调试模块例化（DMI 从端 + 抽象指令/ProgBuf + SBA AXI4 主端）
+    // ========================================================================
     jtag_dm #(
         .ABITS     (ABITS),
         .ID_WIDTH  (ID_WIDTH),
@@ -219,3 +235,5 @@ module jtag_dm_top #(
     );
 
 endmodule
+
+`default_nettype wire

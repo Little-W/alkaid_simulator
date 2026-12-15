@@ -30,6 +30,8 @@
 //           目的寄存器地址/提交编号寄存及写回使能控制。
 //           下游 WBU 严格依据 reg_we_o 采样数据与地址，因此输出数据通路无需冗余清零门控。
 // ============================================================================
+`default_nettype none
+
 module exu_div #(
     // P3 传输编号是区分 x0、刷新和编号复用的唯一有效依据，该配置中除法器无需保留重复目的寄存器
     parameter bit COMPACT_STAGE3_WADDR = 1'b0
@@ -163,3 +165,5 @@ module exu_div #(
     );
 
 endmodule
+
+`default_nettype wire

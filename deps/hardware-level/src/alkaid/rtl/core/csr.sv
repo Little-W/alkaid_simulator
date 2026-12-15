@@ -33,6 +33,8 @@
 //   3. 维护 mcycle/minstret 性能计数器（RV32 下 time/timeh 复用 mcycle/mcycleh，
 //      高 32 位采用单加法器同时支持软件写覆盖与低位溢出进位）。
 // ============================================================================
+`default_nettype none
+
 module csr #(
     parameter bit ENABLE_RV64 = 1'b0  // RV64 模式使能（0: RV32 含高 32 位计数器；1: RV64 64 位单计数器）
 ) (
@@ -596,3 +598,5 @@ module csr #(
     assign clint_data_o = `ZeroWord;
 
 endmodule
+
+`default_nettype wire

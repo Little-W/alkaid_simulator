@@ -23,6 +23,7 @@
  */
 
 `include "defines.svh"
+`default_nettype none
 
 // 取指程序计数器（IFetch）模块
 // 功能：维护当前取指 PC，并按“中断 > 条件分支方向恢复 > BRU 通用跳转修正 > 预测跳转 > stall 保持 > 顺序步进”
@@ -71,19 +72,32 @@ module ifu_ifetch #(
     output wire                        pc_misaligned_o          // 取指地址非对齐标志
 );
 
-    // 主 PC 打拍寄存器与常规恢复令牌寄存器
+    // -------------------------------------------------------------------------
+    // 内部信号声明
+    // -------------------------------------------------------------------------
+    // 主 PC 打拍寄存器与常规恢复令牌寄存器（打拍信号）
     logic [`INST_ADDR_WIDTH-1:0] pc_r;
     logic                        normal_recovery_valid_r;
     logic [`INST_ADDR_WIDTH-1:0] pc_nxt;
     logic [`INST_ADDR_WIDTH-1:0] normal_pc_nxt;
 
-    // 流水线停顿或 AXI AR 通道未就绪时，顺序取指保持当前 PC
+    // 停顿门控与顺序步进信号
     logic                        stall_pc_actual;
     logic [`INST_ADDR_WIDTH-1:0] pc_next_seq;
     logic [`INST_ADDR_WIDTH-3:0] pc_word_inc;
 
-    assign stall_pc_actual = stall_pc_i || !axi_arready_i;
-    // 并行前缀字递增器：将 30-bit +1 压缩至 3 级 6-LUT，缩短 pc_o -> pc_r 关键路径
+    // 各级重定向与预测控制中间信号
+    logic                        direct_cond_pc_select;
+    logic                        bru_recovery_fire;
+    logic                        direct_predict_accept;
+    logic [`INST_ADDR_WIDTH-1:0] recovery_pc;
+    logic [`INST_ADDR_WIDTH-1:0] predict_or_hold_pc;
+    logic                        recovery_pc_select;
+
+    // -------------------------------------------------------------------------
+    // 辅助函数：150 MHz 并行前缀字递增器
+    // -------------------------------------------------------------------------
+    // 将 30-bit +1 压缩至 3 级 6-LUT，缩短 pc_o -> pc_r 关键路径
     function automatic logic [`INST_ADDR_WIDTH-3:0] fast_inc_word(
         input logic [`INST_ADDR_WIDTH-3:0] w
     );
@@ -121,7 +135,13 @@ module ifu_ifetch #(
         fast_inc_word = w_inc;
     endfunction
 
-    assign pc_word_inc     = fast_inc_word(pc_o[`INST_ADDR_WIDTH-1:2]);
+    // -------------------------------------------------------------------------
+    // 连续赋值：顺序步进、非对齐检测与重定向优先级选择
+    // -------------------------------------------------------------------------
+    // 流水线停顿或 AXI AR 通道未就绪时，顺序取指保持当前 PC
+    assign stall_pc_actual   = stall_pc_i || (!axi_arready_i);
+    assign pc_word_inc       = fast_inc_word(pc_o[`INST_ADDR_WIDTH-1:2]);
+    assign bru_recovery_fire = bru_pc_redirect_i;
 
     // 顺序步进地址与非对齐检测按是否启用 C 扩展隔离
     generate
@@ -136,15 +156,6 @@ module ifu_ifetch #(
     endgenerate
 
     // 各级重定向与预测控制信号按参数隔离，避免未启用 BPU 时生成多余的 32 位多路选择器
-    logic                        direct_cond_pc_select;
-    logic                        bru_recovery_fire;
-    logic                        direct_predict_accept;
-    logic [`INST_ADDR_WIDTH-1:0] recovery_pc;
-    logic [`INST_ADDR_WIDTH-1:0] predict_or_hold_pc;
-    logic                        recovery_pc_select;
-
-    assign bru_recovery_fire = bru_pc_redirect_i;
-
     generate
         if (ENABLE_COND_RECOVERY) begin : gen_cond_recovery_mux
             assign direct_cond_pc_select =
@@ -177,8 +188,8 @@ module ifu_ifetch #(
         if (ENABLE_DIRECT_PREDICT) begin : gen_direct_predict_mux
             assign direct_predict_accept =
                 direct_predict_flag_i &&
-                !interrupt_jump_flag_i &&
-                !bru_recovery_fire;
+                (!interrupt_jump_flag_i) &&
+                (!bru_recovery_fire);
             assign normal_pc_nxt =
                 recovery_pc_select ? recovery_pc : predict_or_hold_pc;
             assign pc_nxt =
@@ -191,7 +202,13 @@ module ifu_ifetch #(
         end
     endgenerate
 
-    // PC 打拍寄存器实现：五级定宽 BPU 模式采用多 Bank 选择结构，其余模式使用单 PC 寄存器
+    assign pc_next_o       = pc_nxt;
+    assign pc_sequential_o = pc_next_seq;
+
+    // -------------------------------------------------------------------------
+    // 时序逻辑：PC 寄存器与常规恢复令牌（打拍信号）
+    // -------------------------------------------------------------------------
+    // 五级定宽 BPU 模式采用 4-Bank PC 寄存结构以满足 150 MHz 时序，其余模式使用单 PC 寄存器
     generate
         if (ENABLE_DIRECT_PC_BANK) begin : gen_direct_pc_bank
             localparam logic [1:0] PC_BANK_NORMAL = 2'b00;
@@ -199,6 +216,7 @@ module ifu_ifetch #(
             localparam logic [1:0] PC_BANK_COND   = 2'b10;
             localparam logic [1:0] PC_BANK_HOLD   = 2'b11;
 
+            // 并行锁存 4 路候选 PC 的打拍寄存器与 Bank 选择寄存器
             logic [`INST_ADDR_WIDTH-1:0] predict_pc_r;
             logic [`INST_ADDR_WIDTH-1:0] cond_pc_r;
             logic [`INST_ADDR_WIDTH-1:0] hold_pc_r;
@@ -250,6 +268,7 @@ module ifu_ifetch #(
             end
 
             always_comb begin
+                banked_pc = pc_r;
                 case (pc_bank_sel_r)
                     PC_BANK_PRED: banked_pc = predict_pc_r;
                     PC_BANK_COND: banked_pc = cond_pc_r;
@@ -288,12 +307,12 @@ module ifu_ifetch #(
         end
     endgenerate
 
-    assign pc_next_o       = pc_nxt;
-    assign pc_sequential_o = pc_next_seq;
-
+    // -------------------------------------------------------------------------
+    // 仿真断言（非综合）
+    // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
 `ifndef DISABLE_SV_ASSERTION
-    always @(posedge clk) begin
+    always_ff @(posedge clk) begin
         if (rst_n === 1'b1) begin
             assert (!(cond_taken_redirect_i && cond_rollback_redirect_i))
                 else $error("conditional redirects overlap");
@@ -313,3 +332,5 @@ module ifu_ifetch #(
 `endif
 
 endmodule
+
+`default_nettype wire

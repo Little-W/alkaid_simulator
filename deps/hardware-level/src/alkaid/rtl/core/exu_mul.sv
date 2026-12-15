@@ -31,6 +31,8 @@
 //           优化：通过 generate 严格隔离 AREA_OPT / SINGLE_CYCLE_RV32 / 吞吐缓冲寄存器，
 //           移除未使用的 area_wait_commit_id 寄存器与多路器，统一 always_ff 风格。
 // ============================================================================
+`default_nettype none
+
 module exu_mul #(
     parameter bit     AREA_OPT             = 1'b0, // 是否启用面积优先迭代模式
     parameter bit     SINGLE_CYCLE_RV32    = 1'b0, // P3 RV32 单拍寄存乘法模式
@@ -635,3 +637,5 @@ module exu_mul #(
     );
 
 endmodule
+
+`default_nettype wire

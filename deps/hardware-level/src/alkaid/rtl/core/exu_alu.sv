@@ -22,6 +22,8 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
 // ============================================================================
@@ -279,14 +281,14 @@ module exu_alu #(
     //    - 统一覆盖 SLL/SRL/SRA（基础）、ROL/ROR（Zbb）、BEXT（Zbs，复用 bit[0]）
     //    - 左移/左旋通过输入与输出位反转映射到同一右移数据通路，大幅削减 LUT 与 MUXF
     // ========================================================================
-    logic                 shift_is_left;
-    logic                 shift_is_rot;
-    logic                 shift_is_arith;
-    logic [XLEN_BITS-1:0] shift_in;
-    logic [XLEN_BITS-1:0] shift_fill;
+    logic                   shift_is_left;
+    logic                   shift_is_rot;
+    logic                   shift_is_arith;
+    logic [XLEN_BITS-1:0]   shift_in;
+    logic [XLEN_BITS-1:0]   shift_fill;
     logic [2*XLEN_BITS-1:0] shift_ext;
-    logic [XLEN_BITS-1:0] shift_raw_res;
-    logic [XLEN_BITS-1:0] shift_final_res;
+    logic [XLEN_BITS-1:0]   shift_raw_res;
+    logic [XLEN_BITS-1:0]   shift_final_res;
 
     assign shift_is_left  = (alu_result_sel_i == `ALU_RESULT_SLL) ||
                             (ENABLE_ZBB && (alu_result_sel_i == `ALU_RESULT_ROL));
@@ -394,6 +396,7 @@ module exu_alu #(
 
     logic logic_is_and;
     logic logic_is_or;
+
     assign logic_is_and = (alu_result_sel_i == `ALU_RESULT_AND)  ||
                           (ENABLE_ZBB && (alu_result_sel_i == `ALU_RESULT_ANDN)) ||
                           (ENABLE_ZBS && (alu_result_sel_i == `ALU_RESULT_BCLR));
@@ -402,9 +405,10 @@ module exu_alu #(
                           (ENABLE_ZBS && (alu_result_sel_i == `ALU_RESULT_BSET));
 
     // 每位仅需单级 LUT 即可在 AND / OR / XOR 三者中择一输出
-    assign logic_res = logic_is_and ? (alu_op1 & logic_rhs) :
-                       logic_is_or  ? (alu_op1 | logic_rhs) :
-                                      (alu_op1 ^ logic_rhs);
+    assign logic_res =
+        logic_is_and ? (alu_op1 & logic_rhs) :
+        logic_is_or  ? (alu_op1 | logic_rhs) :
+                       (alu_op1 ^ logic_rhs);
 
     // ========================================================================
     // 5. Zbb 专属运算（位计数 CLZ/CTZ/CPOP + 字节/半字扩展与重排，严格 generate 隔离）
@@ -619,10 +623,10 @@ module exu_alu #(
     endgenerate
 
     // 将非比较族（加法/移位/杂项）与比较器并行归约，末级以单级 6-LUT 完成比较/MIN/MAX 晚选
-    logic fast_adder;
-    logic fast_shift;
-    logic fast_compare_set;
-    logic fast_compare_minmax;
+    logic                 fast_adder;
+    logic                 fast_shift;
+    logic                 fast_compare_set;
+    logic                 fast_compare_minmax;
     logic [XLEN_BITS-1:0] non_compare_res;
 
     assign fast_adder       = (alu_result_sel_i == `ALU_RESULT_ADDER);
@@ -640,15 +644,17 @@ module exu_alu #(
                                   (alu_result_sel_i == `ALU_RESULT_MINU) ||
                                   (alu_result_sel_i == `ALU_RESULT_MAXU));
 
-    assign non_compare_res = fast_adder ? adder_res[XLEN_BITS-1:0] :
-                             fast_shift ? normal_shift_family_res  :
-                                          normal_misc_res;
+    assign non_compare_res =
+        fast_adder ? adder_res[XLEN_BITS-1:0] :
+        fast_shift ? normal_shift_family_res  :
+                     normal_misc_res;
 
     logic [XLEN_BITS-1:0] normal_res;
     generate
         if (ENABLE_ZBB) begin : gen_late_select_zbb
             logic late_cmp_max;
             logic late_cmp_pick_op1;
+
             assign late_cmp_max      = (alu_result_sel_i == `ALU_RESULT_MAX) ||
                                        (alu_result_sel_i == `ALU_RESULT_MAXU);
             assign late_cmp_pick_op1 = normal_compare_lt ^ late_cmp_max;
@@ -714,9 +720,10 @@ endmodule
 // 子模块：exu_alu_bitcount32
 // 功能说明：平衡树 32 位前导零（通过外部位反转同时支持尾零）与 1 位计数（CPOP）
 // 设计要点：
-//   CPOP 采用纯 3:2 全加器 / 2:2 半加器构成的 6:3 进位保留压缩树（CSA）+ 末级 3:2 压缩，
-//   不含查找表 ROM 或厂商原语，兼顾 ASIC 标准单元面积/门级深度（CMOS2 深度 34->23）
-//   与 FPGA 6 输入 LUT 映射深度（严格 4 级 LUT6）。
+//   1. CLZ/CTZ 采用 4 -> 8 -> 16 -> 32 四级平衡二分树，结构规整且与工艺无关。
+//   2. CPOP 采用纯 3:2 全加器 / 2:2 半加器构成的 6:3 进位保留压缩树（CSA）+
+//      末级 3:2 压缩与双行求和，不含查找表 ROM 或厂商原语，兼顾 ASIC 标准单元
+//      面积/门级深度（CMOS2 深度 34->23）与 FPGA 6 输入 LUT 映射深度（严格 4 级 LUT6）。
 // ============================================================================
 module exu_alu_bitcount32 (
     input  wire [31:0] lz_data_i,    // 前导零输入（CTZ 时外部已位反转）
@@ -725,50 +732,50 @@ module exu_alu_bitcount32 (
     output wire [5:0]  cpop_o        // 置位比特计数（0..32）
 );
 
-    // 3:2 全加器基本单元：{cout, sum}
-    function automatic [1:0] fa3;
-        input a;
-        input b;
-        input c;
-        begin
-            fa3 = {(a & b) | (b & c) | (a & c), a ^ b ^ c};
-        end
+    // ========================================================================
+    // 1. 基本压缩原语函数（3:2 全加器、2:2 半加器、6:3 CSA 压缩器）
+    // ========================================================================
+    // 3:2 全加器基本单元：返回 {cout, sum}
+    function automatic logic [1:0] fa3(
+        input logic a,
+        input logic b,
+        input logic c
+    );
+        return {(a & b) | (b & c) | (a & c), a ^ b ^ c};
     endfunction
 
-    // 2:2 半加器基本单元：{cout, sum}
-    function automatic [1:0] ha2;
-        input a;
-        input b;
-        begin
-            ha2 = {a & b, a ^ b};
-        end
+    // 2:2 半加器基本单元：返回 {cout, sum}
+    function automatic logic [1:0] ha2(
+        input logic a,
+        input logic b
+    );
+        return {a & b, a ^ b};
     endfunction
 
-    // 6:3 进位保留压缩器（3 个 FA3 + 1 个 HA2）：
+    // 6:3 进位保留压缩器（3 个 FA3 + 1 个 HA2），将 6 个等权比特压缩为 3 位二进制计数（0..6）：
     //   - ASIC 综合为紧凑标准单元全加器树，无大面积真值表解码开销
     //   - FPGA 6 输入逻辑锥自动打包为单级 LUT6
-    function automatic [2:0] csa6to3;
-        input [5:0] x;
-        reg [1:0] a;
-        reg [1:0] b;
-        reg [1:0] s0;
-        reg [1:0] s1;
-        begin
-            a       = fa3(x[0], x[1], x[2]);
-            b       = fa3(x[3], x[4], x[5]);
-            s0      = ha2(a[0], b[0]);
-            s1      = fa3(a[1], b[1], s0[1]);
-            csa6to3 = {s1[1], s1[0], s0[0]};
-        end
+    function automatic logic [2:0] csa6to3(input logic [5:0] x);
+        logic [1:0] a;
+        logic [1:0] b;
+        logic [1:0] s0;
+        logic [1:0] s1;
+        a  = fa3(x[0], x[1], x[2]);
+        b  = fa3(x[3], x[4], x[5]);
+        s0 = ha2(a[0], b[0]);
+        s1 = fa3(a[1], b[1], s0[1]);
+        return {s1[1], s1[0], s0[0]};
     endfunction
 
-    // 平衡树 32 位前导零编码器（4 -> 8 -> 16 -> 32，ASIC/FPGA 通用）
-    logic [7:0]  lz_v4;
-    logic [1:0]  lz_p4  [0:7];
-    logic [3:0]  lz_v8;
-    logic [2:0]  lz_p8  [0:3];
-    logic [1:0]  lz_v16;
-    logic [3:0]  lz_p16 [0:1];
+    // ========================================================================
+    // 2. 平衡树 32 位前导零编码器（4 -> 8 -> 16 -> 32，ASIC/FPGA 通用）
+    // ========================================================================
+    logic [7:0] lz_v4;
+    logic [1:0] lz_p4  [0:7];
+    logic [3:0] lz_v8;
+    logic [2:0] lz_p8  [0:3];
+    logic [1:0] lz_v16;
+    logic [3:0] lz_p16 [0:1];
 
     genvar i;
     generate
@@ -776,9 +783,11 @@ module exu_alu_bitcount32 (
             logic [3:0] nib;
             assign nib      = lz_data_i[4*i +: 4];
             assign lz_v4[i] = |nib;
-            assign lz_p4[i] = nib[3] ? 2'd0 :
-                              nib[2] ? 2'd1 :
-                              nib[1] ? 2'd2 : 2'd3;
+            assign lz_p4[i] =
+                nib[3] ? 2'd0 :
+                nib[2] ? 2'd1 :
+                nib[1] ? 2'd2 :
+                         2'd3;
         end
         for (i = 0; i < 4; i = i + 1) begin : gen_lz8
             assign lz_v8[i] = lz_v4[2*i+1] | lz_v4[2*i];
@@ -790,10 +799,17 @@ module exu_alu_bitcount32 (
         end
     endgenerate
 
-    assign lz_o = lz_v16[1] ? {2'b00, lz_p16[1]} :
-                  lz_v16[0] ? {2'b01, lz_p16[0]} : 6'd32;
+    assign lz_o =
+        lz_v16[1] ? {2'b00, lz_p16[1]} :
+        lz_v16[0] ? {2'b01, lz_p16[0]} :
+                    6'd32;
 
-    // 第 1 级：5 组 6:3 CSA 与 1 组 2:2 HA 并行压缩 32 位输入
+    // ========================================================================
+    // 3. 32 位 6:3 CSA 压缩树 CPOP（3 级压缩 + 单级末级双行求和）
+    //    - 第 1 级：将 32 位输入划分为 5 组 6-bit 与 1 组 2-bit，并行生成 3 位/2 位局部计数
+    //    - 第 2 级：按权值 2^0 / 2^1 / 2^2 分别聚合各组同权位，再经 3 组 6:3 CSA 压缩
+    //    - 第 3 级：两级 3:2 FA 将三列部分和（col0 + 2*col1 + 4*col2）压成双行后求和
+    // ========================================================================
     logic [2:0] pop6 [0:4];
     logic [1:0] pop2;
 
@@ -814,7 +830,7 @@ module exu_alu_bitcount32 (
     assign col1 = csa6to3({pop6[4][1], pop6[3][1], pop6[2][1], pop6[1][1], pop6[0][1], pop2[1]});
     assign col2 = csa6to3({1'b0,       pop6[4][2], pop6[3][2], pop6[2][2], pop6[1][2], pop6[0][2]});
 
-    // 第 3 级：两级 3:2 FA 将三列部分和（col0 + 2*col1 + 4*col2）压缩为双行，再由单级末级加法器求和
+    // 第 3 级：两级 3:2 FA 将三列部分和（col0 + 2*col1 + 4*col2）压缩为双行，再由末级加法器求和
     logic [1:0] m2;
     logic [1:0] m3;
     logic [5:0] final_a;
@@ -827,3 +843,5 @@ module exu_alu_bitcount32 (
     assign cpop_o  = final_a + final_b;
 
 endmodule
+
+`default_nettype wire

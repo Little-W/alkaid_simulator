@@ -34,6 +34,8 @@
 //           3. RV32 面积迭代模式：17x17 快速低位 DSP + 4 拍迭代 17x17 共享 DSP。
 //           4. 分段吞吐模式：17x17 并行部分积 + 行归约流水线。
 // ============================================================================
+`default_nettype none
+
 module mul #(
     // 默认面积配置在 RV32 下复用一个 DSP 完成四次 17x17 部分积计算，并配一个 17x17 快速低位 DSP
     parameter bit AREA_OPT             = 1'b0,
@@ -933,3 +935,5 @@ module mul #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

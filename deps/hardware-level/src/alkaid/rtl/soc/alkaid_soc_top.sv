@@ -22,6 +22,7 @@
  SOFTWARE.
  */
 
+`default_nettype none
 `include "defines.svh"
 
 // Alkaid 片上系统顶层
@@ -221,44 +222,48 @@ module alkaid_soc_top #(
     input  wire jtag_trst_n_i
 );
 
-    wire [`BUS_ID_WIDTH-1:0] npu_dma_AWID;
-    wire [63:0] npu_dma_AWADDR;
-    wire [7:0] npu_dma_AWLEN;
-    wire [2:0] npu_dma_AWSIZE;
-    wire [1:0] npu_dma_AWBURST;
-    wire npu_dma_AWLOCK;
-    wire [3:0] npu_dma_AWCACHE;
-    wire [2:0] npu_dma_AWPROT;
-    wire [3:0] npu_dma_AWQOS;
-    wire npu_dma_AWVALID;
-    wire npu_dma_AWREADY;
-    wire [63:0] npu_dma_WDATA;
-    wire [7:0] npu_dma_WSTRB;
-    wire npu_dma_WLAST;
-    wire npu_dma_WVALID;
-    wire npu_dma_WREADY;
-    wire [`BUS_ID_WIDTH-1:0] npu_dma_BID;
-    wire [1:0] npu_dma_BRESP;
-    wire npu_dma_BVALID;
-    wire npu_dma_BREADY;
-    wire [`BUS_ID_WIDTH-1:0] npu_dma_ARID;
-    wire [63:0] npu_dma_ARADDR;
-    wire [7:0] npu_dma_ARLEN;
-    wire [2:0] npu_dma_ARSIZE;
-    wire [1:0] npu_dma_ARBURST;
-    wire npu_dma_ARLOCK;
-    wire [3:0] npu_dma_ARCACHE;
-    wire [2:0] npu_dma_ARPROT;
-    wire [3:0] npu_dma_ARQOS;
-    wire npu_dma_ARVALID;
-    wire npu_dma_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] npu_dma_RID;
-    wire [63:0] npu_dma_RDATA;
-    wire [1:0] npu_dma_RRESP;
-    wire npu_dma_RLAST;
-    wire npu_dma_RVALID;
-    wire npu_dma_RREADY;
-    wire [`BUS_ID_WIDTH-1:0] npu_ctrl_AWID, npu_ctrl_ARID;
+    // ========================================================================
+    // 1. NPU 外部 DMA / 控制接口内部互联信号与边界桥接
+    // ========================================================================
+    // NPU DMA 主端经 u_npu_dma_boundary 接入互连 M2；控制从端由互连 OM3 驱动
+    logic [`BUS_ID_WIDTH-1:0] npu_dma_AWID;
+    logic [63:0] npu_dma_AWADDR;
+    logic [7:0] npu_dma_AWLEN;
+    logic [2:0] npu_dma_AWSIZE;
+    logic [1:0] npu_dma_AWBURST;
+    logic npu_dma_AWLOCK;
+    logic [3:0] npu_dma_AWCACHE;
+    logic [2:0] npu_dma_AWPROT;
+    logic [3:0] npu_dma_AWQOS;
+    logic npu_dma_AWVALID;
+    logic npu_dma_AWREADY;
+    logic [63:0] npu_dma_WDATA;
+    logic [7:0] npu_dma_WSTRB;
+    logic npu_dma_WLAST;
+    logic npu_dma_WVALID;
+    logic npu_dma_WREADY;
+    logic [`BUS_ID_WIDTH-1:0] npu_dma_BID;
+    logic [1:0] npu_dma_BRESP;
+    logic npu_dma_BVALID;
+    logic npu_dma_BREADY;
+    logic [`BUS_ID_WIDTH-1:0] npu_dma_ARID;
+    logic [63:0] npu_dma_ARADDR;
+    logic [7:0] npu_dma_ARLEN;
+    logic [2:0] npu_dma_ARSIZE;
+    logic [1:0] npu_dma_ARBURST;
+    logic npu_dma_ARLOCK;
+    logic [3:0] npu_dma_ARCACHE;
+    logic [2:0] npu_dma_ARPROT;
+    logic [3:0] npu_dma_ARQOS;
+    logic npu_dma_ARVALID;
+    logic npu_dma_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] npu_dma_RID;
+    logic [63:0] npu_dma_RDATA;
+    logic [1:0] npu_dma_RRESP;
+    logic npu_dma_RLAST;
+    logic npu_dma_RVALID;
+    logic npu_dma_RREADY;
+    logic [`BUS_ID_WIDTH-1:0] npu_ctrl_AWID, npu_ctrl_ARID;
     assign NPU_CTRL_AXI_AWID = 8'(npu_ctrl_AWID);
     assign NPU_CTRL_AXI_ARID = 8'(npu_ctrl_ARID);
 
@@ -394,70 +399,73 @@ module alkaid_soc_top #(
         end
     endgenerate
 
+    // ========================================================================
+    // 2. APB 外设总线与外设中断汇聚信号
+    // ========================================================================
     // AXI2APB 桥与外设槽位信号：APB 时钟与复位由系统时钟直接派生
-    wire                           S_AXI_ACLK;
-    wire                           S_AXI_ARESETN;
-    wire [     `APB_DEV_COUNT-1:0] PSEL;
-    wire                           PENABLE;
-    wire [    `APB_ADDR_WIDTH-1:0] PADDR;
-    wire                           PWRITE;
-    wire [                  31:0] PWDATA;
-    wire [                  31:0] PRDATA        [`APB_DEV_COUNT];
-    wire [     `APB_DEV_COUNT-1:0] PREADY;
-    wire [     `APB_DEV_COUNT-1:0] PSLVERR;
+    logic                           S_AXI_ACLK;
+    logic                           S_AXI_ARESETN;
+    logic [     `APB_DEV_COUNT-1:0] PSEL;
+    logic                           PENABLE;
+    logic [    `APB_ADDR_WIDTH-1:0] PADDR;
+    logic                           PWRITE;
+    logic [                  31:0] PWDATA;
+    logic [                  31:0] PRDATA        [`APB_DEV_COUNT];
+    logic [     `APB_DEV_COUNT-1:0] PREADY;
+    logic [     `APB_DEV_COUNT-1:0] PSLVERR;
 
     // S_AXI_* 连接 AXI2APB 桥，是互连访问 APB 外设窗口时使用的 AXI4-Full 从端接口
-    wire [`BUS_ID_WIDTH-1:0] S_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] S_AXI_AWADDR;
-    wire [7:0] S_AXI_AWLEN;
-    wire [2:0] S_AXI_AWSIZE;
-    wire [1:0] S_AXI_AWBURST;
-    wire S_AXI_AWLOCK;
-    wire [3:0] S_AXI_AWCACHE;
-    wire [                    2:0] S_AXI_AWPROT;
-    wire [3:0] S_AXI_AWQOS;
-    wire                           S_AXI_AWVALID;
-    wire                           S_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] S_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] S_AXI_WSTRB;
-    wire S_AXI_WLAST;
-    wire                           S_AXI_WVALID;
-    wire                           S_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0] S_AXI_BID;
-    wire [                    1:0] S_AXI_BRESP;
-    wire                           S_AXI_BVALID;
-    wire                           S_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0] S_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] S_AXI_ARADDR;
-    wire [7:0] S_AXI_ARLEN;
-    wire [2:0] S_AXI_ARSIZE;
-    wire [1:0] S_AXI_ARBURST;
-    wire S_AXI_ARLOCK;
-    wire [3:0] S_AXI_ARCACHE;
-    wire [                    2:0] S_AXI_ARPROT;
-    wire [3:0] S_AXI_ARQOS;
-    wire                           S_AXI_ARVALID;
-    wire                           S_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] S_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] S_AXI_RDATA;
-    wire [                    1:0] S_AXI_RRESP;
-    wire S_AXI_RLAST;
-    wire                           S_AXI_RVALID;
-    wire                           S_AXI_RREADY;
+    logic [`BUS_ID_WIDTH-1:0] S_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] S_AXI_AWADDR;
+    logic [7:0] S_AXI_AWLEN;
+    logic [2:0] S_AXI_AWSIZE;
+    logic [1:0] S_AXI_AWBURST;
+    logic S_AXI_AWLOCK;
+    logic [3:0] S_AXI_AWCACHE;
+    logic [                    2:0] S_AXI_AWPROT;
+    logic [3:0] S_AXI_AWQOS;
+    logic                           S_AXI_AWVALID;
+    logic                           S_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] S_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] S_AXI_WSTRB;
+    logic S_AXI_WLAST;
+    logic                           S_AXI_WVALID;
+    logic                           S_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0] S_AXI_BID;
+    logic [                    1:0] S_AXI_BRESP;
+    logic                           S_AXI_BVALID;
+    logic                           S_AXI_BREADY;
+    logic [`BUS_ID_WIDTH-1:0] S_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] S_AXI_ARADDR;
+    logic [7:0] S_AXI_ARLEN;
+    logic [2:0] S_AXI_ARSIZE;
+    logic [1:0] S_AXI_ARBURST;
+    logic S_AXI_ARLOCK;
+    logic [3:0] S_AXI_ARCACHE;
+    logic [                    2:0] S_AXI_ARPROT;
+    logic [3:0] S_AXI_ARQOS;
+    logic                           S_AXI_ARVALID;
+    logic                           S_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] S_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] S_AXI_RDATA;
+    logic [                    1:0] S_AXI_RRESP;
+    logic S_AXI_RLAST;
+    logic                           S_AXI_RVALID;
+    logic                           S_AXI_RREADY;
 
     // PCLK 与 PRESETn 由 AXI2APB 桥从系统时钟和复位直接产生，供所有 APB 外设使用
-    wire                           PCLK;
-    wire                           PRESETn;
+    logic                           PCLK;
+    logic                           PRESETn;
 
     // 以下信号收集各外设的事件和中断请求，再按固定槽位组成 irq_vec
-    wire uart0_event, uart1_event;
-    wire spi_events;
-    wire i2c0_interrupt, i2c1_interrupt;
-    wire gpio0_interrupt, gpio1_interrupt;
-    wire [ 3:0] timer_events;
+    logic uart0_event, uart1_event;
+    logic spi_events;
+    logic i2c0_interrupt, i2c1_interrupt;
+    logic gpio0_interrupt, gpio1_interrupt;
+    logic [ 3:0] timer_events;
 
     // 中断向量按固定槽位送入 CLINT/PLIC；外设关闭时对应位由 perip_top 置零
-    wire [10:0] irq_vec;
+    logic [10:0] irq_vec;
     assign irq_vec = {
         gpio1_interrupt,  // [10]
         gpio0_interrupt,  // [9]
@@ -469,334 +477,349 @@ module alkaid_soc_top #(
         timer_events  // [3:0]
     };
 
+    // ========================================================================
+    // 3. 处理器核主端 AXI4-Full 通道（IFU 取指 M0 与 EXU 访存 M1）
+    // ========================================================================
     // M0_AXI_* services IFU fetches and M1_AXI_* serves EXU data accesses.
     // Both are native AXI4-Full channels.
-    wire [`BUS_ID_WIDTH-1:0] M0_AXI_ARID;
-    wire [`INST_ADDR_WIDTH-1:0] M0_AXI_ARADDR;
-    wire [7:0] M0_AXI_ARLEN;
-    wire [2:0] M0_AXI_ARSIZE;
-    wire [1:0] M0_AXI_ARBURST;
-    wire M0_AXI_ARLOCK;
-    wire [3:0] M0_AXI_ARCACHE;
-    wire [                 2:0] M0_AXI_ARPROT;
-    wire [3:0] M0_AXI_ARQOS;
-    wire                        M0_AXI_ARVALID;
-    wire                        M0_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] M0_AXI_RID;
-    wire [`BUS_DATA_WIDTH-1:0]  M0_AXI_RDATA;
-    wire [                 1:0] M0_AXI_RRESP;
-    wire                        M0_AXI_RLAST;
-    wire                        M0_AXI_RVALID;
-    wire                        M0_AXI_RREADY;
+    logic [`BUS_ID_WIDTH-1:0] M0_AXI_ARID;
+    logic [`INST_ADDR_WIDTH-1:0] M0_AXI_ARADDR;
+    logic [7:0] M0_AXI_ARLEN;
+    logic [2:0] M0_AXI_ARSIZE;
+    logic [1:0] M0_AXI_ARBURST;
+    logic M0_AXI_ARLOCK;
+    logic [3:0] M0_AXI_ARCACHE;
+    logic [                 2:0] M0_AXI_ARPROT;
+    logic [3:0] M0_AXI_ARQOS;
+    logic                        M0_AXI_ARVALID;
+    logic                        M0_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] M0_AXI_RID;
+    logic [`BUS_DATA_WIDTH-1:0]  M0_AXI_RDATA;
+    logic [                 1:0] M0_AXI_RRESP;
+    logic                        M0_AXI_RLAST;
+    logic                        M0_AXI_RVALID;
+    logic                        M0_AXI_RREADY;
 
-    wire [`BUS_ID_WIDTH-1:0] M1_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] M1_AXI_AWADDR;
-    wire [7:0] M1_AXI_AWLEN;
-    wire [2:0] M1_AXI_AWSIZE;
-    wire [1:0] M1_AXI_AWBURST;
-    wire M1_AXI_AWLOCK;
-    wire [3:0] M1_AXI_AWCACHE;
-    wire [                 2:0] M1_AXI_AWPROT;
-    wire [3:0] M1_AXI_AWQOS;
-    wire                        M1_AXI_AWVALID;
-    wire                        M1_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] M1_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] M1_AXI_WSTRB;
-    wire                        M1_AXI_WLAST;
-    wire                        M1_AXI_WVALID;
-    wire                        M1_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0] M1_AXI_BID;
-    wire [                 1:0] M1_AXI_BRESP;
-    wire                        M1_AXI_BVALID;
-    wire                        M1_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0] M1_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] M1_AXI_ARADDR;
-    wire [7:0] M1_AXI_ARLEN;
-    wire [2:0] M1_AXI_ARSIZE;
-    wire [1:0] M1_AXI_ARBURST;
-    wire M1_AXI_ARLOCK;
-    wire [3:0] M1_AXI_ARCACHE;
-    wire [                 2:0] M1_AXI_ARPROT;
-    wire [3:0] M1_AXI_ARQOS;
-    wire                        M1_AXI_ARVALID;
-    wire                        M1_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] M1_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] M1_AXI_RDATA;
-    wire [                 1:0] M1_AXI_RRESP;
-    wire                        M1_AXI_RLAST;
-    wire                        M1_AXI_RVALID;
-    wire                        M1_AXI_RREADY;
+    logic [`BUS_ID_WIDTH-1:0] M1_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] M1_AXI_AWADDR;
+    logic [7:0] M1_AXI_AWLEN;
+    logic [2:0] M1_AXI_AWSIZE;
+    logic [1:0] M1_AXI_AWBURST;
+    logic M1_AXI_AWLOCK;
+    logic [3:0] M1_AXI_AWCACHE;
+    logic [                 2:0] M1_AXI_AWPROT;
+    logic [3:0] M1_AXI_AWQOS;
+    logic                        M1_AXI_AWVALID;
+    logic                        M1_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] M1_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] M1_AXI_WSTRB;
+    logic                        M1_AXI_WLAST;
+    logic                        M1_AXI_WVALID;
+    logic                        M1_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0] M1_AXI_BID;
+    logic [                 1:0] M1_AXI_BRESP;
+    logic                        M1_AXI_BVALID;
+    logic                        M1_AXI_BREADY;
+    logic [`BUS_ID_WIDTH-1:0] M1_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] M1_AXI_ARADDR;
+    logic [7:0] M1_AXI_ARLEN;
+    logic [2:0] M1_AXI_ARSIZE;
+    logic [1:0] M1_AXI_ARBURST;
+    logic M1_AXI_ARLOCK;
+    logic [3:0] M1_AXI_ARCACHE;
+    logic [                 2:0] M1_AXI_ARPROT;
+    logic [3:0] M1_AXI_ARQOS;
+    logic                        M1_AXI_ARVALID;
+    logic                        M1_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] M1_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] M1_AXI_RDATA;
+    logic [                 1:0] M1_AXI_RRESP;
+    logic                        M1_AXI_RLAST;
+    logic                        M1_AXI_RVALID;
+    logic                        M1_AXI_RREADY;
 
+    // ========================================================================
+    // 4. 处理器核直连紧耦合存储器本地端口（ITCM / DTCM）
+    // ========================================================================
     // 处理器核直连紧耦合存储器（ITCM/DTCM）本地端口信号
-    wire                           core_itcm_req;
-    wire [   `ITCM_ADDR_WIDTH-1:0] core_itcm_addr;
-    wire                           core_itcm_gnt;
-    wire [    `BUS_DATA_WIDTH-1:0] core_itcm_rdata;
-    wire                           core_itcm_rvalid;
+    logic                           core_itcm_req;
+    logic [   `ITCM_ADDR_WIDTH-1:0] core_itcm_addr;
+    logic                           core_itcm_gnt;
+    logic [    `BUS_DATA_WIDTH-1:0] core_itcm_rdata;
+    logic                           core_itcm_rvalid;
 
-    wire                           core_dtcm_re;
-    wire [   `DTCM_ADDR_WIDTH-1:0] core_dtcm_raddr;
-    wire [    `BUS_DATA_WIDTH-1:0] core_dtcm_rdata;
-    wire                           core_dtcm_rvalid;
-    wire                           core_dtcm_we;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] core_dtcm_wstrb;
-    wire [   `DTCM_ADDR_WIDTH-1:0] core_dtcm_waddr;
-    wire [    `BUS_DATA_WIDTH-1:0] core_dtcm_wdata;
-    wire                           core_dtcm_gnt;
-    wire                           core_dtcm_axi_rd_busy;
+    logic                           core_dtcm_re;
+    logic [   `DTCM_ADDR_WIDTH-1:0] core_dtcm_raddr;
+    logic [    `BUS_DATA_WIDTH-1:0] core_dtcm_rdata;
+    logic                           core_dtcm_rvalid;
+    logic                           core_dtcm_we;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] core_dtcm_wstrb;
+    logic [   `DTCM_ADDR_WIDTH-1:0] core_dtcm_waddr;
+    logic [    `BUS_DATA_WIDTH-1:0] core_dtcm_wdata;
+    logic                           core_dtcm_gnt;
+    logic                           core_dtcm_axi_rd_busy;
 
+    // ========================================================================
+    // 5. 片上存储器从端 AXI4-Full 通道（主 SRAM / BootROM / ITCM / DTCM 后门）
+    // ========================================================================
     // SRAM_AXI_* 连接统一总线 SRAM（0x8000_0000，256 KB）
-    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] SRAM_AXI_AWADDR;
-    wire [                    7:0] SRAM_AXI_AWLEN;
-    wire [                    2:0] SRAM_AXI_AWSIZE;
-    wire [                    1:0] SRAM_AXI_AWBURST;
-    wire                           SRAM_AXI_AWLOCK;
-    wire [                    3:0] SRAM_AXI_AWCACHE;
-    wire [                    2:0] SRAM_AXI_AWPROT;
-    wire [                    3:0] SRAM_AXI_AWQOS;
-    wire                           SRAM_AXI_AWVALID;
-    wire                           SRAM_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] SRAM_AXI_WSTRB;
-    wire                           SRAM_AXI_WLAST;
-    wire                           SRAM_AXI_WVALID;
-    wire                           SRAM_AXI_WREADY;
-    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_BID;
-    wire [                    1:0] SRAM_AXI_BRESP;
-    wire                           SRAM_AXI_BVALID;
-    wire                           SRAM_AXI_BREADY;
-    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] SRAM_AXI_ARADDR;
-    wire [                    7:0] SRAM_AXI_ARLEN;
-    wire [                    2:0] SRAM_AXI_ARSIZE;
-    wire [                    1:0] SRAM_AXI_ARBURST;
-    wire                           SRAM_AXI_ARLOCK;
-    wire [                    3:0] SRAM_AXI_ARCACHE;
-    wire [                    2:0] SRAM_AXI_ARPROT;
-    wire [                    3:0] SRAM_AXI_ARQOS;
-    wire                           SRAM_AXI_ARVALID;
-    wire                           SRAM_AXI_ARREADY;
-    wire [      `BUS_ID_WIDTH-1:0] SRAM_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA;
-    wire [                    1:0] SRAM_AXI_RRESP;
-    wire                           SRAM_AXI_RLAST;
-    wire                           SRAM_AXI_RVALID;
-    wire                           SRAM_AXI_RREADY;
+    logic [      `BUS_ID_WIDTH-1:0] SRAM_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] SRAM_AXI_AWADDR;
+    logic [                    7:0] SRAM_AXI_AWLEN;
+    logic [                    2:0] SRAM_AXI_AWSIZE;
+    logic [                    1:0] SRAM_AXI_AWBURST;
+    logic                           SRAM_AXI_AWLOCK;
+    logic [                    3:0] SRAM_AXI_AWCACHE;
+    logic [                    2:0] SRAM_AXI_AWPROT;
+    logic [                    3:0] SRAM_AXI_AWQOS;
+    logic                           SRAM_AXI_AWVALID;
+    logic                           SRAM_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] SRAM_AXI_WSTRB;
+    logic                           SRAM_AXI_WLAST;
+    logic                           SRAM_AXI_WVALID;
+    logic                           SRAM_AXI_WREADY;
+    logic [      `BUS_ID_WIDTH-1:0] SRAM_AXI_BID;
+    logic [                    1:0] SRAM_AXI_BRESP;
+    logic                           SRAM_AXI_BVALID;
+    logic                           SRAM_AXI_BREADY;
+    logic [      `BUS_ID_WIDTH-1:0] SRAM_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] SRAM_AXI_ARADDR;
+    logic [                    7:0] SRAM_AXI_ARLEN;
+    logic [                    2:0] SRAM_AXI_ARSIZE;
+    logic [                    1:0] SRAM_AXI_ARBURST;
+    logic                           SRAM_AXI_ARLOCK;
+    logic [                    3:0] SRAM_AXI_ARCACHE;
+    logic [                    2:0] SRAM_AXI_ARPROT;
+    logic [                    3:0] SRAM_AXI_ARQOS;
+    logic                           SRAM_AXI_ARVALID;
+    logic                           SRAM_AXI_ARREADY;
+    logic [      `BUS_ID_WIDTH-1:0] SRAM_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA;
+    logic [                    1:0] SRAM_AXI_RRESP;
+    logic                           SRAM_AXI_RLAST;
+    logic                           SRAM_AXI_RVALID;
+    logic                           SRAM_AXI_RREADY;
     // 连接 RAM 控制器的读数据辅助输出，避免具名端口悬空告警
-    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA_RAW;
-    wire [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA_FIFO_HEAD;
-    wire                           SRAM_AXI_RDATA_FIFO_NONEMPTY;
+    logic [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA_RAW;
+    logic [    `BUS_DATA_WIDTH-1:0] SRAM_AXI_RDATA_FIFO_HEAD;
+    logic                           SRAM_AXI_RDATA_FIFO_NONEMPTY;
 
     // BOOTROM_AXI_* 连接片上 BootROM（0x0001_0000，4 KB）
-    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] BOOTROM_AXI_AWADDR;
-    wire [                    7:0] BOOTROM_AXI_AWLEN;
-    wire [                    2:0] BOOTROM_AXI_AWSIZE;
-    wire [                    1:0] BOOTROM_AXI_AWBURST;
-    wire                           BOOTROM_AXI_AWVALID;
-    wire                           BOOTROM_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] BOOTROM_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] BOOTROM_AXI_WSTRB;
-    wire                           BOOTROM_AXI_WLAST;
-    wire                           BOOTROM_AXI_WVALID;
-    wire                           BOOTROM_AXI_WREADY;
-    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_BID;
-    wire [                    1:0] BOOTROM_AXI_BRESP;
-    wire                           BOOTROM_AXI_BVALID;
-    wire                           BOOTROM_AXI_BREADY;
-    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] BOOTROM_AXI_ARADDR;
-    wire [                    7:0] BOOTROM_AXI_ARLEN;
-    wire [                    2:0] BOOTROM_AXI_ARSIZE;
-    wire [                    1:0] BOOTROM_AXI_ARBURST;
-    wire                           BOOTROM_AXI_ARVALID;
-    wire                           BOOTROM_AXI_ARREADY;
-    wire [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] BOOTROM_AXI_RDATA;
-    wire [                    1:0] BOOTROM_AXI_RRESP;
-    wire                           BOOTROM_AXI_RLAST;
-    wire                           BOOTROM_AXI_RVALID;
-    wire                           BOOTROM_AXI_RREADY;
+    logic [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] BOOTROM_AXI_AWADDR;
+    logic [                    7:0] BOOTROM_AXI_AWLEN;
+    logic [                    2:0] BOOTROM_AXI_AWSIZE;
+    logic [                    1:0] BOOTROM_AXI_AWBURST;
+    logic                           BOOTROM_AXI_AWVALID;
+    logic                           BOOTROM_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] BOOTROM_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] BOOTROM_AXI_WSTRB;
+    logic                           BOOTROM_AXI_WLAST;
+    logic                           BOOTROM_AXI_WVALID;
+    logic                           BOOTROM_AXI_WREADY;
+    logic [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_BID;
+    logic [                    1:0] BOOTROM_AXI_BRESP;
+    logic                           BOOTROM_AXI_BVALID;
+    logic                           BOOTROM_AXI_BREADY;
+    logic [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] BOOTROM_AXI_ARADDR;
+    logic [                    7:0] BOOTROM_AXI_ARLEN;
+    logic [                    2:0] BOOTROM_AXI_ARSIZE;
+    logic [                    1:0] BOOTROM_AXI_ARBURST;
+    logic                           BOOTROM_AXI_ARVALID;
+    logic                           BOOTROM_AXI_ARREADY;
+    logic [      `BUS_ID_WIDTH-1:0] BOOTROM_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] BOOTROM_AXI_RDATA;
+    logic [                    1:0] BOOTROM_AXI_RRESP;
+    logic                           BOOTROM_AXI_RLAST;
+    logic                           BOOTROM_AXI_RVALID;
+    logic                           BOOTROM_AXI_RREADY;
 
     // ITCM_AXI_* 连接 ITCM AXI4 后门从端（0x0800_0000，32 KB）
-    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] ITCM_AXI_AWADDR;
-    wire [                    7:0] ITCM_AXI_AWLEN;
-    wire [                    2:0] ITCM_AXI_AWSIZE;
-    wire [                    1:0] ITCM_AXI_AWBURST;
-    wire                           ITCM_AXI_AWVALID;
-    wire                           ITCM_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] ITCM_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] ITCM_AXI_WSTRB;
-    wire                           ITCM_AXI_WLAST;
-    wire                           ITCM_AXI_WVALID;
-    wire                           ITCM_AXI_WREADY;
-    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_BID;
-    wire [                    1:0] ITCM_AXI_BRESP;
-    wire                           ITCM_AXI_BVALID;
-    wire                           ITCM_AXI_BREADY;
-    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] ITCM_AXI_ARADDR;
-    wire [                    7:0] ITCM_AXI_ARLEN;
-    wire [                    2:0] ITCM_AXI_ARSIZE;
-    wire [                    1:0] ITCM_AXI_ARBURST;
-    wire                           ITCM_AXI_ARVALID;
-    wire                           ITCM_AXI_ARREADY;
-    wire [      `BUS_ID_WIDTH-1:0] ITCM_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] ITCM_AXI_RDATA;
-    wire [                    1:0] ITCM_AXI_RRESP;
-    wire                           ITCM_AXI_RLAST;
-    wire                           ITCM_AXI_RVALID;
-    wire                           ITCM_AXI_RREADY;
+    logic [      `BUS_ID_WIDTH-1:0] ITCM_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] ITCM_AXI_AWADDR;
+    logic [                    7:0] ITCM_AXI_AWLEN;
+    logic [                    2:0] ITCM_AXI_AWSIZE;
+    logic [                    1:0] ITCM_AXI_AWBURST;
+    logic                           ITCM_AXI_AWVALID;
+    logic                           ITCM_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] ITCM_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] ITCM_AXI_WSTRB;
+    logic                           ITCM_AXI_WLAST;
+    logic                           ITCM_AXI_WVALID;
+    logic                           ITCM_AXI_WREADY;
+    logic [      `BUS_ID_WIDTH-1:0] ITCM_AXI_BID;
+    logic [                    1:0] ITCM_AXI_BRESP;
+    logic                           ITCM_AXI_BVALID;
+    logic                           ITCM_AXI_BREADY;
+    logic [      `BUS_ID_WIDTH-1:0] ITCM_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] ITCM_AXI_ARADDR;
+    logic [                    7:0] ITCM_AXI_ARLEN;
+    logic [                    2:0] ITCM_AXI_ARSIZE;
+    logic [                    1:0] ITCM_AXI_ARBURST;
+    logic                           ITCM_AXI_ARVALID;
+    logic                           ITCM_AXI_ARREADY;
+    logic [      `BUS_ID_WIDTH-1:0] ITCM_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] ITCM_AXI_RDATA;
+    logic [                    1:0] ITCM_AXI_RRESP;
+    logic                           ITCM_AXI_RLAST;
+    logic                           ITCM_AXI_RVALID;
+    logic                           ITCM_AXI_RREADY;
 
     // DTCM_AXI_* 连接 DTCM AXI4 后门从端（0x0900_0000，16 KB）
-    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] DTCM_AXI_AWADDR;
-    wire [                    7:0] DTCM_AXI_AWLEN;
-    wire [                    2:0] DTCM_AXI_AWSIZE;
-    wire [                    1:0] DTCM_AXI_AWBURST;
-    wire                           DTCM_AXI_AWVALID;
-    wire                           DTCM_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] DTCM_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] DTCM_AXI_WSTRB;
-    wire                           DTCM_AXI_WLAST;
-    wire                           DTCM_AXI_WVALID;
-    wire                           DTCM_AXI_WREADY;
-    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_BID;
-    wire [                    1:0] DTCM_AXI_BRESP;
-    wire                           DTCM_AXI_BVALID;
-    wire                           DTCM_AXI_BREADY;
-    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] DTCM_AXI_ARADDR;
-    wire [                    7:0] DTCM_AXI_ARLEN;
-    wire [                    2:0] DTCM_AXI_ARSIZE;
-    wire [                    1:0] DTCM_AXI_ARBURST;
-    wire                           DTCM_AXI_ARVALID;
-    wire                           DTCM_AXI_ARREADY;
-    wire [      `BUS_ID_WIDTH-1:0] DTCM_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] DTCM_AXI_RDATA;
-    wire [                    1:0] DTCM_AXI_RRESP;
-    wire                           DTCM_AXI_RLAST;
-    wire                           DTCM_AXI_RVALID;
-    wire                           DTCM_AXI_RREADY;
+    logic [      `BUS_ID_WIDTH-1:0] DTCM_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] DTCM_AXI_AWADDR;
+    logic [                    7:0] DTCM_AXI_AWLEN;
+    logic [                    2:0] DTCM_AXI_AWSIZE;
+    logic [                    1:0] DTCM_AXI_AWBURST;
+    logic                           DTCM_AXI_AWVALID;
+    logic                           DTCM_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] DTCM_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] DTCM_AXI_WSTRB;
+    logic                           DTCM_AXI_WLAST;
+    logic                           DTCM_AXI_WVALID;
+    logic                           DTCM_AXI_WREADY;
+    logic [      `BUS_ID_WIDTH-1:0] DTCM_AXI_BID;
+    logic [                    1:0] DTCM_AXI_BRESP;
+    logic                           DTCM_AXI_BVALID;
+    logic                           DTCM_AXI_BREADY;
+    logic [      `BUS_ID_WIDTH-1:0] DTCM_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] DTCM_AXI_ARADDR;
+    logic [                    7:0] DTCM_AXI_ARLEN;
+    logic [                    2:0] DTCM_AXI_ARSIZE;
+    logic [                    1:0] DTCM_AXI_ARBURST;
+    logic                           DTCM_AXI_ARVALID;
+    logic                           DTCM_AXI_ARREADY;
+    logic [      `BUS_ID_WIDTH-1:0] DTCM_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] DTCM_AXI_RDATA;
+    logic [                    1:0] DTCM_AXI_RRESP;
+    logic                           DTCM_AXI_RLAST;
+    logic                           DTCM_AXI_RVALID;
+    logic                           DTCM_AXI_RREADY;
 
+    // ========================================================================
+    // 6. 中断控制器从端 AXI4-Full 通道（CLINT OM1 / PLIC OM2）与内部 GPIO 方向
+    // ========================================================================
     // OM1_AXI_* 连接 CLINT 的 AXI4-Full 从端。
-    wire                           OM1_AXI_ACLK;
-    wire                           OM1_AXI_ARESETN;
-    wire [`BUS_ID_WIDTH-1:0] OM1_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_AWADDR;
-    wire [7:0] OM1_AXI_AWLEN;
-    wire [2:0] OM1_AXI_AWSIZE;
-    wire [1:0] OM1_AXI_AWBURST;
-    wire OM1_AXI_AWLOCK;
-    wire [3:0] OM1_AXI_AWCACHE;
-    wire [                    2:0] OM1_AXI_AWPROT;
-    wire [3:0] OM1_AXI_AWQOS;
-    wire                           OM1_AXI_AWVALID;
-    wire                           OM1_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] OM1_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] OM1_AXI_WSTRB;
-    wire OM1_AXI_WLAST;
-    wire                           OM1_AXI_WVALID;
-    wire                           OM1_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0] OM1_AXI_BID;
-    wire [                    1:0] OM1_AXI_BRESP;
-    wire                           OM1_AXI_BVALID;
-    wire                           OM1_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0] OM1_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_ARADDR;
-    wire [7:0] OM1_AXI_ARLEN;
-    wire [2:0] OM1_AXI_ARSIZE;
-    wire [1:0] OM1_AXI_ARBURST;
-    wire OM1_AXI_ARLOCK;
-    wire [3:0] OM1_AXI_ARCACHE;
-    wire [                    2:0] OM1_AXI_ARPROT;
-    wire [3:0] OM1_AXI_ARQOS;
-    wire                           OM1_AXI_ARVALID;
-    wire                           OM1_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] OM1_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] OM1_AXI_RDATA;
-    wire [                    1:0] OM1_AXI_RRESP;
-    wire OM1_AXI_RLAST;
-    wire                           OM1_AXI_RVALID;
-    wire                           OM1_AXI_RREADY;
+    logic                           OM1_AXI_ACLK;
+    logic                           OM1_AXI_ARESETN;
+    logic [`BUS_ID_WIDTH-1:0] OM1_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_AWADDR;
+    logic [7:0] OM1_AXI_AWLEN;
+    logic [2:0] OM1_AXI_AWSIZE;
+    logic [1:0] OM1_AXI_AWBURST;
+    logic OM1_AXI_AWLOCK;
+    logic [3:0] OM1_AXI_AWCACHE;
+    logic [                    2:0] OM1_AXI_AWPROT;
+    logic [3:0] OM1_AXI_AWQOS;
+    logic                           OM1_AXI_AWVALID;
+    logic                           OM1_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] OM1_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] OM1_AXI_WSTRB;
+    logic OM1_AXI_WLAST;
+    logic                           OM1_AXI_WVALID;
+    logic                           OM1_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0] OM1_AXI_BID;
+    logic [                    1:0] OM1_AXI_BRESP;
+    logic                           OM1_AXI_BVALID;
+    logic                           OM1_AXI_BREADY;
+    logic [`BUS_ID_WIDTH-1:0] OM1_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] OM1_AXI_ARADDR;
+    logic [7:0] OM1_AXI_ARLEN;
+    logic [2:0] OM1_AXI_ARSIZE;
+    logic [1:0] OM1_AXI_ARBURST;
+    logic OM1_AXI_ARLOCK;
+    logic [3:0] OM1_AXI_ARCACHE;
+    logic [                    2:0] OM1_AXI_ARPROT;
+    logic [3:0] OM1_AXI_ARQOS;
+    logic                           OM1_AXI_ARVALID;
+    logic                           OM1_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] OM1_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] OM1_AXI_RDATA;
+    logic [                    1:0] OM1_AXI_RRESP;
+    logic OM1_AXI_RLAST;
+    logic                           OM1_AXI_RVALID;
+    logic                           OM1_AXI_RREADY;
 
     // OM2_AXI_* 连接 PLIC 的 AXI4-Full 从端。
-    wire                           OM2_AXI_ACLK;
-    wire                           OM2_AXI_ARESETN;
-    wire [`BUS_ID_WIDTH-1:0] OM2_AXI_AWID;
-    wire [    `BUS_ADDR_WIDTH-1:0] OM2_AXI_AWADDR;
-    wire [7:0] OM2_AXI_AWLEN;
-    wire [2:0] OM2_AXI_AWSIZE;
-    wire [1:0] OM2_AXI_AWBURST;
-    wire OM2_AXI_AWLOCK;
-    wire [3:0] OM2_AXI_AWCACHE;
-    wire [                    2:0] OM2_AXI_AWPROT;
-    wire [3:0] OM2_AXI_AWQOS;
-    wire                           OM2_AXI_AWVALID;
-    wire                           OM2_AXI_AWREADY;
-    wire [    `BUS_DATA_WIDTH-1:0] OM2_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] OM2_AXI_WSTRB;
-    wire OM2_AXI_WLAST;
-    wire                           OM2_AXI_WVALID;
-    wire                           OM2_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0] OM2_AXI_BID;
-    wire [                    1:0] OM2_AXI_BRESP;
-    wire                           OM2_AXI_BVALID;
-    wire                           OM2_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0] OM2_AXI_ARID;
-    wire [    `BUS_ADDR_WIDTH-1:0] OM2_AXI_ARADDR;
-    wire [7:0] OM2_AXI_ARLEN;
-    wire [2:0] OM2_AXI_ARSIZE;
-    wire [1:0] OM2_AXI_ARBURST;
-    wire OM2_AXI_ARLOCK;
-    wire [3:0] OM2_AXI_ARCACHE;
-    wire [                    2:0] OM2_AXI_ARPROT;
-    wire [3:0] OM2_AXI_ARQOS;
-    wire                           OM2_AXI_ARVALID;
-    wire                           OM2_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0] OM2_AXI_RID;
-    wire [    `BUS_DATA_WIDTH-1:0] OM2_AXI_RDATA;
-    wire [                    1:0] OM2_AXI_RRESP;
-    wire OM2_AXI_RLAST;
-    wire                           OM2_AXI_RVALID;
-    wire                           OM2_AXI_RREADY;
+    logic                           OM2_AXI_ACLK;
+    logic                           OM2_AXI_ARESETN;
+    logic [`BUS_ID_WIDTH-1:0] OM2_AXI_AWID;
+    logic [    `BUS_ADDR_WIDTH-1:0] OM2_AXI_AWADDR;
+    logic [7:0] OM2_AXI_AWLEN;
+    logic [2:0] OM2_AXI_AWSIZE;
+    logic [1:0] OM2_AXI_AWBURST;
+    logic OM2_AXI_AWLOCK;
+    logic [3:0] OM2_AXI_AWCACHE;
+    logic [                    2:0] OM2_AXI_AWPROT;
+    logic [3:0] OM2_AXI_AWQOS;
+    logic                           OM2_AXI_AWVALID;
+    logic                           OM2_AXI_AWREADY;
+    logic [    `BUS_DATA_WIDTH-1:0] OM2_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] OM2_AXI_WSTRB;
+    logic OM2_AXI_WLAST;
+    logic                           OM2_AXI_WVALID;
+    logic                           OM2_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0] OM2_AXI_BID;
+    logic [                    1:0] OM2_AXI_BRESP;
+    logic                           OM2_AXI_BVALID;
+    logic                           OM2_AXI_BREADY;
+    logic [`BUS_ID_WIDTH-1:0] OM2_AXI_ARID;
+    logic [    `BUS_ADDR_WIDTH-1:0] OM2_AXI_ARADDR;
+    logic [7:0] OM2_AXI_ARLEN;
+    logic [2:0] OM2_AXI_ARSIZE;
+    logic [1:0] OM2_AXI_ARBURST;
+    logic OM2_AXI_ARLOCK;
+    logic [3:0] OM2_AXI_ARCACHE;
+    logic [                    2:0] OM2_AXI_ARPROT;
+    logic [3:0] OM2_AXI_ARQOS;
+    logic                           OM2_AXI_ARVALID;
+    logic                           OM2_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0] OM2_AXI_RID;
+    logic [    `BUS_DATA_WIDTH-1:0] OM2_AXI_RDATA;
+    logic [                    1:0] OM2_AXI_RRESP;
+    logic OM2_AXI_RLAST;
+    logic                           OM2_AXI_RVALID;
+    logic                           OM2_AXI_RREADY;
 
     // gpio*_dir 在内部使用“高电平表示输出”的定义，文件末尾再转换为板级端口电平
-    wire [31:0] gpio0_dir;
-    wire [31:0] gpio1_dir;
+    logic [31:0] gpio0_dir;
+    logic [31:0] gpio1_dir;
 
+    // ========================================================================
+    // 7. 处理器核与 CLINT 异常、中断与 CSR 交互信号
+    // ========================================================================
     // clint_* 在处理器核与 CLINT 之间传递异常、返回跳转、CSR、存储访问和中断控制信息
-    wire [`INST_ADDR_WIDTH-1:0] clint_int_addr_i;
-    wire                        clint_int_jump_i;
-    wire                        clint_int_assert_i;
-    wire [`INST_ADDR_WIDTH-1:0] clint_inst_addr_o;
-    wire [`INST_DATA_WIDTH-1:0] clint_inst_data_o;
-    wire                        clint_inst_valid_o;
-    wire                        clint_inst_len_2_o;
-    wire                        clint_jump_flag_o;
-    wire [`INST_ADDR_WIDTH-1:0] clint_jump_addr_o;
-    wire [`CU_BUS_WIDTH-1:0]    clint_stall_flag_o;
-    wire                        clint_atom_opt_busy_o;
-    wire                        clint_sys_op_ecall_o;
-    wire                        clint_sys_op_ebreak_o;
-    wire                        clint_sys_op_mret_o;
-    wire                        clint_illegal_inst_o;
-    wire                        clint_misaligned_load_o;
-    wire                        clint_misaligned_store_o;
-    wire                        clint_misaligned_fetch_o;
-    wire                        clint_exu_stall_o;
-    wire                        clint_we_i;
-    wire [`BUS_ADDR_WIDTH-1:0]  clint_waddr_i;
-    wire [`BUS_ADDR_WIDTH-1:0]  clint_raddr_i;
-    wire [`REG_DATA_WIDTH-1:0]  clint_data_i;
-    wire [`REG_DATA_WIDTH-1:0]  clint_data_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mtvec_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mepc_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mstatus_o;
-    wire [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
-    wire                        clint_ext_int_req;
+    logic [`INST_ADDR_WIDTH-1:0] clint_int_addr_i;
+    logic                        clint_int_jump_i;
+    logic                        clint_int_assert_i;
+    logic [`INST_ADDR_WIDTH-1:0] clint_inst_addr_o;
+    logic [`INST_DATA_WIDTH-1:0] clint_inst_data_o;
+    logic                        clint_inst_valid_o;
+    logic                        clint_inst_len_2_o;
+    logic                        clint_jump_flag_o;
+    logic [`INST_ADDR_WIDTH-1:0] clint_jump_addr_o;
+    logic [`CU_BUS_WIDTH-1:0]    clint_stall_flag_o;
+    logic                        clint_atom_opt_busy_o;
+    logic                        clint_sys_op_ecall_o;
+    logic                        clint_sys_op_ebreak_o;
+    logic                        clint_sys_op_mret_o;
+    logic                        clint_illegal_inst_o;
+    logic                        clint_misaligned_load_o;
+    logic                        clint_misaligned_store_o;
+    logic                        clint_misaligned_fetch_o;
+    logic                        clint_exu_stall_o;
+    logic                        clint_we_i;
+    logic [`BUS_ADDR_WIDTH-1:0]  clint_waddr_i;
+    logic [`BUS_ADDR_WIDTH-1:0]  clint_raddr_i;
+    logic [`REG_DATA_WIDTH-1:0]  clint_data_i;
+    logic [`REG_DATA_WIDTH-1:0]  clint_data_o;
+    logic [`REG_DATA_WIDTH-1:0]  clint_csr_mtvec_o;
+    logic [`REG_DATA_WIDTH-1:0]  clint_csr_mepc_o;
+    logic [`REG_DATA_WIDTH-1:0]  clint_csr_mstatus_o;
+    logic [`REG_DATA_WIDTH-1:0]  clint_csr_mie_o;
+    logic                        clint_ext_int_req;
 
     // 默认短流水配置启用 USE_LEGACY_BPU，因为把循环分支全部延后到 EXU 判定会降低指令吞吐
     // 浅流水的跳转地址修正开销不足以抵消该损失，性能配置通过 ENABLE_BPU_ENHANCED 显式选择增强预测器
@@ -805,104 +828,107 @@ module alkaid_soc_top #(
     // DTCM 现已核心直连（不经过 AXI 与 DCache），同步读端口具有确定性单拍时延，
     // 因此启用 DTCM Load 前瞻以获得单周期数据访问性能。
     localparam bit USE_DTCM_LOAD_LOOKAHEAD = 1'b1;
+    // ========================================================================
+    // 8. JTAG 片上调试子系统信号、ndmreset 复位与 M1/SBA 合路例化
+    // ========================================================================
     // 调试模块与核间连线、ndmreset 派生复位以及 SBA/M1 合路总线信号
-    wire        dm_ndmreset;
-    wire        soc_rst_n;
-    wire        dbg_halt_req;
-    wire        dbg_resume_req;
-    wire        dbg_resethaltreq;
-    wire        dbg_halted;
-    wire        dbg_resume_ack;
-    wire        dbg_gpr_we;
-    wire [4:0]  dbg_gpr_addr;
-    wire [31:0] dbg_gpr_wdata;
-    wire [31:0] dbg_gpr_rdata;
-    wire        dbg_csr_we;
-    wire [11:0] dbg_csr_addr;
-    wire [31:0] dbg_csr_wdata;
-    wire [31:0] dbg_csr_rdata;
-    wire        dbg_progbuf_run;
-    wire        dbg_progbuf_done;
-    wire [31:0] dbg_progbuf0;
-    wire [31:0] dbg_progbuf1;
-    wire [31:0] dbg_progbuf2;
-    wire [31:0] dbg_progbuf3;
+    logic        dm_ndmreset;
+    logic        soc_rst_n;
+    logic        dbg_halt_req;
+    logic        dbg_resume_req;
+    logic        dbg_resethaltreq;
+    logic        dbg_halted;
+    logic        dbg_resume_ack;
+    logic        dbg_gpr_we;
+    logic [4:0]  dbg_gpr_addr;
+    logic [31:0] dbg_gpr_wdata;
+    logic [31:0] dbg_gpr_rdata;
+    logic        dbg_csr_we;
+    logic [11:0] dbg_csr_addr;
+    logic [31:0] dbg_csr_wdata;
+    logic [31:0] dbg_csr_rdata;
+    logic        dbg_progbuf_run;
+    logic        dbg_progbuf_done;
+    logic [31:0] dbg_progbuf0;
+    logic [31:0] dbg_progbuf1;
+    logic [31:0] dbg_progbuf2;
+    logic [31:0] dbg_progbuf3;
 
-    wire [`BUS_ID_WIDTH-1:0]       SBA_AXI_AWID;
-    wire [`BUS_ADDR_WIDTH-1:0]     SBA_AXI_AWADDR;
-    wire [7:0]                     SBA_AXI_AWLEN;
-    wire [2:0]                     SBA_AXI_AWSIZE;
-    wire [1:0]                     SBA_AXI_AWBURST;
-    wire                           SBA_AXI_AWLOCK;
-    wire [3:0]                     SBA_AXI_AWCACHE;
-    wire [2:0]                     SBA_AXI_AWPROT;
-    wire [3:0]                     SBA_AXI_AWQOS;
-    wire                           SBA_AXI_AWVALID;
-    wire                           SBA_AXI_AWREADY;
-    wire [`BUS_DATA_WIDTH-1:0]     SBA_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] SBA_AXI_WSTRB;
-    wire                           SBA_AXI_WLAST;
-    wire                           SBA_AXI_WVALID;
-    wire                           SBA_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0]       SBA_AXI_BID;
-    wire [1:0]                     SBA_AXI_BRESP;
-    wire                           SBA_AXI_BVALID;
-    wire                           SBA_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0]       SBA_AXI_ARID;
-    wire [`BUS_ADDR_WIDTH-1:0]     SBA_AXI_ARADDR;
-    wire [7:0]                     SBA_AXI_ARLEN;
-    wire [2:0]                     SBA_AXI_ARSIZE;
-    wire [1:0]                     SBA_AXI_ARBURST;
-    wire                           SBA_AXI_ARLOCK;
-    wire [3:0]                     SBA_AXI_ARCACHE;
-    wire [2:0]                     SBA_AXI_ARPROT;
-    wire [3:0]                     SBA_AXI_ARQOS;
-    wire                           SBA_AXI_ARVALID;
-    wire                           SBA_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0]       SBA_AXI_RID;
-    wire [`BUS_DATA_WIDTH-1:0]     SBA_AXI_RDATA;
-    wire [1:0]                     SBA_AXI_RRESP;
-    wire                           SBA_AXI_RLAST;
-    wire                           SBA_AXI_RVALID;
-    wire                           SBA_AXI_RREADY;
+    logic [`BUS_ID_WIDTH-1:0]       SBA_AXI_AWID;
+    logic [`BUS_ADDR_WIDTH-1:0]     SBA_AXI_AWADDR;
+    logic [7:0]                     SBA_AXI_AWLEN;
+    logic [2:0]                     SBA_AXI_AWSIZE;
+    logic [1:0]                     SBA_AXI_AWBURST;
+    logic                           SBA_AXI_AWLOCK;
+    logic [3:0]                     SBA_AXI_AWCACHE;
+    logic [2:0]                     SBA_AXI_AWPROT;
+    logic [3:0]                     SBA_AXI_AWQOS;
+    logic                           SBA_AXI_AWVALID;
+    logic                           SBA_AXI_AWREADY;
+    logic [`BUS_DATA_WIDTH-1:0]     SBA_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] SBA_AXI_WSTRB;
+    logic                           SBA_AXI_WLAST;
+    logic                           SBA_AXI_WVALID;
+    logic                           SBA_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0]       SBA_AXI_BID;
+    logic [1:0]                     SBA_AXI_BRESP;
+    logic                           SBA_AXI_BVALID;
+    logic                           SBA_AXI_BREADY;
+    logic [`BUS_ID_WIDTH-1:0]       SBA_AXI_ARID;
+    logic [`BUS_ADDR_WIDTH-1:0]     SBA_AXI_ARADDR;
+    logic [7:0]                     SBA_AXI_ARLEN;
+    logic [2:0]                     SBA_AXI_ARSIZE;
+    logic [1:0]                     SBA_AXI_ARBURST;
+    logic                           SBA_AXI_ARLOCK;
+    logic [3:0]                     SBA_AXI_ARCACHE;
+    logic [2:0]                     SBA_AXI_ARPROT;
+    logic [3:0]                     SBA_AXI_ARQOS;
+    logic                           SBA_AXI_ARVALID;
+    logic                           SBA_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0]       SBA_AXI_RID;
+    logic [`BUS_DATA_WIDTH-1:0]     SBA_AXI_RDATA;
+    logic [1:0]                     SBA_AXI_RRESP;
+    logic                           SBA_AXI_RLAST;
+    logic                           SBA_AXI_RVALID;
+    logic                           SBA_AXI_RREADY;
 
-    wire [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_AWID;
-    wire [`BUS_ADDR_WIDTH-1:0]     XBAR_M1_AXI_AWADDR;
-    wire [7:0]                     XBAR_M1_AXI_AWLEN;
-    wire [2:0]                     XBAR_M1_AXI_AWSIZE;
-    wire [1:0]                     XBAR_M1_AXI_AWBURST;
-    wire                           XBAR_M1_AXI_AWLOCK;
-    wire [3:0]                     XBAR_M1_AXI_AWCACHE;
-    wire [2:0]                     XBAR_M1_AXI_AWPROT;
-    wire [3:0]                     XBAR_M1_AXI_AWQOS;
-    wire                           XBAR_M1_AXI_AWVALID;
-    wire                           XBAR_M1_AXI_AWREADY;
-    wire [`BUS_DATA_WIDTH-1:0]     XBAR_M1_AXI_WDATA;
-    wire [(`BUS_DATA_WIDTH/8)-1:0] XBAR_M1_AXI_WSTRB;
-    wire                           XBAR_M1_AXI_WLAST;
-    wire                           XBAR_M1_AXI_WVALID;
-    wire                           XBAR_M1_AXI_WREADY;
-    wire [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_BID;
-    wire [1:0]                     XBAR_M1_AXI_BRESP;
-    wire                           XBAR_M1_AXI_BVALID;
-    wire                           XBAR_M1_AXI_BREADY;
-    wire [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_ARID;
-    wire [`BUS_ADDR_WIDTH-1:0]     XBAR_M1_AXI_ARADDR;
-    wire [7:0]                     XBAR_M1_AXI_ARLEN;
-    wire [2:0]                     XBAR_M1_AXI_ARSIZE;
-    wire [1:0]                     XBAR_M1_AXI_ARBURST;
-    wire                           XBAR_M1_AXI_ARLOCK;
-    wire [3:0]                     XBAR_M1_AXI_ARCACHE;
-    wire [2:0]                     XBAR_M1_AXI_ARPROT;
-    wire [3:0]                     XBAR_M1_AXI_ARQOS;
-    wire                           XBAR_M1_AXI_ARVALID;
-    wire                           XBAR_M1_AXI_ARREADY;
-    wire [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_RID;
-    wire [`BUS_DATA_WIDTH-1:0]     XBAR_M1_AXI_RDATA;
-    wire [1:0]                     XBAR_M1_AXI_RRESP;
-    wire                           XBAR_M1_AXI_RLAST;
-    wire                           XBAR_M1_AXI_RVALID;
-    wire                           XBAR_M1_AXI_RREADY;
+    logic [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_AWID;
+    logic [`BUS_ADDR_WIDTH-1:0]     XBAR_M1_AXI_AWADDR;
+    logic [7:0]                     XBAR_M1_AXI_AWLEN;
+    logic [2:0]                     XBAR_M1_AXI_AWSIZE;
+    logic [1:0]                     XBAR_M1_AXI_AWBURST;
+    logic                           XBAR_M1_AXI_AWLOCK;
+    logic [3:0]                     XBAR_M1_AXI_AWCACHE;
+    logic [2:0]                     XBAR_M1_AXI_AWPROT;
+    logic [3:0]                     XBAR_M1_AXI_AWQOS;
+    logic                           XBAR_M1_AXI_AWVALID;
+    logic                           XBAR_M1_AXI_AWREADY;
+    logic [`BUS_DATA_WIDTH-1:0]     XBAR_M1_AXI_WDATA;
+    logic [(`BUS_DATA_WIDTH/8)-1:0] XBAR_M1_AXI_WSTRB;
+    logic                           XBAR_M1_AXI_WLAST;
+    logic                           XBAR_M1_AXI_WVALID;
+    logic                           XBAR_M1_AXI_WREADY;
+    logic [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_BID;
+    logic [1:0]                     XBAR_M1_AXI_BRESP;
+    logic                           XBAR_M1_AXI_BVALID;
+    logic                           XBAR_M1_AXI_BREADY;
+    logic [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_ARID;
+    logic [`BUS_ADDR_WIDTH-1:0]     XBAR_M1_AXI_ARADDR;
+    logic [7:0]                     XBAR_M1_AXI_ARLEN;
+    logic [2:0]                     XBAR_M1_AXI_ARSIZE;
+    logic [1:0]                     XBAR_M1_AXI_ARBURST;
+    logic                           XBAR_M1_AXI_ARLOCK;
+    logic [3:0]                     XBAR_M1_AXI_ARCACHE;
+    logic [2:0]                     XBAR_M1_AXI_ARPROT;
+    logic [3:0]                     XBAR_M1_AXI_ARQOS;
+    logic                           XBAR_M1_AXI_ARVALID;
+    logic                           XBAR_M1_AXI_ARREADY;
+    logic [`BUS_ID_WIDTH-1:0]       XBAR_M1_AXI_RID;
+    logic [`BUS_DATA_WIDTH-1:0]     XBAR_M1_AXI_RDATA;
+    logic [1:0]                     XBAR_M1_AXI_RRESP;
+    logic                           XBAR_M1_AXI_RLAST;
+    logic                           XBAR_M1_AXI_RVALID;
+    logic                           XBAR_M1_AXI_RREADY;
 
     assign soc_rst_n = rst_n & ~dm_ndmreset;
 
@@ -1157,6 +1183,9 @@ module alkaid_soc_top #(
         end
     endgenerate
 
+    // ========================================================================
+    // 9. 核心子系统例化：处理器核（core_top）、CLINT 与 PLIC
+    // ========================================================================
     // 处理器核仅连接标准 M0/M1 AXI-Lite 端口，外部性能功能不会侵入核心接口
     core_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
@@ -1456,6 +1485,9 @@ module alkaid_soc_top #(
         .irq_valid    (clint_ext_int_req)
     );
 
+    // ========================================================================
+    // 10. APB 外设子系统例化（AXI2APB 桥、标准/JYD 外设顶层与 GPIO 方向极性适配）
+    // ========================================================================
     // u_axi2apb 将互连提供的 AXI-Lite 读写请求转换为 APB 两拍访问，并把外设响应返回互连
     axi2apb #(
         .C_S_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
@@ -1515,9 +1547,9 @@ module alkaid_soc_top #(
     );
 
 `ifdef JYD_PLATFORM
-    wire [39:0] jyd_virtual_seg;
-    wire [31:0] jyd_seg_raw;
-    wire [31:0] jyd_counter_ms;
+    logic [39:0] jyd_virtual_seg;
+    logic [31:0] jyd_seg_raw;
+    logic [31:0] jyd_counter_ms;
 
     // JYD 竞赛 MMIO 外设位于 0x8020_0000
     jyd_perip_apb u_jyd_perip (
@@ -1608,6 +1640,9 @@ module alkaid_soc_top #(
     assign gpio0_dir_o = ~gpio0_dir;
     assign gpio1_dir_o = ~gpio1_dir;
 
+    // ========================================================================
+    // 11. 系统总互连矩阵例化（axi_interconnect）
+    // ========================================================================
     // u_axi_interconnect 对 M0/M1 请求进行地址选择和仲裁，并在参数启用时插入核外缓存或乒乓缓冲
     axi_interconnect #(
         .C_AXI_ID_WIDTH  (`BUS_ID_WIDTH),
@@ -2053,8 +2088,8 @@ module alkaid_soc_top #(
         .OM2_AXI_RVALID (OM2_AXI_RVALID),
         .OM2_AXI_RREADY (OM2_AXI_RREADY),
 
-    // 此片上系统变体没有调试模块 AXI-Lite 从端，所有调试从端到主端的输入都绑定为确定且不接收的值
-    // 互连地址译码不能留下 Z 或 X，也不能接收指向无法返回响应的调试窗口 AR 请求
+        // 此片上系统变体没有调试模块 AXI-Lite 从端，所有调试从端到主端的输入都绑定为确定且不接收的值
+        // 互连地址译码不能留下 Z 或 X，也不能接收指向无法返回响应的调试窗口 AR 请求
         .DM_AXI_AWID   (),
         .DM_AXI_AWADDR (),
         .DM_AXI_AWLEN  (),
@@ -2094,6 +2129,9 @@ module alkaid_soc_top #(
         .DM_AXI_RREADY ()
     );
 
+    // ========================================================================
+    // 12. 片上存储子系统例化（ITCM / DTCM / 主 SRAM / BootROM）
+    // ========================================================================
     // u_itcm 提供核内直连 ITCM（32 KB）及 AXI4 后门访问接口
     itcm_wrapper #(
         .ADDR_WIDTH        (`ITCM_ADDR_WIDTH),
@@ -2293,3 +2331,5 @@ module alkaid_soc_top #(
     );
 
 endmodule
+
+`default_nettype wire

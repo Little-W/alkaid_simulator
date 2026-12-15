@@ -28,6 +28,8 @@
 // 执行级汇集 ALU、分支、乘除、CSR 和访存结果，并按提交编号送往写回级
 // 快速结果与多周期结果分别暂存，保证完成时间不同也不会改变架构提交次序
 // 结果选择优先传递来源编号和窄控制位，宽数据在最后一级选择以减轻控制延迟
+`default_nettype none
+
 module exu #(
     parameter int PIPELINE_STAGES         = 5,
     parameter bit ENABLE_RV64            = 1'b0,
@@ -1113,3 +1115,5 @@ module exu #(
     assign misaligned_fetch_o = misaligned_fetch_bru;
 
 endmodule
+
+`default_nettype wire

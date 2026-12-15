@@ -5,6 +5,7 @@
  */
 
 `include "config.svh"
+`default_nettype none
 
 `ifndef BOOTROM_ADDR_WIDTH
 `define BOOTROM_ADDR_WIDTH 12
@@ -64,10 +65,10 @@ module bootrom_axi_slave #(
     input  wire                              S_AXI_RREADY    // 读数据就绪
 );
 
-    localparam logic [1:0] AXI_RESP_OKAY   = 2'b00;
-    localparam logic [1:0] AXI_RESP_SLVERR = 2'b10;
-    localparam logic [1:0] AXI_BURST_FIXED = 2'b00;
-    localparam logic [ADDR_WIDTH-1:0] ADDR_ONE = {{(ADDR_WIDTH - 1){1'b0}}, 1'b1};
+    localparam logic [1:0]            AXI_RESP_OKAY   = 2'b00;
+    localparam logic [1:0]            AXI_RESP_SLVERR = 2'b10;
+    localparam logic [1:0]            AXI_BURST_FIXED = 2'b00;
+    localparam logic [ADDR_WIDTH-1:0] ADDR_ONE        = {{(ADDR_WIDTH - 1){1'b0}}, 1'b1};
 
     // ========================================================================
     // 1. 纯可综合 BootROM 32-bit 字查表函数（数据表由 bootrom_rom_data.svh 提供）
@@ -84,25 +85,25 @@ module bootrom_axi_slave #(
         R_DATA = 1'b1
     } r_state_t;
 
-    r_state_t                        r_state_q;
-    logic [C_S_AXI_ID_WIDTH-1:0]     ar_id_q;
-    logic [ADDR_WIDTH-1:0]           ar_addr_q;
-    logic [7:0]                      ar_len_q;
-    logic [3:0]                      ar_step_q;
-    logic [1:0]                      ar_burst_q;
-    logic [7:0]                      ar_beat_cnt_q;
-    // 两段进位选择低 8 位和，缩短读突发地址递增进位链
-    wire  [8:0]                      ar_addr_lo_sum = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
-    logic [DATA_WIDTH-1:0]           r_data_q;
-    logic                            r_last_q;
+    r_state_t                    r_state_q;
+    logic [C_S_AXI_ID_WIDTH-1:0] ar_id_q;
+    logic [ADDR_WIDTH-1:0]       ar_addr_q;
+    logic [7:0]                  ar_len_q;
+    logic [3:0]                  ar_step_q;
+    logic [1:0]                  ar_burst_q;
+    logic [7:0]                  ar_beat_cnt_q;
+    logic [8:0]                  ar_addr_lo_sum;  // 两段进位选择低 8 位和，缩短读突发地址递增进位链
+    logic [DATA_WIDTH-1:0]       r_data_q;        // 同步 ROM 读数据打拍寄存器
+    logic                        r_last_q;
 
-    logic                            ar_ready_comb;
-    logic                            r_valid_comb;
-    logic [ADDR_WIDTH-1:0]           ar_addr_init;
-    logic [ADDR_WIDTH-1:0]           rom_lookup_addr;
-    logic [11:0]                     rom_addr12;
-    logic [DATA_WIDTH-1:0]           rom_rdata_comb;
+    logic                        ar_ready_comb;
+    logic                        r_valid_comb;
+    logic [ADDR_WIDTH-1:0]       ar_addr_init;
+    logic [ADDR_WIDTH-1:0]       rom_lookup_addr;
+    logic [11:0]                 rom_addr12;
+    logic [DATA_WIDTH-1:0]       rom_rdata_comb;
 
+    assign ar_addr_lo_sum  = {1'b0, ar_addr_q[7:0]} + {5'd0, ar_step_q};
     assign ar_ready_comb   = (r_state_q == R_IDLE);
     assign r_valid_comb    = (r_state_q == R_DATA);
     assign ar_addr_init    = S_AXI_ARADDR[ADDR_WIDTH-1:0];
@@ -120,7 +121,9 @@ module bootrom_axi_slave #(
     // 按总线数据位宽（32 位 / 64 位）组合生成 ROM 查表数据，随后在时序块中同步寄存一拍
     generate
         if (DATA_WIDTH == 64) begin : g_rom_64b
-            wire [8:0] word64_idx = rom_addr12[11:3];
+            logic [8:0] word64_idx;
+            assign word64_idx = rom_addr12[11:3];
+
             always_comb begin
                 rom_rdata_comb = {
                     bootrom_lookup_word({word64_idx, 1'b1}),
@@ -128,7 +131,9 @@ module bootrom_axi_slave #(
                 };
             end
         end else begin : g_rom_32b
-            wire [9:0] word32_idx = rom_addr12[11:2];
+            logic [9:0] word32_idx;
+            assign word32_idx = rom_addr12[11:2];
+
             always_comb begin
                 rom_rdata_comb = bootrom_lookup_word(word32_idx);
             end
@@ -209,14 +214,14 @@ module bootrom_axi_slave #(
         W_RESP = 2'd2
     } w_state_t;
 
-    w_state_t                        w_state_q;
-    logic [C_S_AXI_ID_WIDTH-1:0]     aw_id_q;
-    logic [7:0]                      aw_len_q;
-    logic [7:0]                      w_beat_cnt_q;
+    w_state_t                    w_state_q;
+    logic [C_S_AXI_ID_WIDTH-1:0] aw_id_q;
+    logic [7:0]                  aw_len_q;
+    logic [7:0]                  w_beat_cnt_q;
 
-    logic                            aw_ready_comb;
-    logic                            w_ready_comb;
-    logic                            b_valid_comb;
+    logic                        aw_ready_comb;
+    logic                        w_ready_comb;
+    logic                        b_valid_comb;
 
     assign aw_ready_comb = (w_state_q == W_IDLE);
     assign w_ready_comb  = (w_state_q == W_DATA);
@@ -269,3 +274,5 @@ module bootrom_axi_slave #(
     assign S_AXI_BVALID  = b_valid_comb;
 
 endmodule
+
+`default_nettype wire

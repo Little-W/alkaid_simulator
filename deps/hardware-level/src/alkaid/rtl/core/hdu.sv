@@ -22,6 +22,8 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
 // ============================================================================
@@ -36,83 +38,83 @@ module hdu #(
     // 集成核心把每次 LSU 完成寄存到 WBU，并在下一周期通过提交接口提供相同数据
     parameter bit LSU_BYPASS_COMMITS_NEXT_CYCLE = 1'b0
 ) (
-    input  logic                               clk,
-    input  logic                               rst_n,
+    input  wire                                clk,
+    input  wire                                rst_n,
 
     // 查询指令与发射控制信息
-    input  logic                               rd_we_valid,                 // 本拍尝试写入记分牌
-    input  logic                               alloc_cancel_i,              // 本拍指令被取消/异常废弃
-    input  logic                               id_payload_advance_i,        // ID 级推进信号
-    input  logic [   `REG_ADDR_WIDTH-1:0]      next_rs1_addr_i,             // 下一条指令 rs1 地址
-    input  logic [   `REG_ADDR_WIDTH-1:0]      next_rs2_addr_i,             // 下一条指令 rs2 地址
-    input  logic                               held_rs1_alloc_match_i,      // ID 停顿时等待指令分配命中 rs1
-    input  logic                               held_rs2_alloc_match_i,      // ID 停顿时等待指令分配命中 rs2
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rd_addr,                     // 当前指令目的寄存器地址
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rs1_addr_i,                  // 当前指令源寄存器 1 地址
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rs2_addr_i,                  // 当前指令源寄存器 2 地址
-    input  logic                               rd_we,                       // 当前指令写寄存器使能
-    input  logic                               rs1_re,                      // 当前指令读 rs1 使能
-    input  logic                               rs2_re,                      // 当前指令读 rs2 使能
-    input  logic [`EX_INFO_BUS_WIDTH-1:0]      ex_info_bus,                 // 当前指令执行单元类别
-    input  logic                               inst_valid_i,                // 当前指令有效标志
-    input  logic                               is_mem_inst_i,               // 当前指令为访存指令
-    input  logic                               is_mem_store_i,              // 当前指令为存储指令
-    input  logic                               bjp_cond_compare_i,          // 当前指令为条件分支比较
-    input  logic                               full_barrier_i,              // 当前指令需要全记分牌屏障
-    input  logic [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,         // AGU 早期结果有效位向量
-    input  logic                               lsu_load_bypass_i,           // LSU 实时旁路有效
-    input  logic                               lsu_load_bypass_commit_now_i,// LSU 旁路与本拍 WBU 提交对齐
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      lsu_load_bypass_id_i,        // LSU 实时旁路提交编号
-    input  logic                               mul_bypass_i,                // MUL 实时旁路有效
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      mul_bypass_id_i,             // MUL 实时旁路提交编号
+    input  wire                                rd_we_valid,                 // 本拍尝试写入记分牌
+    input  wire                                alloc_cancel_i,              // 本拍指令被取消/异常废弃
+    input  wire                                id_payload_advance_i,        // ID 级推进信号
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      next_rs1_addr_i,             // 下一条指令 rs1 地址
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      next_rs2_addr_i,             // 下一条指令 rs2 地址
+    input  wire                                held_rs1_alloc_match_i,      // ID 停顿时等待指令分配命中 rs1
+    input  wire                                held_rs2_alloc_match_i,      // ID 停顿时等待指令分配命中 rs2
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rd_addr,                     // 当前指令目的寄存器地址
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rs1_addr_i,                  // 当前指令源寄存器 1 地址
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rs2_addr_i,                  // 当前指令源寄存器 2 地址
+    input  wire                                rd_we,                       // 当前指令写寄存器使能
+    input  wire                                rs1_re,                      // 当前指令读 rs1 使能
+    input  wire                                rs2_re,                      // 当前指令读 rs2 使能
+    input  wire  [`EX_INFO_BUS_WIDTH-1:0]      ex_info_bus,                 // 当前指令执行单元类别
+    input  wire                                inst_valid_i,                // 当前指令有效标志
+    input  wire                                is_mem_inst_i,               // 当前指令为访存指令
+    input  wire                                is_mem_store_i,              // 当前指令为存储指令
+    input  wire                                bjp_cond_compare_i,          // 当前指令为条件分支比较
+    input  wire                                full_barrier_i,              // 当前指令需要全记分牌屏障
+    input  wire  [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,         // AGU 早期结果有效位向量
+    input  wire                                lsu_load_bypass_i,           // LSU 实时旁路有效
+    input  wire                                lsu_load_bypass_commit_now_i,// LSU 旁路与本拍 WBU 提交对齐
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      lsu_load_bypass_id_i,        // LSU 实时旁路提交编号
+    input  wire                                mul_bypass_i,                // MUL 实时旁路有效
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      mul_bypass_id_i,             // MUL 实时旁路提交编号
 
     // 实际发射/分配指令信息
-    input  logic [   `REG_ADDR_WIDTH-1:0]      alloc_rd_addr_i,             // 分配目的寄存器地址
-    input  logic                               alloc_rd_we_i,               // 分配写使能
-    input  logic [`EX_INFO_BUS_WIDTH-1:0]      alloc_ex_info_bus_i,         // 分配执行单元类别
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      alloc_rd_addr_i,             // 分配目的寄存器地址
+    input  wire                                alloc_rd_we_i,               // 分配写使能
+    input  wire  [`EX_INFO_BUS_WIDTH-1:0]      alloc_ex_info_bus_i,         // 分配执行单元类别
 
     // 长指令完成提交信号
-    input  logic                               commit_valid_i,              // 提交有效
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      commit_id_i,                 // 提交编号
+    input  wire                                commit_valid_i,              // 提交有效
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_i,                 // 提交编号
 
     // 流水线冲刷回滚信号
-    input  logic                               flush_pop_i,                 // 冲刷并撤销最近一次分配
+    input  wire                                flush_pop_i,                 // 冲刷并撤销最近一次分配
 
     // 分配与旁路输出
-    output logic [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,                 // 新分配的提交编号
-    output logic                               long_inst_atom_lock_o,       // 记分牌忙锁（供 CLINT/原子判断）
-    output logic                               non_alu_busy_o,              // 保留输出（恒 0）
-    output logic [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op1_o,            // 操作数 1 旁路来源编码
-    output logic [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op2_o,            // 操作数 2 旁路来源编码
-    output logic                               bypass_bank_op1_o,           // 操作数 1 ALU 旁路 bank 选择
-    output logic                               bypass_bank_op2_o,           // 操作数 2 ALU 旁路 bank 选择
-    output logic                               alu_result_bank_o,           // 本拍 ALU 分配结果 bank
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,                 // 新分配的提交编号
+    output wire                                long_inst_atom_lock_o,       // 记分牌忙锁（供 CLINT/原子判断）
+    output wire                                non_alu_busy_o,              // 保留输出（恒 0）
+    output wire  [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op1_o,            // 操作数 1 旁路来源编码
+    output wire  [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op2_o,            // 操作数 2 旁路来源编码
+    output wire                                bypass_bank_op1_o,           // 操作数 1 ALU 旁路 bank 选择
+    output wire                                bypass_bank_op2_o,           // 操作数 2 ALU 旁路 bank 选择
+    output wire                                alu_result_bank_o,           // 本拍 ALU 分配结果 bank
 
     // 冒险与依赖状态输出
-    output logic                               waw_hazard_o,                // WAW 冒险原始标志
-    output logic                               waw_blocked_o,               // WAW 冒险阻塞标志
-    output logic                               fifo_full_o,                 // 记分牌槽位满标志
-    output logic                               struct_hazard_o,             // 结构冒险阻塞标志
-    output logic                               barrier_hazard_o,            // 屏障冒险阻塞标志
-    output logic                               raw_hazard_o,                // RAW 冒险阻塞标志
-    output logic                               hazard_blocked_o,            // 任意冒险汇总阻塞标志
-    output logic                               rs1_dep_blocked_o,           // rs1 依赖未就绪阻塞
-    output logic                               rs2_dep_blocked_o,           // rs2 依赖未就绪阻塞
-    output logic                               agu_forward_op1_o,           // rs1 使用 AGU 转发
-    output logic                               agu_forward_candidate_op1_o, // rs1 具备 AGU 转发候选条件
-    output logic                               rs1_dep_valid_o,             // rs1 存在未提交依赖
-    output logic [  `COMMIT_ID_WIDTH-1:0]      rs1_dep_id_o,                // rs1 依赖提交编号
-    output logic                               rs1_dep_has_older_o,         // 保留输出（恒 0）
-    output logic                               rs2_dep_valid_o,             // rs2 存在未提交依赖
-    output logic [  `COMMIT_ID_WIDTH-1:0]      rs2_dep_id_o,                // rs2 依赖提交编号
-    output logic                               rs2_dep_has_older_o,         // 保留输出（恒 0）
+    output wire                                waw_hazard_o,                // WAW 冒险原始标志
+    output wire                                waw_blocked_o,               // WAW 冒险阻塞标志
+    output wire                                fifo_full_o,                 // 记分牌槽位满标志
+    output wire                                struct_hazard_o,             // 结构冒险阻塞标志
+    output wire                                barrier_hazard_o,            // 屏障冒险阻塞标志
+    output wire                                raw_hazard_o,                // RAW 冒险阻塞标志
+    output wire                                hazard_blocked_o,            // 任意冒险汇总阻塞标志
+    output wire                                rs1_dep_blocked_o,           // rs1 依赖未就绪阻塞
+    output wire                                rs2_dep_blocked_o,           // rs2 依赖未就绪阻塞
+    output wire                                agu_forward_op1_o,           // rs1 使用 AGU 转发
+    output wire                                agu_forward_candidate_op1_o, // rs1 具备 AGU 转发候选条件
+    output wire                                rs1_dep_valid_o,             // rs1 存在未提交依赖
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      rs1_dep_id_o,                // rs1 依赖提交编号
+    output wire                                rs1_dep_has_older_o,         // 保留输出（恒 0）
+    output wire                                rs2_dep_valid_o,             // rs2 存在未提交依赖
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      rs2_dep_id_o,                // rs2 依赖提交编号
+    output wire                                rs2_dep_has_older_o,         // 保留输出（恒 0）
 
     // P3 专用接口（本模块仅服务 P4/P5，恒为常量）
-    output logic [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
-    input  logic                               stage3_tag_query_valid_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      stage3_tag_query_id_i,
-    output logic                               stage3_tag_valid_o,
-    output logic [   `REG_ADDR_WIDTH-1:0]      stage3_tag_waddr_o
+    output wire  [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
+    input  wire                                stage3_tag_query_valid_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      stage3_tag_query_id_i,
+    output wire                                stage3_tag_valid_o,
+    output wire  [   `REG_ADDR_WIDTH-1:0]      stage3_tag_waddr_o
 );
 
     localparam int FIFO_DEPTH = 4;
@@ -408,7 +410,11 @@ module hdu #(
     assign rs2_dep_has_older_o = 1'b0;
 
     // ------------------------------------------------------------------------
-    // 5. WAW 扫描（4 槽两级均衡比较树，commit_oh 与 rd_we 分别在 2/3 级合流）
+    // 5. 二级 WAW 检测树（150 MHz 时序收敛：4 槽位宽拆树 + 分级合流）
+    //    - 第 1 级：低 3 位地址比较（rd_waw_lo_eq）与高 2 位地址比较 + 预合并属性
+    //               fifo_waw_active_q + !commit_oh（rd_waw_hi_eq）并行展开；
+    //    - 第 2 级：槽 0/1 与槽 2/3 成对归约（rd_waw_pair01 / rd_waw_pair23）；
+    //    - 第 3 级：汇总 rd_waw_any_hit 后在末级与 rd_we 合流，避免串行长比较链。
     // ------------------------------------------------------------------------
     logic [FIFO_DEPTH-1:0] rd_waw_lo_eq;
     logic [FIFO_DEPTH-1:0] rd_waw_hi_eq;
@@ -615,7 +621,14 @@ module hdu #(
     assign rs1_dep_retire = retire_oh[rs1_eff_dep_id];
     assign rs2_dep_retire = retire_oh[rs2_eff_dep_id];
 
-    // P5 增强预测模式使用粘滞退休标记，其余配置直接清除依赖有效位
+    // ------------------------------------------------------------------------
+    // 8.1 P5 依赖侧带寄存器与 /CE 解耦（150 MHz 时序收敛：粘滞退休 + 覆盖分离）
+    //     - 主依赖寄存器 rs*_dep_id_q / rs*_dep_live_q 仅以 id_payload_advance_i
+    //       作为唯一时钟使能，消除多条件组合 CE 逻辑级；
+    //     - 停顿期间同拍分配覆盖编号 rs*_held_override_id_q 仅依赖 rs*_held_alloc_hit，
+    //       完全脱离 id_payload_advance_i 关键路径；
+    //     - 覆盖标志与粘滞退休标志无 CE 门控，id_payload_advance_i 仅经单级 LUT 直驱 D 端。
+    // ------------------------------------------------------------------------
     generate
         if (PIPELINE_STAGES == 5) begin : gen_p5_perf_sticky_retire
             logic                        rs1_dep_retire_q;
@@ -725,7 +738,7 @@ module hdu #(
     end
 
     // 分布式最近分配表更新（不复位，由有效标志门控读取，便于综合推断分布式 RAM）
-    always @(posedge clk) begin
+    always_ff @(posedge clk) begin
         if (owner_alloc_live_q) begin
             latest_owner_rs1[owner_alloc_addr_q] <= owner_alloc_id_q;
             latest_owner_rs2[owner_alloc_addr_q] <= owner_alloc_id_q;
@@ -759,81 +772,216 @@ module hdu_select #(
     parameter bit ENABLE_BPU_ENHANCED           = 1'b0,
     parameter bit LSU_BYPASS_COMMITS_NEXT_CYCLE = 1'b0
 ) (
-    input  logic                               clk,
-    input  logic                               rst_n,
-    input  logic                               rd_we_valid,
-    input  logic                               alloc_cancel_i,
-    input  logic                               id_payload_advance_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      next_rs1_addr_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      next_rs2_addr_i,
-    input  logic                               held_rs1_alloc_match_i,
-    input  logic                               held_rs2_alloc_match_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rd_addr,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rs1_addr_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rs2_addr_i,
-    input  logic                               rd_we,
-    input  logic                               rs1_re,
-    input  logic                               rs2_re,
-    input  logic [`EX_INFO_BUS_WIDTH-1:0]      ex_info_bus,
-    input  logic                               inst_valid_i,
-    input  logic                               is_mem_inst_i,
-    input  logic                               is_mem_store_i,
-    input  logic                               bjp_cond_compare_i,
-    input  logic                               full_barrier_i,
-    input  logic [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,
-    input  logic                               lsu_load_bypass_i,
-    input  logic                               lsu_load_bypass_commit_now_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      lsu_load_bypass_id_i,
-    input  logic                               mul_bypass_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      mul_bypass_id_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      alloc_rd_addr_i,
-    input  logic                               alloc_rd_we_i,
-    input  logic [`EX_INFO_BUS_WIDTH-1:0]      alloc_ex_info_bus_i,
-    input  logic                               commit_valid_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      commit_id_i,
-    input  logic                               commit_reg_we_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      commit_reg_waddr_i,
-    input  logic                               flush_pop_i,
-    output logic [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,
-    output logic                               long_inst_atom_lock_o,
-    output logic                               non_alu_busy_o,
-    output logic [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op1_o,
-    output logic [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op2_o,
-    output logic                               bypass_bank_op1_o,
-    output logic                               bypass_bank_op2_o,
-    output logic                               alu_result_bank_o,
-    output logic                               waw_hazard_o,
-    output logic                               waw_blocked_o,
-    output logic                               fifo_full_o,
-    output logic                               struct_hazard_o,
-    output logic                               barrier_hazard_o,
-    output logic                               raw_hazard_o,
-    output logic                               hazard_blocked_o,
-    output logic                               rs1_dep_blocked_o,
-    output logic                               rs2_dep_blocked_o,
-    output logic                               agu_forward_op1_o,
-    output logic                               agu_forward_candidate_op1_o,
-    output logic                               rs1_dep_valid_o,
-    output logic [  `COMMIT_ID_WIDTH-1:0]      rs1_dep_id_o,
-    output logic                               rs1_dep_has_older_o,
-    output logic                               rs2_dep_valid_o,
-    output logic [  `COMMIT_ID_WIDTH-1:0]      rs2_dep_id_o,
-    output logic                               rs2_dep_has_older_o,
-    output logic [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
-    input  logic                               stage3_tag_query_valid_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      stage3_tag_query_id_i,
-    output logic                               stage3_tag_valid_o,
-    output logic [   `REG_ADDR_WIDTH-1:0]      stage3_tag_waddr_o
+    input  wire                                clk,
+    input  wire                                rst_n,
+    input  wire                                rd_we_valid,
+    input  wire                                alloc_cancel_i,
+    input  wire                                id_payload_advance_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      next_rs1_addr_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      next_rs2_addr_i,
+    input  wire                                held_rs1_alloc_match_i,
+    input  wire                                held_rs2_alloc_match_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rd_addr,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rs1_addr_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rs2_addr_i,
+    input  wire                                rd_we,
+    input  wire                                rs1_re,
+    input  wire                                rs2_re,
+    input  wire  [`EX_INFO_BUS_WIDTH-1:0]      ex_info_bus,
+    input  wire                                inst_valid_i,
+    input  wire                                is_mem_inst_i,
+    input  wire                                is_mem_store_i,
+    input  wire                                bjp_cond_compare_i,
+    input  wire                                full_barrier_i,
+    input  wire  [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,
+    input  wire                                lsu_load_bypass_i,
+    input  wire                                lsu_load_bypass_commit_now_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      lsu_load_bypass_id_i,
+    input  wire                                mul_bypass_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      mul_bypass_id_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      alloc_rd_addr_i,
+    input  wire                                alloc_rd_we_i,
+    input  wire  [`EX_INFO_BUS_WIDTH-1:0]      alloc_ex_info_bus_i,
+    input  wire                                commit_valid_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_i,
+    input  wire                                commit_reg_we_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      commit_reg_waddr_i,
+    input  wire                                flush_pop_i,
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,
+    output wire                                long_inst_atom_lock_o,
+    output wire                                non_alu_busy_o,
+    output wire  [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op1_o,
+    output wire  [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op2_o,
+    output wire                                bypass_bank_op1_o,
+    output wire                                bypass_bank_op2_o,
+    output wire                                alu_result_bank_o,
+    output wire                                waw_hazard_o,
+    output wire                                waw_blocked_o,
+    output wire                                fifo_full_o,
+    output wire                                struct_hazard_o,
+    output wire                                barrier_hazard_o,
+    output wire                                raw_hazard_o,
+    output wire                                hazard_blocked_o,
+    output wire                                rs1_dep_blocked_o,
+    output wire                                rs2_dep_blocked_o,
+    output wire                                agu_forward_op1_o,
+    output wire                                agu_forward_candidate_op1_o,
+    output wire                                rs1_dep_valid_o,
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      rs1_dep_id_o,
+    output wire                                rs1_dep_has_older_o,
+    output wire                                rs2_dep_valid_o,
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      rs2_dep_id_o,
+    output wire                                rs2_dep_has_older_o,
+    output wire  [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
+    input  wire                                stage3_tag_query_valid_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      stage3_tag_query_id_i,
+    output wire                                stage3_tag_valid_o,
+    output wire  [   `REG_ADDR_WIDTH-1:0]      stage3_tag_waddr_o
 );
     generate
         if (PIPELINE_STAGES == 3) begin : gen_three_stage
-            hdu_stage3_compact u_hdu (.*);
+            logic unused_stage3_lsu_bypass_commit_now;
+            assign unused_stage3_lsu_bypass_commit_now = lsu_load_bypass_commit_now_i;
+
+            hdu_stage3_compact u_hdu (
+                .clk                        (clk),
+                .rst_n                      (rst_n),
+                .rd_we_valid                (rd_we_valid),
+                .alloc_cancel_i             (alloc_cancel_i),
+                .id_payload_advance_i       (id_payload_advance_i),
+                .next_rs1_addr_i            (next_rs1_addr_i),
+                .next_rs2_addr_i            (next_rs2_addr_i),
+                .held_rs1_alloc_match_i     (held_rs1_alloc_match_i),
+                .held_rs2_alloc_match_i     (held_rs2_alloc_match_i),
+                .rd_addr                    (rd_addr),
+                .rs1_addr_i                 (rs1_addr_i),
+                .rs2_addr_i                 (rs2_addr_i),
+                .rd_we                      (rd_we),
+                .rs1_re                     (rs1_re),
+                .rs2_re                     (rs2_re),
+                .ex_info_bus                (ex_info_bus),
+                .inst_valid_i               (inst_valid_i),
+                .is_mem_inst_i              (is_mem_inst_i),
+                .is_mem_store_i             (is_mem_store_i),
+                .bjp_cond_compare_i         (bjp_cond_compare_i),
+                .full_barrier_i             (full_barrier_i),
+                .agu_forward_valid_i        (agu_forward_valid_i),
+                .lsu_load_bypass_i          (lsu_load_bypass_i),
+                .lsu_load_bypass_id_i       (lsu_load_bypass_id_i),
+                .mul_bypass_i               (mul_bypass_i),
+                .mul_bypass_id_i            (mul_bypass_id_i),
+                .alloc_rd_addr_i            (alloc_rd_addr_i),
+                .alloc_rd_we_i              (alloc_rd_we_i),
+                .alloc_ex_info_bus_i        (alloc_ex_info_bus_i),
+                .commit_valid_i             (commit_valid_i),
+                .commit_id_i                (commit_id_i),
+                .commit_reg_we_i            (commit_reg_we_i),
+                .commit_reg_waddr_i         (commit_reg_waddr_i),
+                .flush_pop_i                (flush_pop_i),
+                .commit_id_o                (commit_id_o),
+                .long_inst_atom_lock_o      (long_inst_atom_lock_o),
+                .non_alu_busy_o             (non_alu_busy_o),
+                .bypass_src_op1_o           (bypass_src_op1_o),
+                .bypass_src_op2_o           (bypass_src_op2_o),
+                .bypass_bank_op1_o          (bypass_bank_op1_o),
+                .bypass_bank_op2_o          (bypass_bank_op2_o),
+                .alu_result_bank_o          (alu_result_bank_o),
+                .waw_hazard_o               (waw_hazard_o),
+                .waw_blocked_o              (waw_blocked_o),
+                .fifo_full_o                (fifo_full_o),
+                .struct_hazard_o            (struct_hazard_o),
+                .barrier_hazard_o           (barrier_hazard_o),
+                .raw_hazard_o               (raw_hazard_o),
+                .hazard_blocked_o           (hazard_blocked_o),
+                .rs1_dep_blocked_o          (rs1_dep_blocked_o),
+                .rs2_dep_blocked_o          (rs2_dep_blocked_o),
+                .agu_forward_op1_o          (agu_forward_op1_o),
+                .agu_forward_candidate_op1_o(agu_forward_candidate_op1_o),
+                .rs1_dep_valid_o            (rs1_dep_valid_o),
+                .rs1_dep_id_o               (rs1_dep_id_o),
+                .rs1_dep_has_older_o        (rs1_dep_has_older_o),
+                .rs2_dep_valid_o            (rs2_dep_valid_o),
+                .rs2_dep_id_o               (rs2_dep_id_o),
+                .rs2_dep_has_older_o        (rs2_dep_has_older_o),
+                .stage3_arch_live_o         (stage3_arch_live_o),
+                .stage3_tag_query_valid_i   (stage3_tag_query_valid_i),
+                .stage3_tag_query_id_i      (stage3_tag_query_id_i),
+                .stage3_tag_valid_o         (stage3_tag_valid_o),
+                .stage3_tag_waddr_o         (stage3_tag_waddr_o)
+            );
         end else begin : gen_registered
+            logic unused_registered_commit_reg;
+            assign unused_registered_commit_reg = commit_reg_we_i ^ (^commit_reg_waddr_i);
+
             hdu #(
                 .PIPELINE_STAGES              (PIPELINE_STAGES),
                 .ENABLE_BPU_ENHANCED          (ENABLE_BPU_ENHANCED),
                 .LSU_BYPASS_COMMITS_NEXT_CYCLE(LSU_BYPASS_COMMITS_NEXT_CYCLE)
-            ) u_hdu (.*);
+            ) u_hdu (
+                .clk                         (clk),
+                .rst_n                       (rst_n),
+                .rd_we_valid                 (rd_we_valid),
+                .alloc_cancel_i              (alloc_cancel_i),
+                .id_payload_advance_i        (id_payload_advance_i),
+                .next_rs1_addr_i             (next_rs1_addr_i),
+                .next_rs2_addr_i             (next_rs2_addr_i),
+                .held_rs1_alloc_match_i      (held_rs1_alloc_match_i),
+                .held_rs2_alloc_match_i      (held_rs2_alloc_match_i),
+                .rd_addr                     (rd_addr),
+                .rs1_addr_i                  (rs1_addr_i),
+                .rs2_addr_i                  (rs2_addr_i),
+                .rd_we                       (rd_we),
+                .rs1_re                      (rs1_re),
+                .rs2_re                      (rs2_re),
+                .ex_info_bus                 (ex_info_bus),
+                .inst_valid_i                (inst_valid_i),
+                .is_mem_inst_i               (is_mem_inst_i),
+                .is_mem_store_i              (is_mem_store_i),
+                .bjp_cond_compare_i          (bjp_cond_compare_i),
+                .full_barrier_i              (full_barrier_i),
+                .agu_forward_valid_i         (agu_forward_valid_i),
+                .lsu_load_bypass_i           (lsu_load_bypass_i),
+                .lsu_load_bypass_commit_now_i(lsu_load_bypass_commit_now_i),
+                .lsu_load_bypass_id_i        (lsu_load_bypass_id_i),
+                .mul_bypass_i                (mul_bypass_i),
+                .mul_bypass_id_i             (mul_bypass_id_i),
+                .alloc_rd_addr_i             (alloc_rd_addr_i),
+                .alloc_rd_we_i               (alloc_rd_we_i),
+                .alloc_ex_info_bus_i         (alloc_ex_info_bus_i),
+                .commit_valid_i              (commit_valid_i),
+                .commit_id_i                 (commit_id_i),
+                .flush_pop_i                 (flush_pop_i),
+                .commit_id_o                 (commit_id_o),
+                .long_inst_atom_lock_o       (long_inst_atom_lock_o),
+                .non_alu_busy_o              (non_alu_busy_o),
+                .bypass_src_op1_o            (bypass_src_op1_o),
+                .bypass_src_op2_o            (bypass_src_op2_o),
+                .bypass_bank_op1_o           (bypass_bank_op1_o),
+                .bypass_bank_op2_o           (bypass_bank_op2_o),
+                .alu_result_bank_o           (alu_result_bank_o),
+                .waw_hazard_o                (waw_hazard_o),
+                .waw_blocked_o               (waw_blocked_o),
+                .fifo_full_o                 (fifo_full_o),
+                .struct_hazard_o             (struct_hazard_o),
+                .barrier_hazard_o            (barrier_hazard_o),
+                .raw_hazard_o                (raw_hazard_o),
+                .hazard_blocked_o            (hazard_blocked_o),
+                .rs1_dep_blocked_o           (rs1_dep_blocked_o),
+                .rs2_dep_blocked_o           (rs2_dep_blocked_o),
+                .agu_forward_op1_o           (agu_forward_op1_o),
+                .agu_forward_candidate_op1_o (agu_forward_candidate_op1_o),
+                .rs1_dep_valid_o             (rs1_dep_valid_o),
+                .rs1_dep_id_o                (rs1_dep_id_o),
+                .rs1_dep_has_older_o         (rs1_dep_has_older_o),
+                .rs2_dep_valid_o             (rs2_dep_valid_o),
+                .rs2_dep_id_o                (rs2_dep_id_o),
+                .rs2_dep_has_older_o         (rs2_dep_has_older_o),
+                .stage3_arch_live_o          (stage3_arch_live_o),
+                .stage3_tag_query_valid_i    (stage3_tag_query_valid_i),
+                .stage3_tag_query_id_i       (stage3_tag_query_id_i),
+                .stage3_tag_valid_o          (stage3_tag_valid_o),
+                .stage3_tag_waddr_o          (stage3_tag_waddr_o)
+            );
         end
     endgenerate
 endmodule
@@ -843,70 +991,70 @@ endmodule
 // 功能描述: P3 直连 3 级流水线紧凑冒险检测单元（4 槽 CAM + 架构有效位分离）
 // ============================================================================
 module hdu_stage3_compact (
-    input  logic                               clk,
-    input  logic                               rst_n,
-    input  logic                               rd_we_valid,
-    input  logic                               alloc_cancel_i,
-    input  logic                               id_payload_advance_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      next_rs1_addr_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      next_rs2_addr_i,
-    input  logic                               held_rs1_alloc_match_i,
-    input  logic                               held_rs2_alloc_match_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rd_addr,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rs1_addr_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      rs2_addr_i,
-    input  logic                               rd_we,
-    input  logic                               rs1_re,
-    input  logic                               rs2_re,
-    input  logic [`EX_INFO_BUS_WIDTH-1:0]      ex_info_bus,
-    input  logic                               inst_valid_i,
-    input  logic                               is_mem_inst_i,
-    input  logic                               is_mem_store_i,
-    input  logic                               bjp_cond_compare_i,
-    input  logic                               full_barrier_i,
-    input  logic [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,
-    input  logic                               lsu_load_bypass_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      lsu_load_bypass_id_i,
-    input  logic                               mul_bypass_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      mul_bypass_id_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      alloc_rd_addr_i,
-    input  logic                               alloc_rd_we_i,
-    input  logic [`EX_INFO_BUS_WIDTH-1:0]      alloc_ex_info_bus_i,
-    input  logic                               commit_valid_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      commit_id_i,
-    input  logic                               commit_reg_we_i,
-    input  logic [   `REG_ADDR_WIDTH-1:0]      commit_reg_waddr_i,
-    input  logic                               flush_pop_i,
-    output logic [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,
-    output logic                               long_inst_atom_lock_o,
-    output logic                               non_alu_busy_o,
-    output logic [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op1_o,
-    output logic [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op2_o,
-    output logic                               bypass_bank_op1_o,
-    output logic                               bypass_bank_op2_o,
-    output logic                               alu_result_bank_o,
-    output logic                               waw_hazard_o,
-    output logic                               waw_blocked_o,
-    output logic                               fifo_full_o,
-    output logic                               struct_hazard_o,
-    output logic                               barrier_hazard_o,
-    output logic                               raw_hazard_o,
-    output logic                               hazard_blocked_o,
-    output logic                               rs1_dep_blocked_o,
-    output logic                               rs2_dep_blocked_o,
-    output logic                               agu_forward_op1_o,
-    output logic                               agu_forward_candidate_op1_o,
-    output logic                               rs1_dep_valid_o,
-    output logic [  `COMMIT_ID_WIDTH-1:0]      rs1_dep_id_o,
-    output logic                               rs1_dep_has_older_o,
-    output logic                               rs2_dep_valid_o,
-    output logic [  `COMMIT_ID_WIDTH-1:0]      rs2_dep_id_o,
-    output logic                               rs2_dep_has_older_o,
-    output logic [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
-    input  logic                               stage3_tag_query_valid_i,
-    input  logic [  `COMMIT_ID_WIDTH-1:0]      stage3_tag_query_id_i,
-    output logic                               stage3_tag_valid_o,
-    output logic [   `REG_ADDR_WIDTH-1:0]      stage3_tag_waddr_o
+    input  wire                                clk,
+    input  wire                                rst_n,
+    input  wire                                rd_we_valid,
+    input  wire                                alloc_cancel_i,
+    input  wire                                id_payload_advance_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      next_rs1_addr_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      next_rs2_addr_i,
+    input  wire                                held_rs1_alloc_match_i,
+    input  wire                                held_rs2_alloc_match_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rd_addr,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rs1_addr_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      rs2_addr_i,
+    input  wire                                rd_we,
+    input  wire                                rs1_re,
+    input  wire                                rs2_re,
+    input  wire  [`EX_INFO_BUS_WIDTH-1:0]      ex_info_bus,
+    input  wire                                inst_valid_i,
+    input  wire                                is_mem_inst_i,
+    input  wire                                is_mem_store_i,
+    input  wire                                bjp_cond_compare_i,
+    input  wire                                full_barrier_i,
+    input  wire  [(1 << `COMMIT_ID_WIDTH)-1:0] agu_forward_valid_i,
+    input  wire                                lsu_load_bypass_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      lsu_load_bypass_id_i,
+    input  wire                                mul_bypass_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      mul_bypass_id_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      alloc_rd_addr_i,
+    input  wire                                alloc_rd_we_i,
+    input  wire  [`EX_INFO_BUS_WIDTH-1:0]      alloc_ex_info_bus_i,
+    input  wire                                commit_valid_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_i,
+    input  wire                                commit_reg_we_i,
+    input  wire  [   `REG_ADDR_WIDTH-1:0]      commit_reg_waddr_i,
+    input  wire                                flush_pop_i,
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      commit_id_o,
+    output wire                                long_inst_atom_lock_o,
+    output wire                                non_alu_busy_o,
+    output wire  [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op1_o,
+    output wire  [ `BYPASS_SRC_WIDTH-1:0]      bypass_src_op2_o,
+    output wire                                bypass_bank_op1_o,
+    output wire                                bypass_bank_op2_o,
+    output wire                                alu_result_bank_o,
+    output wire                                waw_hazard_o,
+    output wire                                waw_blocked_o,
+    output wire                                fifo_full_o,
+    output wire                                struct_hazard_o,
+    output wire                                barrier_hazard_o,
+    output wire                                raw_hazard_o,
+    output wire                                hazard_blocked_o,
+    output wire                                rs1_dep_blocked_o,
+    output wire                                rs2_dep_blocked_o,
+    output wire                                agu_forward_op1_o,
+    output wire                                agu_forward_candidate_op1_o,
+    output wire                                rs1_dep_valid_o,
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      rs1_dep_id_o,
+    output wire                                rs1_dep_has_older_o,
+    output wire                                rs2_dep_valid_o,
+    output wire  [  `COMMIT_ID_WIDTH-1:0]      rs2_dep_id_o,
+    output wire                                rs2_dep_has_older_o,
+    output wire  [(1 << `COMMIT_ID_WIDTH)-1:0] stage3_arch_live_o,
+    input  wire                                stage3_tag_query_valid_i,
+    input  wire  [  `COMMIT_ID_WIDTH-1:0]      stage3_tag_query_id_i,
+    output wire                                stage3_tag_valid_o,
+    output wire  [   `REG_ADDR_WIDTH-1:0]      stage3_tag_waddr_o
 );
     localparam int FIFO_DEPTH = (1 << `COMMIT_ID_WIDTH);
 
@@ -1026,3 +1174,5 @@ module hdu_stage3_compact (
     end
 
 endmodule
+
+`default_nettype wire

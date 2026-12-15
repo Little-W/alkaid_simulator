@@ -30,6 +30,8 @@
 // 功能说明：根据译码访存控制信息与有效地址，生成字节写掩码、访存类型标志及非对齐异常信号。
 //           RV64 与 RV32 特有指令、掩码移位及对齐检查通过 generate 严格隔离。
 // ============================================================================
+`default_nettype none
+
 module agu #(
     parameter bit ENABLE_RV64            = 1'b0, // 是否启用 RV64 访存扩展（LWU/LD/SD）
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0  // RV32 下是否允许硬件处理非对齐数据访问
@@ -183,3 +185,5 @@ module agu #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

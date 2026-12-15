@@ -31,6 +31,8 @@
 //   2. 当 WAYS == 1（单路直映）时，通过 generate 严格隔离双路比较逻辑，避免
 //      way1 冗余逻辑泄漏到单路高性能配置中。
 // ============================================================================
+`default_nettype none
+
 module hot_cache_pending_match #(
     parameter int TAG_WIDTH = 1,  // 标签位宽
     parameter int IDX_WIDTH = 1,  // 组索引位宽
@@ -110,3 +112,5 @@ module hot_cache_pending_match #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

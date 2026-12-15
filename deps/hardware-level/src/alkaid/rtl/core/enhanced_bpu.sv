@@ -23,6 +23,7 @@
  */
 
 `include "defines.svh"
+`default_nettype none
 
 /* 增强 BPU 使用 BTB、全局历史、gshare、RAS 和可选 TAGE 表预测控制流
  * BPU 将预测查询与训练写入分开，使取指查询不等待训练更新
@@ -100,6 +101,9 @@ module enhanced_bpu #(
     input wire                        real_taken_i,
     input wire                        update_backward_i
 );
+    // -------------------------------------------------------------------------
+    // 内部参数与表项位域定义
+    // -------------------------------------------------------------------------
     localparam int BTB_SETS_REQ = (BPU_BTB_SETS < 2) ? 2 : BPU_BTB_SETS;
     localparam int BTB_INDEX_WIDTH = $clog2(BTB_SETS_REQ);
     localparam int BTB_SETS = (1 << BTB_INDEX_WIDTH);
@@ -150,6 +154,9 @@ module enhanced_bpu #(
     localparam logic [1:0] WEAK_TAKEN       = 2'b10;
     localparam logic [1:0] STRONG_TAKEN     = 2'b11;
 
+    // -------------------------------------------------------------------------
+    // 内部状态与存储阵列信号
+    // -------------------------------------------------------------------------
     // BTB 使用当前查询地址异步读取，训练操作在时钟沿写入同一存储阵列
     // 每个 BTB 表项只保存当前查询所需的一份标签、类别和目标地址
     logic btb_init_done;
@@ -171,7 +178,14 @@ module enhanced_bpu #(
     // predictor_pc 始终表示本周期查询预测表的地址
     // 压缩指令模式和固定宽度模式分别在下方生成该地址，未选择的状态不会生成硬件
     logic [`INST_ADDR_WIDTH-1:0] predictor_pc;
+    // 固定宽度模式在预测错误修正地址或中断入口之后，先跳过该地址本身的预测
+    // prediction_suspended 由 IFU 延后一拍的 suspend_after_jump_token_i 和本地等待标记组成
+    // 该信号不使用当前周期 BRU 或中断的组合控制
+    logic                        prediction_suspended;
 
+    // -------------------------------------------------------------------------
+    // 组合逻辑与连续赋值：BTB / BHT / 循环预测器查询
+    // -------------------------------------------------------------------------
     // BTB 对当前查询地址并行读取标签和目标地址，并完成命中比较
     // 折叠使能和索引宽度均为静态参数，未使用折叠时综合会化简为直接取位
     logic [BTB_INDEX_WIDTH-1:0] btb_idx;
@@ -241,6 +255,9 @@ module enhanced_bpu #(
     // TAGE 只读取当前查询地址；它的第二读端同样用于训练
     logic tage_pred_taken;
 
+    // -------------------------------------------------------------------------
+    // 可选 TAGE 分支预测器（PHR、双端分布式 RAM 与两级训练流水）
+    // -------------------------------------------------------------------------
     // TAGE 全部表项、读取和训练逻辑只在启用参数为真时生成，基础预测器不承担其资源
     generate
         if (ENABLE_BPU_TAGE) begin : gen_tage
@@ -549,9 +566,8 @@ module enhanced_bpu #(
             logic [TAGE_INDEX_WIDTH-1:0] upd_idx_in [0:TAGE_TABLE_COUNT-1];
             logic [TAGE_TAG_WIDTH-1:0] upd_tag_in [0:TAGE_TABLE_COUNT-1];
             logic [TAGE_INDEX_WIDTH-1:0] upd_idx [0:TAGE_TABLE_COUNT-1];
-            // This is the value sampled at the update-metadata boundary.
-            // Keeping it explicit lets each table register its own physical
-            // LUTRAM address without inserting a further training cycle.
+            // 训练元数据边界采样值：显式保留以便各 TAGE 表就近寄存本地物理
+            // LUTRAM 读地址（打拍信号），无需额外增加训练周期。
             logic [TAGE_INDEX_WIDTH-1:0]
                 upd_idx_capture [0:TAGE_TABLE_COUNT-1];
             logic [TAGE_TAG_WIDTH-1:0] upd_tag [0:TAGE_TABLE_COUNT-1];
@@ -824,12 +840,9 @@ module enhanced_bpu #(
                             tage_ram_write_idx[ram_addr_bit];
                     end
                 end
-                // The old update-read address was the table permutation of
-                // upd_idx after its clocked assignment.  Capture the same
-                // permutation from the same pre-edge input here, so the RAM
-                // observes the identical value immediately after that edge.
-                // This makes each asynchronous read port local to its table
-                // instead of routing one shared metadata flop to every RAM.
+                // 150 MHz 时序优化：在时钟沿前直接对 upd_idx_capture 做表内地址置换并本地打拍
+                // （tage_ram_update_addr_q），使各表异步读端口与本地寄存器就近布局，
+                // 避免共享元数据寄存器跨表高扇出布线，且与原寄存后置换保持 100% 周期等价。
                 always_ff @(posedge clk) begin
                     tage_ram_update_addr_q <= tage_ram_update_addr_d;
                 end
@@ -941,6 +954,9 @@ module enhanced_bpu #(
         end
     endgenerate
 
+    // -------------------------------------------------------------------------
+    // 组合逻辑与连续赋值：方向融合与对外预测输出（150 MHz 末级 LUT 扁平化）
+    // -------------------------------------------------------------------------
     logic base_branch_dir_pred;
     assign base_branch_dir_pred =
         ENABLE_BPU_TAGE ? tage_pred_taken :
@@ -965,10 +981,6 @@ module enhanced_bpu #(
     logic fetch_meta_live_taken;
     logic fetch_meta_live_branch;
     logic fetch_meta_live_jalr;
-    // 固定宽度模式在预测错误修正地址或中断入口之后，先跳过该地址本身的预测
-    // prediction_suspended 由 IFU 延后一拍的 suspend_after_jump_token_i 和本地等待标记组成
-    // 该信号不使用当前周期 BRU 或中断的组合控制
-    logic prediction_suspended;
 
     // 直接由并行 BTB 命中与类别判定结果生成基础预测与目标地址，缩短后级组合级数
     assign predict_taken  = predict_is_uncond_taken || (predict_is_cond_branch && branch_dir_pred);
@@ -1015,6 +1027,9 @@ module enhanced_bpu #(
     assign pred_target_o = prediction_suspended ?
         {`INST_ADDR_WIDTH{1'b0}} : published_pred_target;
 
+    // -------------------------------------------------------------------------
+    // 取指预测元数据双槽 FIFO（非压缩模式，显式标量打拍寄存器）
+    // -------------------------------------------------------------------------
     // 每个被 AXI 接受的读地址都保存对应的预测方向、控制流类别和目标地址
     // 地址 FIFO 与指令 FIFO 使用相同槽编号传递这些字段，直到该请求的指令响应到达
     // 地址侧写入和响应侧复制均使用非阻塞赋值，响应在同一时钟沿只能读取写入前的槽内容
@@ -1191,6 +1206,9 @@ module enhanced_bpu #(
         end
     endgenerate
 
+    // -------------------------------------------------------------------------
+    // BHT / BTB 训练更新与分布式 RAM 例化
+    // -------------------------------------------------------------------------
     logic [BTB_INDEX_WIDTH-1:0] update_btb_idx;
     assign update_btb_idx =
         update_pc_i[BTB_INDEX_WIDTH+PC_ALIGN_BITS-1:PC_ALIGN_BITS] ^
@@ -1429,6 +1447,9 @@ module enhanced_bpu #(
         end
     endgenerate
 
+    // -------------------------------------------------------------------------
+    // 循环预测器训练与时序逻辑
+    // -------------------------------------------------------------------------
     logic [LOOP_INDEX_WIDTH-1:0] loop_update_index;
     assign loop_update_index =
         update_pc_i[PC_ALIGN_BITS+:LOOP_INDEX_WIDTH];
@@ -1477,10 +1498,9 @@ module enhanced_bpu #(
                            2'b00;
 
     // 循环预测有效位异步复位；共享单份次态计算并按索引使能写入，降低面积与 LUT 级数
-    integer loop_i;
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            for (loop_i = 0; loop_i < LOOP_ENTRIES; loop_i = loop_i + 1) begin
+            for (int loop_i = 0; loop_i < LOOP_ENTRIES; loop_i = loop_i + 1) begin
                 loop_valid[loop_i] <= 1'b0;
             end
         end else if (loop_upd_en) begin
@@ -1498,6 +1518,9 @@ module enhanced_bpu #(
         end
     end
 
+    // -------------------------------------------------------------------------
+    // 查询 PC 状态机与恢复挂起控制（打拍信号，150 MHz D/CE 路径优化）
+    // -------------------------------------------------------------------------
     // 压缩指令模式直接使用 IFU PC，固定宽度模式保存下一次查询地址
     // 两套状态由静态参数隔离，未选择的一套不会生成硬件
     generate
@@ -1539,8 +1562,6 @@ module enhanced_bpu #(
                 word_inc = pc_val[`INST_ADDR_WIDTH-1:2] + {{(WORD_W-1){1'b0}}, 1'b1};
                 fast_inc_pc4 = {word_inc, pc_val[1:0]};
             endfunction
-
-
 
             // 预测关闭状态由 IFU 已寄存的一拍恢复标记和本地 stall 状态组成
             // AXI 地址通道没有 stall 时，关闭状态只持续一拍
@@ -1618,6 +1639,9 @@ module enhanced_bpu #(
         end
     endgenerate
 
+    // -------------------------------------------------------------------------
+    // 时序逻辑：BHT / BTB 初始化与移位式 RAS
+    // -------------------------------------------------------------------------
     // BHT 与 RAS 时序块维护初始化和返回栈状态
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1661,20 +1685,21 @@ module enhanced_bpu #(
     end
 
     // 移位式 RAS：栈顶恒位于 ras_stack[0]，消除读端多路复用并避免嵌套超深覆写栈底
-    integer ras_i;
     always_ff @(posedge clk) begin
         if (RAS_ENABLED && update_valid_i) begin
             if ((update_kind_i == `BPKIND_CALL) ||
                 (update_kind_i == `BPKIND_ICALL)) begin
                 ras_stack[0] <= update_next_i;
-                for (ras_i = 1; ras_i < RAS_DEPTH; ras_i = ras_i + 1) begin
+                for (int ras_i = 1; ras_i < RAS_DEPTH; ras_i = ras_i + 1) begin
                     ras_stack[ras_i] <= ras_stack[ras_i - 1];
                 end
             end else if ((update_kind_i == `BPKIND_RET) && (ras_sp != {RAS_PTR_WIDTH{1'b0}})) begin
-                for (ras_i = 0; ras_i < RAS_DEPTH - 1; ras_i = ras_i + 1) begin
+                for (int ras_i = 0; ras_i < RAS_DEPTH - 1; ras_i = ras_i + 1) begin
                     ras_stack[ras_i] <= ras_stack[ras_i + 1];
                 end
             end
         end
     end
 endmodule
+
+`default_nettype wire

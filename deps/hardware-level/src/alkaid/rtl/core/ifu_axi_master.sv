@@ -31,6 +31,8 @@
 //      过滤跳转冲刷后仍返回的旧路径 AXI 响应，避免跳转控制进入宽 FIFO 写使能关键路径；
 //   3. 将原独立维护的 2 项地址 FIFO 与 2 项指令地址 FIFO 合并为统一 4 项 pc_ring，
 //      同时按参数隔离定宽遗留 BPU 所需的直接目标预计算与 JALR 命中元数据。
+`default_nettype none
+
 module ifu_axi_master #(
     parameter int ID_WIDTH             = 2,    // AXI 事务 ID 位宽（兼作请求批次号）
     parameter int C_M_AXI_ADDR_WIDTH   = 32,   // AXI 地址总线位宽
@@ -475,3 +477,5 @@ module ifu_axi_master #(
     assign inst_valid_o    = !inst_fifo_empty || valid_resp;
 
 endmodule
+
+`default_nettype wire

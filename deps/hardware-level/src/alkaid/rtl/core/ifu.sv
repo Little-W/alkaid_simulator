@@ -23,6 +23,7 @@
  */
 
 `include "defines.svh"
+`default_nettype none
 
 // 取指单元（IFU）顶层模块
 // 功能：整合程序计数器（ifu_ifetch）、AXI4 取指主机（ifu_axi_master）、可选 RVC 压缩流整理器
@@ -130,13 +131,18 @@ module ifu #(
     input  wire                        itcm_rvalid_i             // ITCM 读返回有效
 );
 
-    // 内部配置派生参数，用于子模块精准 generate 隔离
+    // -------------------------------------------------------------------------
+    // 内部派生参数
+    // -------------------------------------------------------------------------
     localparam bit ENABLE_ANY_BPU = ENABLE_BPU_LEGACY || ENABLE_BPU_ENHANCED;
     localparam bit USE_FIXED_LEGACY_PREDICTION_TOKENS =
-        ENABLE_BPU_LEGACY && !ENABLE_BPU_ENHANCED && !ENABLE_C;
+        ENABLE_BPU_LEGACY && (!ENABLE_BPU_ENHANCED) && (!ENABLE_C);
     localparam bit ENHANCED_DIRECT_COND_RECOVERY =
-        ENABLE_BPU_ENHANCED && !ENABLE_C;
+        ENABLE_BPU_ENHANCED && (!ENABLE_C);
 
+    // -------------------------------------------------------------------------
+    // 内部信号声明
+    // -------------------------------------------------------------------------
     // PC 与取指数据内部连线
     logic [`INST_ADDR_WIDTH-1:0] pc;
     logic [`INST_ADDR_WIDTH-1:0] pc_next;
@@ -152,6 +158,7 @@ module ifu #(
     logic                        pred_inst_len_2;
     logic                        pred_inst_valid;
     logic                        c_stream_fetch_stall;
+    logic                        c_stream_flush;
 
     // 分支预测内部连线
     logic                        branch_taken;
@@ -226,6 +233,9 @@ module ifu #(
     logic                        cond_recovery_select;
     logic                        direct_cond_recovery_fire;
 
+    // -------------------------------------------------------------------------
+    // 连续赋值：停顿、冲刷与 150 MHz 预测/恢复控制路径
+    // -------------------------------------------------------------------------
     // 定宽遗留预测器通过独立直接预测通道驱动 IFetch，其余模式走通用预测通道
     assign ifetch_direct_predict =
         USE_FIXED_LEGACY_PREDICTION_TOKENS ? legacy_direct_predict : 1'b0;
@@ -239,32 +249,43 @@ module ifu #(
     assign stall_fetch           = stall_if | pc_misaligned | c_stream_fetch_stall;
     assign stall_predict         = stall_if | pc_misaligned;
     assign stall_pc              = stall_fetch || axi_pc_stall;
-    assign normal_lookup_advance = !stall_pc && ifu_arready;
+    assign normal_lookup_advance = (!stall_pc) && ifu_arready;
     assign normal_recovery_fire  = interrupt_jump_flag_i || bru_pc_redirect_i;
     assign bpu_lookup_advance    = normal_lookup_advance;
+    assign c_stream_flush        = jump_flag | flush_flag;
 
-    // !ENABLE_C 模式下 enhanced_pc_valid 仅门控预测输出，而 u_ifu_ifetch 中
+    // 150 MHz 时序优化：!ENABLE_C 模式下 enhanced_pc_valid 仅门控预测输出，而 u_ifu_ifetch 中
     // interrupt/cond_recovery/resolved_jump 均严格高于 predict_jump_flag_i；
     // 去掉冗余的 !jump_flag_i 可将 bru_flush_flag 从 pc_bank_sel_r 的关键路径中移除两级 LUT
     assign enhanced_pc_valid = ENABLE_C ?
-        (pred_inst_valid && !jump_flag_i && !flush_flag) :
+        (pred_inst_valid && (!jump_flag_i) && (!flush_flag)) :
         (!stall_pc);
     assign enhanced_predict_pc = ENABLE_C ? pred_inst_addr : pc;
 
     assign direct_cond_recovery_fire =
         cond_taken_redirect_i || cond_rollback_redirect_i;
-    // 中断发生时 normal_recovery_fire 必置位，下一拍 suspend_after_jump_token_i 会屏蔽预测输出并覆写 BPU 状态；
+    // 150 MHz 时序优化：中断发生时 normal_recovery_fire 必置位，下一拍打拍令牌
+    // suspend_after_jump_token_i 会屏蔽预测输出并覆写 BPU 状态；
     // 省去 !interrupt_jump_flag_i 门控以切断中断路径至 query_pc_q/CE 的关键组合链
     assign cond_recovery_select =
         ENHANCED_DIRECT_COND_RECOVERY && direct_cond_recovery_fire;
 
+    // 预测输出端口连接
+    assign is_pred_branch_o = is_pred_branch_r;
+    assign is_pred_jalr_o   = is_pred_jalr_r;
+    assign pred_target_o    = pred_target_r;
+    assign pred_taken_o     = pred_taken_r;
+
+    // -------------------------------------------------------------------------
+    // 仿真断言（非综合，含 #0 delta 周期采样故保留仿真专用 always @(*)）
+    // -------------------------------------------------------------------------
 `ifndef SYNTHESIS
 `ifndef DISABLE_SV_ASSERTION
 `ifndef VERILATOR
     always @(*) begin
         #0;
         if ((rst_n === 1'b1) && ENHANCED_DIRECT_COND_RECOVERY &&
-            direct_cond_recovery_fire && !interrupt_jump_flag_i) begin
+            direct_cond_recovery_fire && (!interrupt_jump_flag_i)) begin
             assert (cond_recovery_valid_i)
                 else $error("direct conditional recovery without alternate payload");
             assert (cond_recovery_pc_i == resolved_jump_addr_i)
@@ -275,7 +296,9 @@ module ifu #(
 `endif
 `endif
 
-    // 分支预测器例化：按参数三选一（增强 BPU / 传统 SBPU / 无预测器）
+    // -------------------------------------------------------------------------
+    // 子模块例化：分支预测器（三选一 generate 隔离）
+    // -------------------------------------------------------------------------
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu
             enhanced_bpu #(
@@ -430,10 +453,12 @@ module ifu #(
         end
     endgenerate
 
-    // 程序计数器模块例化
+    // -------------------------------------------------------------------------
+    // 子模块例化：程序计数器与 IF/ID 打拍级
+    // -------------------------------------------------------------------------
     ifu_ifetch #(
         .ENABLE_C              (ENABLE_C),
-        .ENABLE_DIRECT_PC_BANK ((PIPELINE_STAGES == 5) && !ENABLE_C && ENABLE_ANY_BPU),
+        .ENABLE_DIRECT_PC_BANK ((PIPELINE_STAGES == 5) && (!ENABLE_C) && ENABLE_ANY_BPU),
         .ENABLE_BPU            (ENABLE_ANY_BPU),
         .ENABLE_DIRECT_PREDICT (USE_FIXED_LEGACY_PREDICTION_TOKENS),
         .ENABLE_COND_RECOVERY  (ENHANCED_DIRECT_COND_RECOVERY)
@@ -463,7 +488,6 @@ module ifu #(
         .pc_misaligned_o          (pc_misaligned)
     );
 
-    // IF/ID 打拍级例化
     ifu_pipe #(
         .PIPELINE_STAGES     (PIPELINE_STAGES),
         .ENABLE_RV64         (ENABLE_RV64),
@@ -493,13 +517,15 @@ module ifu #(
         .inst_valid_o     (inst_valid_o)
     );
 
-    // 可选 RVC 压缩指令流整理器
+    // -------------------------------------------------------------------------
+    // 子模块例化：可选 RVC 压缩指令流整理器
+    // -------------------------------------------------------------------------
     generate
         if (ENABLE_C) begin : gen_c_stream
             ifu_c_stream u_ifu_c_stream (
                 .clk           (clk),
                 .rst_n         (rst_n),
-                .flush_i       (jump_flag | flush_flag),
+                .flush_i       (c_stream_flush),
                 .stall_i       (stall_if),
                 .fetch_inst_i  (inst_data),
                 .fetch_addr_i  (inst_addr),
@@ -519,13 +545,9 @@ module ifu #(
         end
     endgenerate
 
-    // 预测输出端口连接
-    assign is_pred_branch_o = is_pred_branch_r;
-    assign is_pred_jalr_o   = is_pred_jalr_r;
-    assign pred_target_o    = pred_target_r;
-    assign pred_taken_o     = pred_taken_r;
-
-    // AXI4 取指主机模块例化
+    // -------------------------------------------------------------------------
+    // 子模块例化：AXI4 取指主机与 ITCM/AXI 路由器
+    // -------------------------------------------------------------------------
     ifu_axi_master #(
         .ID_WIDTH             (`BUS_ID_WIDTH),
         .C_M_AXI_DATA_WIDTH   (`BUS_DATA_WIDTH),
@@ -633,3 +655,5 @@ module ifu #(
     );
 
 endmodule
+
+`default_nettype wire

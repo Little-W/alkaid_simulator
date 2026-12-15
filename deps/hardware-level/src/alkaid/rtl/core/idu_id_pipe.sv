@@ -22,14 +22,20 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
-// ID/EX 级间打拍寄存器模块（供 5 级流水线使用）
-// 功能：锁存译码后的控制字、立即数、寄存器编号及分支预测元数据，支持停顿保持与单拍延迟冲刷屏蔽。
-//       本模块仅使用标准可综合 RTL 寄存器（不含厂商原语、综合属性与仿真延时），并按参数隔离 RV64/C/增强 BPU 字段。
-//       5 级流水下，DECINFO_GRP_BUS（3 位）及冒险/地址关键字段（reg_waddr/reg1_raddr/reg2_raddr/reg_we/
-//       rs1_re/rs2_re/ex_info_bus/illegal_inst）采用直出触发器以消除输出 MUX 延迟，其余宽载荷维持共享
-//       双 Bank 乒乓结构，将 stall_flag_i 的 CE 扇出控制在极小规模。
+// ============================================================================
+// 模块名称: idu_id_pipe
+// 功能描述: ID/EX 级间打拍寄存器模块（供 5 级流水线使用）
+//   1. 锁存译码控制字、立即数、寄存器地址及分支预测元数据，支持停顿保持与单拍延迟冲刷屏蔽；
+//   2. 仅使用标准可综合 RTL 寄存器（不含厂商原语或强制综合属性），按参数隔离 RV64/C/增强 BPU 字段；
+//   3. 150 MHz 时序收敛结构（PIPELINE_STAGES == 5）：
+//      - 22 位冒险/地址关键字段 + 3 位 DECINFO_GRP_BUS 采用直出触发器，消除输出 MUX 延迟；
+//      - 其余宽载荷采用共享双 Bank 乒乓缓冲，仅由 1 位翻转寄存器 payload_bank_sel_q 驱动写使能，
+//        将 stall_flag_i[`CU_STALL_ID] 的受控触发器总量压缩至 26 位（1 + 3 + 22），维持低扇出 CE。
+// ============================================================================
 module idu_id_pipe #(
     parameter int PIPELINE_STAGES     = 5,    // 流水线级数
     parameter bit ENABLE_RV64         = 1'b0, // 使能 RV64
@@ -85,7 +91,9 @@ module idu_id_pipe #(
     output wire [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_o     // 执行单元类型输出
 );
 
-    // 停顿与单拍延迟冲刷控制
+    // ------------------------------------------------------------------------
+    // 1. 停顿与单拍延迟冲刷控制（显式 D 端反馈表达）
+    // ------------------------------------------------------------------------
     logic flush_en;
     logic stall_en;
     logic payload_update_en;
@@ -115,7 +123,9 @@ module idu_id_pipe #(
     end
     assign inst_valid_o = visible_inst_valid;
 
-    // 内部打拍载荷汇总信号
+    // ------------------------------------------------------------------------
+    // 2. 内部打拍载荷汇总信号
+    // ------------------------------------------------------------------------
     logic [`INST_ADDR_WIDTH-1:0]   inst_addr_q;
     logic                          inst_len_2_q;
     logic                          reg_we_q;
@@ -135,9 +145,12 @@ module idu_id_pipe #(
     logic                          rs2_re_q;
     logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_q;
 
+    // ------------------------------------------------------------------------
+    // 3. 级间载荷打拍结构（P5 双 Bank 乒乓 + 22 位直出 vs 非 P5 单 Bank）
+    // ------------------------------------------------------------------------
     generate
         if (PIPELINE_STAGES == 5) begin : gen_p5_pingpong_pipe
-            // 5 级流水共享双 Bank 乒乓选择位：仅 1 位翻转触发器，显式 D 端更新避免映射至高扇出网络
+            // 3.1 共享双 Bank 乒乓选择位（1 位翻转触发器，显式 D 端更新避免映射至高扇出 CE 网络）
             logic payload_bank_sel_q;
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
@@ -147,7 +160,7 @@ module idu_id_pipe #(
                 end
             end
 
-            // DECINFO_GRP_BUS（低 3 位）直出触发器：不经输出 MUX，保持到 dispatch 的最小发射延迟
+            // 3.2 DECINFO_GRP_BUS（低 3 位）直出触发器：不经输出 MUX，保持到 dispatch 的最小发射延迟
             for (genvar grp_bit = 0; grp_bit < `DECINFO_GRP_WIDTH; grp_bit = grp_bit + 1) begin : gen_dec_grp_ff
                 logic grp_bit_q;
                 always_ff @(posedge clk) begin
@@ -156,9 +169,10 @@ module idu_id_pipe #(
                 assign dec_info_bus_q[grp_bit] = grp_bit_q;
             end
 
-            // 冒险检测与寄存器地址关键字段直出触发器（22 位）：不经双 Bank 输出 MUX，
-            // 使 reg_waddr/reg1_raddr/reg2_raddr/ex_info_bus 零 LUT 直出，缩短到 HDU/dispatch/DTCM 的关键路径；
-            // 与 payload_bank_sel_q(1) 及 dec_grp_ff(3) 合计仅 26 位受 stall_en 控制，维持低扇出 CE
+            // 3.3 冒险检测与寄存器地址关键字段直出触发器（22 位）：
+            //     不经双 Bank 输出 MUX，使 reg_waddr/reg1_raddr/reg2_raddr/reg_we/rs1_re/rs2_re/
+            //     ex_info_bus/illegal_inst 零 LUT 直出，缩短到 HDU/dispatch/DTCM 的关键路径；
+            //     与 payload_bank_sel_q（1 位）及 dec_grp_ff（3 位）合计仅 26 位受 stall_en 控制。
             logic                          reg_we_direct_q;
             logic [`REG_ADDR_WIDTH-1:0]    reg_waddr_direct_q;
             logic [`REG_ADDR_WIDTH-1:0]    reg1_raddr_direct_q;
@@ -188,8 +202,8 @@ module idu_id_pipe #(
             assign ex_info_bus_q  = ex_info_bus_direct_q;
             assign illegal_inst_q = illegal_inst_direct_q;
 
-            // 译码信息高位（含所有可能触发同步复位提取的细粒度操作位）：双 Bank 乒乓存储，
-            // 写控制仅依赖寄存后的 payload_bank_sel_q，完全脱离 stall_flag_i 关键路径
+            // 3.4 译码信息高位双 Bank 乒乓缓冲（写使能仅依赖寄存后的 payload_bank_sel_q，
+            //     完全脱离 stall_flag_i 关键路径，同时避免细粒度操作位触发同步复位提取）
             for (genvar dec_info_bit = `DECINFO_GRP_WIDTH;
                  dec_info_bit < `DECINFO_WIDTH;
                  dec_info_bit = dec_info_bit + 1) begin : gen_dec_info_ff
@@ -212,7 +226,7 @@ module idu_id_pipe #(
                 end
             end
 
-            // 双 Bank 乒乓宽载荷寄存器（写使能仅依赖 payload_bank_sel_q，零 stall_flag_i 路径）
+            // 3.5 宽载荷双 Bank 乒乓缓冲（写使能仅依赖 payload_bank_sel_q，零 stall_flag_i 路径）
             logic [`INST_ADDR_WIDTH-1:0] inst_addr_bank0_q;
             logic [`INST_ADDR_WIDTH-1:0] inst_addr_bank1_q;
             logic                        csr_we_bank0_q;
@@ -256,7 +270,7 @@ module idu_id_pipe #(
             assign pred_target_q    = payload_bank_sel_q ? pred_target_bank1_q    : pred_target_bank0_q;
             assign inst_q           = payload_bank_sel_q ? inst_bank1_q           : inst_bank0_q;
 
-            // RVC 压缩指令长度标志（未启用 C 扩展时恒零）
+            // 3.6 可选扩展载荷双 Bank 乒乓缓冲：RVC 压缩指令长度标志（未启用 C 扩展时恒零）
             if (ENABLE_C) begin : gen_c_inst_len_2
                 logic inst_len_2_bank0_q;
                 logic inst_len_2_bank1_q;
@@ -272,7 +286,7 @@ module idu_id_pipe #(
                 assign inst_len_2_q = 1'b0;
             end
 
-            // 增强分支预测器专用元数据打拍
+            // 3.7 可选扩展载荷双 Bank 乒乓缓冲：增强分支预测器专用元数据
             if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_meta
                 logic pred_taken_bank0_q;
                 logic pred_taken_bank1_q;
@@ -288,7 +302,7 @@ module idu_id_pipe #(
                 assign pred_taken_q = 1'b0;
             end
         end else begin : gen_standard_pipe
-            // 非 5 级配置：保留单 Bank 载荷寄存器
+            // 非 5 级配置：保留标准单 Bank 载荷寄存器组
             gnrl_dffl_dmux #(`INST_ADDR_WIDTH) inst_addr_ff (
                 .clk  (clk),
                 .lden (payload_update_en),
@@ -436,7 +450,9 @@ module idu_id_pipe #(
         end
     endgenerate
 
-    // 输出端口连接（控制使能类输出受 visible_inst_valid 门控）
+    // ------------------------------------------------------------------------
+    // 4. 输出端口连接（控制使能类输出统一受 visible_inst_valid 门控）
+    // ------------------------------------------------------------------------
     assign inst_addr_o      = inst_addr_q;
     assign inst_len_2_o     = inst_len_2_q;
     assign reg_we_o         = visible_inst_valid && reg_we_q;
@@ -457,3 +473,5 @@ module idu_id_pipe #(
     assign ex_info_bus_o    = ex_info_bus_q;
 
 endmodule
+
+`default_nettype wire

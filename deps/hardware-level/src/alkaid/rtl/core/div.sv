@@ -33,6 +33,8 @@
 //           2. RV32：复用单条 33 位减法器完成取绝对值、逐位试减与符号恢复，
 //              并将商寄存器合并入 dividend_r，保持原有迭代周期数不变。
 // ============================================================================
+`default_nettype none
+
 module div (
     input  logic                       clk,          // 系统时钟
     input  logic                       rst_n,        // 低有效异步复位
@@ -478,3 +480,5 @@ module div (
     endgenerate
 
 endmodule
+
+`default_nettype wire

@@ -10,6 +10,8 @@
  * 使用局部编码函数可以把立即数的位拼接集中在本模块，减少译码级重复的拼接逻辑
  * 设计目标是维持很短的组合延迟，同时避免为少量 RV64 指令复制完整译码器
  */
+`default_nettype none
+
 module rvc_decompressor #(
     parameter bit ENABLE_RV64 = 1'b0
 ) (
@@ -265,3 +267,5 @@ module rvc_decompressor #(
         endcase
     end
 endmodule
+
+`default_nettype wire

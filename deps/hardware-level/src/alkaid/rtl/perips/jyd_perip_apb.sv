@@ -1,32 +1,38 @@
+`default_nettype none
 `include "defines.svh"
 
-// 教学板虚拟外设的 APB 从端
-// 本模块提供拨码开关、按键、LED、数码管和毫秒计数器寄存器所有 APB 槽位
-// 始终就绪，因此仿真与演示程序不会因未选中具体槽位而停顿寄存器写入位于
-// HCLK 域，计数器位于 CNTCLK 域；演示环境要求这两个时钟同源或满足其同步关系
+// ============================================================================
+// 模块名称: jyd_perip_apb
+// 功能描述: 教学板虚拟外设的 APB 从端。
+//           提供拨码开关、按键、LED、数码管和毫秒计数器寄存器。所有 APB 槽位
+//           始终就绪，仿真与演示程序不会因未选中具体槽位而停顿；寄存器写入位于
+//           HCLK 域，计数器位于 CNTCLK 域（要求两时钟同源或满足同步关系）。
+// ============================================================================
 module jyd_perip_apb #(
     parameter int COUNTER_TICKS_PER_MS = 100000
 ) (
-    input  wire                            HCLK,
-    input  wire                            HRESETn,
-    input  wire                            CNTCLK,
+    input  wire                             HCLK,
+    input  wire                             HRESETn,
+    input  wire                             CNTCLK,
     input  wire [`APB_SLAVE_ADDR_WIDTH-1:0] PADDR,
-    input  wire [31:0]                     PWDATA,
-    input  wire                            PWRITE,
-    input  wire [`APB_DEV_COUNT-1:0]       PSEL,
-    input  wire                            PENABLE,
-    output wire [31:0]                     PRDATA [`APB_DEV_COUNT],
-    output wire [`APB_DEV_COUNT-1:0]       PREADY,
-    output wire [`APB_DEV_COUNT-1:0]       PSLVERR,
-    input  wire [63:0]                     virtual_sw_input,
-    input  wire [7:0]                      virtual_key_input,
-    output wire [39:0]                     virtual_seg_output,
-    output wire [31:0]                     virtual_seg_raw_output,
-    output wire [31:0]                     virtual_counter_ms_output,
-    output wire [31:0]                     virtual_led_output
+    input  wire [31:0]                      PWDATA,
+    input  wire                             PWRITE,
+    input  wire [`APB_DEV_COUNT-1:0]        PSEL,
+    input  wire                             PENABLE,
+    output wire [31:0]                      PRDATA [`APB_DEV_COUNT],
+    output wire [`APB_DEV_COUNT-1:0]        PREADY,
+    output wire [`APB_DEV_COUNT-1:0]        PSLVERR,
+    input  wire [63:0]                      virtual_sw_input,
+    input  wire [7:0]                       virtual_key_input,
+    output wire [39:0]                      virtual_seg_output,
+    output wire [31:0]                      virtual_seg_raw_output,
+    output wire [31:0]                      virtual_counter_ms_output,
+    output wire [31:0]                      virtual_led_output
 );
 
-    // 寄存器地址集中定义，读写组合逻辑均使用同一组常量
+    // ========================================================================
+    // 1. 寄存器地址常量定义
+    // ========================================================================
     localparam logic [`APB_SLAVE_ADDR_WIDTH-1:0] SW0_ADDR =
         `APB_SLAVE_ADDR_WIDTH'(20'h00000);
     localparam logic [`APB_SLAVE_ADDR_WIDTH-1:0] SW1_ADDR =
@@ -40,19 +46,27 @@ module jyd_perip_apb #(
     localparam logic [`APB_SLAVE_ADDR_WIDTH-1:0] CNT_ADDR =
         `APB_SLAVE_ADDR_WIDTH'(20'h00050);
 
-    logic [31:0] led_q;
-    logic [31:0] seg_wdata_q;
-    logic [31:0] cnt_ms_q;
-    logic [31:0] prdata_q;
+    // ========================================================================
+    // 2. 内部寄存器与组合控制信号
+    // ========================================================================
+    logic [31:0]                             led_q;
+    logic [31:0]                             seg_wdata_q;
+    logic [31:0]                             cnt_ms_q;
+    logic [31:0]                             prdata_q;
     logic [$clog2(COUNTER_TICKS_PER_MS)-1:0] cnt_tick_q;
-    logic counter_start_q;
-    wire apb_access = |PSEL && PENABLE;
-    wire apb_write = apb_access && PWRITE;
+    logic                                    counter_start_q;
+    logic                                    apb_access;
+    logic                                    apb_write;
+    logic                                    seg_rst_high;
 
-    assign PREADY = {`APB_DEV_COUNT{1'b1}};
-    assign PSLVERR = {`APB_DEV_COUNT{1'b0}};
-    assign virtual_led_output = led_q;
-    assign virtual_seg_raw_output = seg_wdata_q;
+    assign apb_access   = (|PSEL) && PENABLE;
+    assign apb_write    = apb_access && PWRITE;
+    assign seg_rst_high = !HRESETn;
+
+    assign PREADY                    = {`APB_DEV_COUNT{1'b1}};
+    assign PSLVERR                   = {`APB_DEV_COUNT{1'b0}};
+    assign virtual_led_output        = led_q;
+    assign virtual_seg_raw_output    = seg_wdata_q;
     assign virtual_counter_ms_output = cnt_ms_q;
 
     // 所有 APB 槽位复用同一虚拟外设读数据，演示系统无需额外地址选择逻辑
@@ -62,11 +76,14 @@ module jyd_perip_apb #(
         end
     endgenerate
 
-    // APB 写仅更新可写演示寄存器；计数器启动值采用两个保留命令
+    // ========================================================================
+    // 3. APB 写寄存器与毫秒预分频计数器时序逻辑
+    // ========================================================================
+    // APB 写仅更新可写演示寄存器；计数器启停采用两个保留命令字
     always_ff @(posedge HCLK or negedge HRESETn) begin
         if (!HRESETn) begin
-            led_q <= 32'b0;
-            seg_wdata_q <= 32'b0;
+            led_q           <= 32'b0;
+            seg_wdata_q     <= 32'b0;
             counter_start_q <= 1'b0;
         end else if (apb_write) begin
             unique case (PADDR)
@@ -89,19 +106,21 @@ module jyd_perip_apb #(
     always_ff @(posedge CNTCLK or negedge HRESETn) begin
         if (!HRESETn) begin
             cnt_tick_q <= '0;
-            cnt_ms_q <= 32'b0;
+            cnt_ms_q   <= 32'b0;
         end else if (!counter_start_q) begin
             cnt_tick_q <= '0;
         end else if (cnt_tick_q == COUNTER_TICKS_PER_MS - 1) begin
             cnt_tick_q <= '0;
-            cnt_ms_q <= cnt_ms_q + 32'd1;
+            cnt_ms_q   <= cnt_ms_q + 32'd1;
         end else begin
             cnt_tick_q <= cnt_tick_q + 1'b1;
         end
     end
 
+    // ========================================================================
+    // 4. APB 读数据多路选择与数码管扫描器例化
+    // ========================================================================
     // 读多路选择只在读访问时返回寄存器值，未定义地址返回固定调试值
-    // 七段码译码器仅由输入半字节决定，各编码均给出确定输出
     always_comb begin
         if (!PWRITE) begin
             unique case (PADDR)
@@ -119,7 +138,7 @@ module jyd_perip_apb #(
 
     jyd_display_seg u_jyd_display_seg (
         .clk (HCLK),
-        .rst (!HRESETn),
+        .rst (seg_rst_high),
         .s   (seg_wdata_q),
         .seg1(virtual_seg_output[6:0]),
         .seg2(virtual_seg_output[16:10]),
@@ -138,22 +157,26 @@ module jyd_perip_apb #(
 
 endmodule
 
-// 四位数码管扫描器：交替点亮两组位选，降低同时驱动的输出数量
+// ============================================================================
+// 模块名称: jyd_display_seg
+// 功能描述: 四位数码管扫描器：交替点亮两组位选，降低同时驱动的输出数量。
+// ============================================================================
 module jyd_display_seg (
-    input  logic        clk,
-    input  logic        rst,
-    input  logic [31:0] s,
-    output logic [6:0]  seg1,
-    output logic [6:0]  seg2,
-    output logic [6:0]  seg3,
-    output logic [6:0]  seg4,
-    output logic [7:0]  ans
+    input  wire        clk,
+    input  wire        rst,
+    input  wire [31:0] s,
+    output wire [6:0]  seg1,
+    output wire [6:0]  seg2,
+    output wire [6:0]  seg3,
+    output wire [6:0]  seg4,
+    output wire [7:0]  ans
 );
     logic [4:0] count;
     logic [3:0] digit1;
     logic [3:0] digit2;
     logic [3:0] digit3;
     logic [3:0] digit4;
+    logic [7:0] ans_c;
 
     // 小计数器提供显示刷新相位，不参与 APB 寄存器访问
     always_ff @(posedge clk or posedge rst) begin
@@ -167,13 +190,13 @@ module jyd_display_seg (
     // 根据刷新相位选择四个半字节和位选图案
     always_comb begin
         if (count[4] == 1'b0) begin
-            ans = 8'b10101010;
+            ans_c  = 8'b10101010;
             digit1 = s[7:4];
             digit2 = s[15:12];
             digit3 = s[23:20];
             digit4 = s[31:28];
         end else begin
-            ans = 8'b01010101;
+            ans_c  = 8'b01010101;
             digit1 = s[3:0];
             digit2 = s[11:8];
             digit3 = s[19:16];
@@ -181,37 +204,60 @@ module jyd_display_seg (
         end
     end
 
-    jyd_seg7 u_seg1(.din(digit1), .dout(seg1));
-    jyd_seg7 u_seg2(.din(digit2), .dout(seg2));
-    jyd_seg7 u_seg3(.din(digit3), .dout(seg3));
-    jyd_seg7 u_seg4(.din(digit4), .dout(seg4));
+    assign ans = ans_c;
+
+    jyd_seg7 u_seg1 (
+        .din (digit1),
+        .dout(seg1)
+    );
+    jyd_seg7 u_seg2 (
+        .din (digit2),
+        .dout(seg2)
+    );
+    jyd_seg7 u_seg3 (
+        .din (digit3),
+        .dout(seg3)
+    );
+    jyd_seg7 u_seg4 (
+        .din (digit4),
+        .dout(seg4)
+    );
 endmodule
 
-// 十六进制到七段码组合译码器，保持纯组合实现以减少显示延迟
+// ============================================================================
+// 模块名称: jyd_seg7
+// 功能描述: 十六进制到七段码组合译码器，保持纯组合实现以减少显示延迟。
+// ============================================================================
 module jyd_seg7 (
-    input  logic [3:0] din,
-    output logic [6:0] dout
+    input  wire [3:0] din,
+    output wire [6:0] dout
 );
+    logic [6:0] dout_c;
+
     // 七段码译码器仅由输入半字节决定，各编码均给出确定输出
     always_comb begin
         unique case (din)
-            4'h0: dout = 7'b011_1111;
-            4'h1: dout = 7'b000_0110;
-            4'h2: dout = 7'b101_1011;
-            4'h3: dout = 7'h4f;
-            4'h4: dout = 7'h66;
-            4'h5: dout = 7'h6d;
-            4'h6: dout = 7'h7d;
-            4'h7: dout = 7'h07;
-            4'h8: dout = 7'h7f;
-            4'h9: dout = 7'h6f;
-            4'ha: dout = 7'h77;
-            4'hb: dout = 7'h7c;
-            4'hc: dout = 7'h39;
-            4'hd: dout = 7'h5e;
-            4'he: dout = 7'h79;
-            4'hf: dout = 7'h71;
-            default: dout = 7'h00;
+            4'h0:    dout_c = 7'b011_1111;
+            4'h1:    dout_c = 7'b000_0110;
+            4'h2:    dout_c = 7'b101_1011;
+            4'h3:    dout_c = 7'h4f;
+            4'h4:    dout_c = 7'h66;
+            4'h5:    dout_c = 7'h6d;
+            4'h6:    dout_c = 7'h7d;
+            4'h7:    dout_c = 7'h07;
+            4'h8:    dout_c = 7'h7f;
+            4'h9:    dout_c = 7'h6f;
+            4'ha:    dout_c = 7'h77;
+            4'hb:    dout_c = 7'h7c;
+            4'hc:    dout_c = 7'h39;
+            4'hd:    dout_c = 7'h5e;
+            4'he:    dout_c = 7'h79;
+            4'hf:    dout_c = 7'h71;
+            default: dout_c = 7'h00;
         endcase
     end
+
+    assign dout = dout_c;
 endmodule
+
+`default_nettype wire

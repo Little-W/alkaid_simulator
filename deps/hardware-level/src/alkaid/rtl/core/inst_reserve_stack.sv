@@ -22,12 +22,18 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
-// 指令保留栈（IRS）模块
-// 功能：在 ID 级发生停顿时缓存来自 IF/ID 的指令码、PC 与分支预测元数据，空闲时直通旁路，
-//       冲刷时清空旧取指项。按 FIFO_DEPTH 提供深度 1（P3 单项暂存）、深度 2、深度 3（P4/P5 环形）
-//       及通用深度四种实现，并裁剪恒零 PC 低位以节省寄存器与分布式 RAM 位宽。
+// ============================================================================
+// 模块名称: inst_reserve_stack
+// 功能描述: 指令保留栈（IRS）模块
+//   1. 在 ID 级发生停顿时缓存来自 IF/ID 的指令码、PC 与分支预测元数据，空闲时直通旁路，
+//      冲刷时清空旧取指项；
+//   2. 按 FIFO_DEPTH 提供深度 1（P3 单项暂存）、深度 2、深度 3（P4/P5 分体环形）及通用深度
+//      四种实现，并裁剪恒零 PC/预测目标低位以节省寄存器与分布式 RAM 位宽。
+// ============================================================================
 module inst_reserve_stack #(
     parameter int FIFO_DEPTH          = 4,    // 保留栈深度（P3=1，P4/P5=3）
     parameter bit ENABLE_C            = 1'b0, // 使能 RVC 压缩指令（影响 PC 最低位裁剪与长度位）
@@ -63,15 +69,20 @@ module inst_reserve_stack #(
     output wire                        inst_valid_o      // 指令有效输出
 );
 
-    // 裁剪恒零地址低位：定宽模式 PC[1:0] 恒为 0，RVC 模式 PC[0] 恒为 0；预测目标位 0 恒为 0
+    // ------------------------------------------------------------------------
+    // 1. 地址低位裁剪参数（定宽模式 PC[1:0] 恒 0，RVC 模式 PC[0] 恒 0）
+    // ------------------------------------------------------------------------
     localparam int PC_LSB           = ENABLE_C ? 1 : 2;
     localparam int PC_STORE_WIDTH   = `INST_ADDR_WIDTH - PC_LSB;
     localparam int PRED_LSB         = 1;
     localparam int PRED_STORE_WIDTH = `INST_ADDR_WIDTH - PRED_LSB;
 
+    // ------------------------------------------------------------------------
+    // 2. 按深度参数选择保留栈实现
+    // ------------------------------------------------------------------------
     generate
         if (FIFO_DEPTH == 1) begin : gen_depth1_skid
-            // P3 专用深度 1 单项暂存器：空闲时直通旁路，阻塞时锁存 1 条指令并产生背压
+            // 2.1 深度 1（P3 专用单项暂存器）：空闲直通旁路，阻塞锁存 1 条指令并产生背压
             logic                        skid_valid_q;
             logic [`INST_DATA_WIDTH-1:0] skid_inst_q;
             logic [PC_STORE_WIDTH-1:0]   skid_inst_addr_q;
@@ -142,7 +153,7 @@ module inst_reserve_stack #(
                 end
             end
         end else if (FIFO_DEPTH == 2) begin : gen_depth2
-            // 深度 2 专用双槽 FIFO
+            // 2.2 深度 2 专用双槽 FIFO
             typedef struct packed {
                 logic [`INST_DATA_WIDTH-1:0] inst;
                 logic [PC_STORE_WIDTH-1:0]   inst_addr;
@@ -255,7 +266,9 @@ module inst_reserve_stack #(
                 end
             end
         end else if (FIFO_DEPTH == 3) begin : gen_depth3_ring
-            // P4/P5 专用深度 3 环形 FIFO：指令与侧带元数据分体存储，减少分布式 RAM 端口复制
+            // 2.3 深度 3（P4/P5 专用环形 FIFO）：
+            //     指令码与侧带元数据分体存储（独立读指针 inst_rd_ptr / rd_ptr），
+            //     配合单拍延迟 flush_pending_q 与显式 D 端下一拍更新，压缩 fifo_stall_i 组合深度。
             localparam int SIDEBAND_BASE_WIDTH        = PC_STORE_WIDTH + 2 + PRED_STORE_WIDTH;
             localparam int SIDEBAND_LEN_WIDTH         = ENABLE_C ? 1 : 0;
             localparam int SIDEBAND_ENH_WIDTH         = ENABLE_BPU_ENHANCED ? 1 : 0;
@@ -395,7 +408,7 @@ module inst_reserve_stack #(
                 end
             end
         end else begin : gen_generic
-            // 通用深度环形 FIFO 实现
+            // 2.4 通用深度环形 FIFO 实现
             localparam int PTR_WIDTH   = (FIFO_DEPTH <= 1) ? 1 : $clog2(FIFO_DEPTH);
             localparam int COUNT_WIDTH = $clog2(FIFO_DEPTH) + 1;
 
@@ -528,3 +541,5 @@ module inst_reserve_stack #(
     endgenerate
 
 endmodule
+
+`default_nettype wire

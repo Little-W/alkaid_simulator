@@ -22,14 +22,18 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
 // ============================================================================
 // 模块名称：exu_bru（分支与跳转执行单元）
 // 功能说明：根据分支比较结果、JALR 目标计算和前端预测字段，生成取指地址修正、
 //           冲刷信号、非对齐取指异常以及传统/增强 BPU 训练更新信号。
-//           优化：3:2 CSA 免进位 JALR 比较、并行 jalr_target_next_pc、
-//                 折叠 bjp_next_next_pc、以及 cond_branch_taken 末级 2:1 选择。
+// 设计要点：
+//   1. 3:2 CSA 免进位传播 JALR 预测目标比较，消除加法器进位链进入失配判定。
+//   2. 并行生成 jalr_target_next_pc 与折叠 bjp_next_next_pc，缩短增强 BPU 顺序地址路径。
+//   3. 将较晚到达的 cond_branch_taken 推至末级 2:1 选择器，优化 jump_flag/flush_flag 时序。
 // ============================================================================
 module exu_bru #(
     parameter bit ENABLE_C            = 1'b0, // 是否启用 RVC 16 位压缩指令
@@ -103,7 +107,9 @@ module exu_bru #(
     output wire                        link_misaligned_o        // JAL/JALR 链接跳转目标非对齐标志
 );
 
-    // 内部控制与地址信号
+    // ========================================================================
+    // 1. 操作数旁路选择与预测失配检测（含 3:2 CSA 免进位 JALR 目标比较）
+    // ========================================================================
     logic                        jump_flag;
     logic                        jump_flag_t0;
     logic                        jump_flag_t1;
@@ -129,6 +135,7 @@ module exu_bru #(
     assign cond_branch_taken = cond_branch_taken_i;
     assign branch_cond       = cond_branch_taken | (req_bjp_i & bjp_op_jalr_i);
     assign pred_rollback     = is_pred_branch_i & req_bjp_i & ~cond_branch_taken;
+
     // 3:2 CSA 免进位传播 JALR 预测目标比较：直接判断 ((bru_op1 + dec_imm_i) & ~1) != pred_target_i
     logic [`INST_ADDR_WIDTH-1:0] jalr_a;
     logic [`INST_ADDR_WIDTH-1:0] jalr_b;
@@ -148,12 +155,11 @@ module exu_bru #(
                                 (|(jalr_csa_p[`INST_ADDR_WIDTH-1:1] ^
                                    ~jalr_csa_g_shifted[`INST_ADDR_WIDTH-1:1]));
 
-    assign pred_jalr_miss    = is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i &
-                               jalr_eq_mismatch;
-    assign cond_branch_req   = req_bjp_i & (
-        bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
-        bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
-    );
+    assign pred_jalr_miss =
+        is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i & jalr_eq_mismatch;
+    assign cond_branch_req =
+        req_bjp_i & (bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
+                     bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i);
     assign legacy_noncond_redirect =
         pred_jalr_miss | sys_op_fence_i |
         (req_bjp_i && bjp_op_jalr_i && !is_pred_branch_i && !is_pred_jalr_i);
@@ -168,15 +174,18 @@ module exu_bru #(
         end
     endgenerate
 
-    // JALR 目标地址计算（按 RISC-V 规范清除最低位）
+    // ========================================================================
+    // 2. JALR 目标地址与顺序下一条 PC 计算
+    // ========================================================================
     logic [`INST_ADDR_WIDTH-1:0] jalr_target_sum;
+    logic [`INST_ADDR_WIDTH-1:0] inst_step;
+    logic [`INST_ADDR_WIDTH-1:0] bjp_next_pc;
+
+    // JALR 目标地址按 RISC-V 规范清除最低位
     assign jalr_target_sum  = bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_i[`INST_ADDR_WIDTH-1:0];
     assign jalr_target_addr = jalr_target_sum & ~`INST_ADDR_WIDTH'h1;
 
     // 顺序下一条指令 PC（共享 PC+4/PC+2 增量器）
-    logic [`INST_ADDR_WIDTH-1:0] inst_step;
-    logic [`INST_ADDR_WIDTH-1:0] bjp_next_pc;
-
     generate
         if (ENABLE_C) begin : gen_c_pc_step
             assign inst_step = inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4;
@@ -187,15 +196,17 @@ module exu_bru #(
 
     assign bjp_next_pc = bp_update_pc_i + inst_step;
 
-    // 按预测器模式生成跳转标志、目标地址与增强 BPU 更新信息
+    // ========================================================================
+    // 3. 分支预测器模式重定向判定、目标选择与增强 BPU 更新生成
+    // ========================================================================
     generate
         if (ENABLE_BPU_ENHANCED) begin : gen_enhanced_bpu_controls
             // 仅在增强 BPU 启用时生成目标+4 与 PC+8 顺序地址增量器
             logic [`INST_ADDR_WIDTH-1:0] branch_target_next_pc;
             logic [`INST_ADDR_WIDTH-1:0] jalr_target_next_pc;
             logic [`INST_ADDR_WIDTH-1:0] bjp_next_next_pc;
-
             logic [`INST_ADDR_WIDTH-1:0] dec_imm_plus4;
+
             assign dec_imm_plus4         = dec_imm_i[`INST_ADDR_WIDTH-1:0] + `INST_ADDR_WIDTH'd4;
             assign branch_target_next_pc = bjp_adder_result_i + `INST_ADDR_WIDTH'd4;
             assign jalr_target_next_pc   = (bru_op1[`INST_ADDR_WIDTH-1:0] + dec_imm_plus4) &
@@ -208,14 +219,16 @@ module exu_bru #(
                 assign bjp_next_next_pc = bp_update_pc_i + `INST_ADDR_WIDTH'd8;
             end
 
-            logic redirect_actual_taken;
-            logic noncond_actual_taken;
-            logic noncond_direction_miss;
+            logic                        redirect_actual_taken;
+            logic                        noncond_actual_taken;
+            logic                        noncond_direction_miss;
             logic [`INST_ADDR_WIDTH-1:0] redirect_target;
-            logic redirect_not_taken;
-            logic cond_redirect_target_miss;
-            logic noncond_redirect_target_miss;
-            logic redirect_target_miss;
+            logic                        redirect_not_taken;
+            logic                        bjp_adder_target_diff;
+            logic                        cond_redirect_target_miss;
+            logic                        noncond_redirect_target_miss;
+            logic                        redirect_target_miss;
+            logic                        jump_target_diff;
 
             assign redirect_actual_taken =
                 req_bjp_i &&
@@ -229,18 +242,15 @@ module exu_bru #(
             assign redirect_not_taken = pred_taken_i && !redirect_actual_taken;
 
             // 将条件分支与 JAL/JALR 目标比较分离，避免 JALR 加法结果选择器进入条件恢复路径
-            logic bjp_adder_target_diff;
             assign bjp_adder_target_diff = (pred_target_i != bjp_adder_result_i);
             assign cond_redirect_target_miss =
-                cond_branch_req && pred_taken_i && cond_branch_taken &&
-                bjp_adder_target_diff;
+                cond_branch_req && pred_taken_i && cond_branch_taken && bjp_adder_target_diff;
             assign noncond_redirect_target_miss =
                 !cond_branch_req && pred_taken_i && noncond_actual_taken &&
                 (bjp_op_jalr_i ? jalr_eq_mismatch : bjp_adder_target_diff);
             assign redirect_target_miss =
                 cond_redirect_target_miss || noncond_redirect_target_miss;
 
-            logic jump_target_diff;
             assign jump_target_diff = bjp_op_jalr_i ? jalr_eq_mismatch : bjp_adder_target_diff;
 
             // 将较晚到达的 cond_branch_taken 推至最终单级 2:1 选择器，
@@ -313,13 +323,12 @@ module exu_bru #(
                 bjp_op_jalr_i && (bpu_inst_rd == 5'd0) && bpu_ret_rs1 &&
                 (dec_imm_i[`INST_ADDR_WIDTH-1:0] == {`INST_ADDR_WIDTH{1'b0}});
             assign bpu_update_kind =
-                !req_bjp_i ? `BPKIND_INVALID :
-                cond_branch_req ? `BPKIND_BRANCH :
-                bjp_op_jal_i ? (bpu_link_rd ? `BPKIND_CALL : `BPKIND_JAL) :
-                bjp_op_jalr_i ?
-                    (bpu_jalr_ret ? `BPKIND_RET :
-                     (bpu_link_rd ? `BPKIND_ICALL : `BPKIND_INDIRECT)) :
-                `BPKIND_INVALID;
+                !req_bjp_i      ? `BPKIND_INVALID :
+                cond_branch_req ? `BPKIND_BRANCH  :
+                bjp_op_jal_i    ? (bpu_link_rd ? `BPKIND_CALL : `BPKIND_JAL) :
+                bjp_op_jalr_i   ? (bpu_jalr_ret ? `BPKIND_RET :
+                                   (bpu_link_rd ? `BPKIND_ICALL : `BPKIND_INDIRECT)) :
+                                  `BPKIND_INVALID;
 
             assign bp_enh_update_valid_o  = (req_bjp_i || pred_taken_i) && ~int_assert_i;
             assign bp_enh_update_pc_o     = bp_update_pc_i;
@@ -334,6 +343,7 @@ module exu_bru #(
                 // 提前并行形成 cond_branch_taken=0/1 两个候选，将比较结果推至最后一级 LUT
                 logic independent_redirect;
                 logic unpred_inst;
+
                 assign independent_redirect = pred_jalr_miss | sys_op_fence_i;
                 assign unpred_inst          = ~is_pred_branch_i & ~is_pred_jalr_i;
 
@@ -341,14 +351,13 @@ module exu_bru #(
                     independent_redirect |
                     (req_bjp_i & bjp_op_jalr_i & unpred_inst) |
                     (is_pred_branch_i & req_bjp_i);
-                assign jump_flag_t1 =
-                    independent_redirect | unpred_inst;
-                assign jump_flag =
-                    cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
+                assign jump_flag_t1 = independent_redirect | unpred_inst;
+                assign jump_flag    = cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
             end else begin : gen_c_jump_flag
                 logic unpred_inst;
                 logic base_redirect;
                 logic c_target_diff;
+
                 assign unpred_inst = ~is_pred_branch_i & ~is_pred_jalr_i;
                 assign base_redirect =
                     pred_jalr_miss | sys_op_fence_i |
@@ -357,17 +366,15 @@ module exu_bru #(
                     is_pred_branch_i & cond_branch_req &
                     (bjp_adder_result_i != pred_target_i);
 
-                assign jump_flag_t0 =
-                    base_redirect | (is_pred_branch_i & req_bjp_i);
-                assign jump_flag_t1 =
-                    base_redirect | unpred_inst | c_target_diff;
-                assign jump_flag =
-                    cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
+                assign jump_flag_t0 = base_redirect | (is_pred_branch_i & req_bjp_i);
+                assign jump_flag_t1 = base_redirect | unpred_inst | c_target_diff;
+                assign jump_flag    = cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
             end
 
             // 2-bit 扁平化目标选择器：2'b00 顺序 PC，2'b01 分支/JAL 目标，2'b10 JALR 目标
             logic [1:0]                  legacy_target_sel;
             logic [`INST_ADDR_WIDTH-1:0] legacy_jump_addr;
+
             always_comb begin
                 if (pred_jalr_miss) begin
                     legacy_target_sel = 2'b10;
@@ -450,7 +457,9 @@ module exu_bru #(
         end
     endgenerate
 
-    // 传统 BPU 与 JALR 目标预测训练输出
+    // ========================================================================
+    // 4. 传统 BPU 与 JALR 目标预测训练输出
+    // ========================================================================
     logic bp_update_backward;
     logic bp_update_forward_likely;
 
@@ -466,6 +475,9 @@ module exu_bru #(
     assign jalr_update_pc_o     = bp_update_pc_i;
     assign jalr_update_target_o = jalr_target_addr;
 
+    // ========================================================================
+    // 5. 跳转目标非对齐异常与专用条件重定向输出
+    // ========================================================================
     // 跳转目标地址对齐异常检查（启用 C 扩展时 2 字节对齐，否则 4 字节对齐）
     logic jal_target_misaligned;
     logic jalr_target_misaligned;
@@ -518,8 +530,7 @@ module exu_bru #(
 `ifndef DISABLE_SV_ASSERTION
 `ifndef VERILATOR
     // 仿真断言：确保条件重定向互斥且不与通用重定向重叠
-    always @(*) begin
-        #0;
+    always_comb begin
         if (rst_n === 1'b1) begin
             assert (!(cond_taken_redirect_o && cond_rollback_redirect_o))
                 else $error("conditional redirects overlap");
@@ -543,8 +554,10 @@ module exu_bru #(
 `endif
 `endif
 
+    // ========================================================================
+    // 6. 最终冲刷与跳转标志输出（将 cond_branch_taken 推至末级 2:1 选择器）
+    // ========================================================================
     // 目标地址未对齐时仍立即冲刷错误路径指令，但抑制 IFU 更新 PC（交由 CLINT 接管异常）
-    // 将 cond_branch_taken 推至最终单级 2:1 选择器，缩短比较结果到 flush_flag_o/jump_flag_o 的级数
     logic flush_flag_t0;
     logic flush_flag_t1;
     logic jump_flag_out_t0;
@@ -560,3 +573,5 @@ module exu_bru #(
     assign jump_flag_o  = cond_branch_taken ? jump_flag_out_t1 : jump_flag_out_t0;
 
 endmodule
+
+`default_nettype wire

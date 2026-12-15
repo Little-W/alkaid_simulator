@@ -1,18 +1,18 @@
-/*         
+/*
  The MIT License (MIT)
 
  Copyright © 2025 Yusen Wang @yusen.w@qq.com
-                                                                         
+
  Permission is hereby granted, free of charge, to any person obtaining a copy
  of this software and associated documentation files (the "Software"), to deal
  in the Software without restriction, including without limitation the rights
  to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
  copies of the Software, and to permit persons to whom the Software is
  furnished to do so, subject to the following conditions:
-                                                                         
+
  The above copyright notice and this permission notice shall be included in all
  copies or substantial portions of the Software.
-                                                                         
+
  THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
  IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
  FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
@@ -22,13 +22,21 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
-// 指令分发模块 - 将译码结果分发到各功能单元
-// 发射级同时管理提交编号、旁路选择和可选访存热缓存表
-// 相关性判断在指令进入执行级前完成，避免各执行单元重复比较寄存器编号
-// 热缓存表只保存地址、字节掩码、提交编号和有效位等窄字段，关闭时不引入额外状态
-// 热缓存命中控制不经过宽访存数据总线
+// ============================================================================
+// 模块名称: dispatch
+// 功能描述: 指令发射与分发模块（管理 HDU 记分牌、单槽等待队列、旁路选择、
+//           AGU 早期转发、提前 DTCM 读 / 可选访存热缓存表与 EX 发射打拍）
+//   1. 相关性判断在指令进入执行级前完成，避免各执行单元重复比较寄存器编号；
+//   2. 150 MHz 时序收敛关键结构：
+//      - 等待槽多源唤醒按到达时间拆分（本地寄存 -> ALU/WBU -> 晚到 MUL 末级注入）；
+//      - 发射/捕获/停顿仲裁采用并行非 HDU 条件因式分解（*_no_hdu / *_no_waw），
+//        将晚到 WAW/RAW 推至末级单层 LUT5/LUT6 并与 id_payload_advance 并行输出；
+//      - 预计算访存基址、Kogge-Stone 分支目标、CSR 读预译码与 P5 并行 alu_result_sel[0]。
+// ============================================================================
 module dispatch #(
     parameter int PIPELINE_STAGES         = 5,
     parameter bit ENABLE_RV64            = 1'b0,
@@ -282,6 +290,9 @@ module dispatch #(
     output wire alu_result_bank_o
 );
 
+    // ------------------------------------------------------------------------
+    // 1. 模块局部参数与子模块内部信号声明
+    // ------------------------------------------------------------------------
     localparam int LSU_HOT_CACHE_EPOCH_WIDTH = 1;
 
     // 译码组合单元与流水寄存器之间使用独立控制线，避免把宽控制字重复解析
@@ -357,6 +368,9 @@ module dispatch #(
     logic hdu_alloc_accept;
     logic hdu_inst_we_en;
 
+    // ------------------------------------------------------------------------
+    // 2. 等待槽状态、单拍事件寄存与退休回滚边界
+    // ------------------------------------------------------------------------
     // 等待槽保存因相关性未满足而暂时不能发射的一条指令，wait_valid 是唯一的占用标志
     // 跳转地址修正和退休事件先寄存为单比特事件，下一拍立即屏蔽等待槽
     // 随后本块更新 wait_valid，避免 EXU 较晚给出的跳转控制直接参与等待槽状态计算
@@ -472,6 +486,9 @@ module dispatch #(
     logic wait_valid_live;
     assign wait_valid_live = wait_valid && !wait_invalidate_event;
 
+    // ------------------------------------------------------------------------
+    // 3. 当前指令类别解码与并行控制位展开
+    // ------------------------------------------------------------------------
     // 当前类别先解出为窄布尔量，后续仲裁和冒险判断不必反复比较整个控制字
     logic [`DECINFO_GRP_WIDTH-1:0] current_grp;
     assign current_grp = dec_info_bus_i[`DECINFO_GRP_BUS];
@@ -586,6 +603,9 @@ module dispatch #(
     logic [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] issue_lsu_hot_cache_epoch;
     logic [LSU_HOT_CACHE_EPOCH_WIDTH-1:0] pipe_lsu_hot_cache_epoch;
     logic pipe_lsu_hot_cache_meta_conflict;
+    // ------------------------------------------------------------------------
+    // 4. LSU/MUL 旁路时序边界与等待槽多源唤醒（150 MHz 到达时间拆分）
+    // ------------------------------------------------------------------------
     // 普通读响应先在本地寄存为旁路有效标志，避免 AXI 的 RVALID 信号直接驱动多个控制单元
     // AXI RVALID 到达较晚，不能直接扇出至 HDU、发射、IRS 与 WBU 控制
     // 普通读完成在本地保存为结果有效位
@@ -747,6 +767,9 @@ module dispatch #(
     assign wait_bypass_bank_op2 =
         (wait_rs2_lsu_issue_bypass_now || wait_rs2_mul_issue_bypass_now) ? 1'b0 :
         exu_alu_bypass_bank_i;
+    // ------------------------------------------------------------------------
+    // 5. AGU 早期转发与当前/等待槽访存基址预计算
+    // ------------------------------------------------------------------------
     localparam int AGU_FORWARD_DEPTH = (1 << `COMMIT_ID_WIDTH);
     logic [AGU_FORWARD_DEPTH-1:0] agu_forward_valid;
     logic agu_alu_wr_en;
@@ -1008,6 +1031,12 @@ module dispatch #(
                                    (wait_blocks_current_order || current_is_barrier ||
                                     current_dep_wait_queue || current_waw_wait_queue) &&
                                    !current_bjp_can_pass_wait;
+    // ------------------------------------------------------------------------
+    // 6. 并行非 HDU 条件因式分解与发射/捕获/停顿仲裁（150 MHz 时序收敛）
+    //    - 先独立计算不依赖 HDU 冒险的 *_no_hdu 分支，再合并结构/屏障形成 *_no_waw；
+    //    - 晚到的 WAW/RAW 阻塞在末级单层 LUT5/LUT6 汇合，并行驱动 hazard_stall_o
+    //      与 id_payload_advance，切断 u_hdu -> queue_stall -> CE 串行共享链。
+    // ------------------------------------------------------------------------
     // 将依赖 wait_ready 的条件分支绕行项与常规发射窗口彻底解耦：
     // 条件分支不写目的寄存器且非系统屏障，恒满足 !current_nonraw_blocked 与 !current_waw_wait_queue，
     // 避免综合工具将 current_nonraw_blocked 反向提取到 wait_ready 之后
@@ -1333,6 +1362,9 @@ module dispatch #(
         current_rs2_commit_wakeup ? commit_reg_wdata_i :
                                     current_rs2_capture_data;
 
+    // ------------------------------------------------------------------------
+    // 7. 发射级提前 DTCM 读与 LSU 热缓存并行标签查询
+    // ------------------------------------------------------------------------
     // 5 级 RV32 非寄存 DTCM 性能配置采用发射级 DTCM 提前读，省去 64 项热缓存目录与冲突匹配树
     localparam bit USE_EARLY_DTCM_READ =
         ENABLE_LSU_HOT_CACHE && !ENABLE_RV64 && (PIPELINE_STAGES == 5) && (`DTCM_REGISTER_RDATA == 0);
@@ -1679,7 +1711,7 @@ module dispatch #(
 
             // GPR 读值依次选择 x0、当前周期 WBU 写回数据和原始 RAM 字
             // WBU 数据来源选择器如果位于地址加法器和热缓存标签查询之前会延长控制路径
-    // 本块先独立检查每路已寄存 WBU 写回数据，再根据三个单比特查询结果选择来源
+            // 本块先独立检查每路已寄存 WBU 写回数据，再根据三个单比特查询结果选择来源
             logic [7:0] commit_src_hot_load_candidate;
             logic [7:0] commit_src_hot_hit_candidate;
             logic [7:0] commit_src_hot_way_candidate;
@@ -2036,7 +2068,7 @@ module dispatch #(
                         (meta_collision_idx[meta_lane] == wait_fwd_hot_idx);
                 end
 
-            // 等待槽对应的热缓存更新事件在本地保存，后续填充或失效不会依赖外部宽控制信号
+                // 等待槽对应的热缓存更新事件在本地保存，后续填充或失效不会依赖外部宽控制信号
                 always_ff @(posedge clk) begin
                     if (hot_meta_event_valid_q &&
                         !hot_meta_event_clear_q) begin
@@ -2386,6 +2418,9 @@ module dispatch #(
         end
     endgenerate
 
+    // ------------------------------------------------------------------------
+    // 8. 发射操作数/控制多路选择、分支目标预计算与 CSR/ALU 预译码
+    // ------------------------------------------------------------------------
     assign hazard_stall_o = queue_stall;
 
     // 发射级根据 BRU 的最终结果发出跳转地址修正，并取消输入侧已保存的接收状态
@@ -2964,13 +2999,11 @@ module dispatch #(
         issue_bypass_op2_used ? issue_bypass_src_op2_raw : `BYPASS_SRC_NONE;
     logic issue_bypass_bank_op1;
     assign issue_bypass_bank_op1 =
-        issue_bypass_op1_used &&
-        (issue_bypass_src_op1_raw == `BYPASS_SRC_ALU) ?
+        (issue_bypass_op1_used && (issue_bypass_src_op1_raw == `BYPASS_SRC_ALU)) ?
         issue_bypass_bank_op1_raw : 1'b0;
     logic issue_bypass_bank_op2;
     assign issue_bypass_bank_op2 =
-        issue_bypass_op2_used &&
-        (issue_bypass_src_op2_raw == `BYPASS_SRC_ALU) ?
+        (issue_bypass_op2_used && (issue_bypass_src_op2_raw == `BYPASS_SRC_ALU)) ?
         issue_bypass_bank_op2_raw : 1'b0;
     logic issue_alu_result_bank;
     assign issue_alu_result_bank = hdu_alu_result_bank;
@@ -3031,6 +3064,9 @@ module dispatch #(
     assign mul_commit_id_o = commit_id_o;
     assign div_commit_id_o = commit_id_o;
 
+    // ------------------------------------------------------------------------
+    // 9. HDU 记分牌分配门控与事件/等待槽/AGU 转发寄存器更新
+    // ------------------------------------------------------------------------
     // IDU 的 reg_we 已在唯一译码边界排除 x0；等待槽只保存并回放该位。
     // 直接复用它可保留“x0 不分配”语义，并避免在 HDU 分配入口再次建立
     // 五位零比较，把写回编号反馈到全部记分牌状态端点。
@@ -3103,8 +3139,8 @@ module dispatch #(
             agu_forward_realloc_mask_q <= {AGU_FORWARD_DEPTH{1'b0}};
             preserve_wait_on_flush <= 1'b0;
         end else begin
-    // EXU 跳转修正先在原始一位事件寄存器中登记，下一周期所有等待槽判断使用寄存后的本地状态
-    // 并行快照保留分配状态，使分支绕过等待槽和 HDU 回滚行为保持周期级一致
+            // EXU 跳转修正先在原始一位事件寄存器中登记，下一周期所有等待槽判断使用寄存后的本地状态
+            // 并行快照保留分配状态，使分支绕过等待槽和 HDU 回滚行为保持周期级一致
             dispatch_flush_event_q <= stall_flag_i[`CU_FLUSH];
             dispatch_int_event_q <= int_assert_i;
             dispatch_flush_preserve_q <= preserve_wait_payload;
@@ -3159,7 +3195,10 @@ module dispatch #(
         end
     end
 
-    // 实例化HDU模块
+    // ------------------------------------------------------------------------
+    // 10. 子模块实例化（HDU / dispatch_logic / dispatch_pipe）与等待槽打拍
+    // ------------------------------------------------------------------------
+    // 实例化 HDU 模块
     hdu_select #(
         .PIPELINE_STAGES(PIPELINE_STAGES),
         .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
@@ -3425,18 +3464,18 @@ module dispatch #(
 
 
     // 实例化dispatch_pipe模块
-	    dispatch_pipe #(
-	        .PIPELINE_STAGES(PIPELINE_STAGES),
-	        .ENABLE_RV64(ENABLE_RV64),
-	        .ENABLE_C   (ENABLE_C),
-	        .ENABLE_A   (ENABLE_A),
-	        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
-	        .ENABLE_LSU_HOT_CACHE(ENABLE_LSU_HOT_CACHE),
-	        .LSU_HOT_CACHE_EPOCH_WIDTH(LSU_HOT_CACHE_EPOCH_WIDTH)
-	    ) u_dispatch_pipe (
-	        .clk         (clk),
-	        .rst_n       (rst_n),
-	        .stall_flag_i(dispatch_pipe_stall_flag),
+    dispatch_pipe #(
+        .PIPELINE_STAGES(PIPELINE_STAGES),
+        .ENABLE_RV64(ENABLE_RV64),
+        .ENABLE_C   (ENABLE_C),
+        .ENABLE_A   (ENABLE_A),
+        .ENABLE_BPU_ENHANCED(ENABLE_BPU_ENHANCED),
+        .ENABLE_LSU_HOT_CACHE(ENABLE_LSU_HOT_CACHE),
+        .LSU_HOT_CACHE_EPOCH_WIDTH(LSU_HOT_CACHE_EPOCH_WIDTH)
+    ) u_dispatch_pipe (
+        .clk         (clk),
+        .rst_n       (rst_n),
+        .stall_flag_i(dispatch_pipe_stall_flag),
 
         .inst_valid_i(issue_inst_valid),
         .inst_addr_i (issue_dec_pc),
@@ -3508,7 +3547,7 @@ module dispatch #(
         .csr_csrrs_i(logic_csr_csrrs),
         .csr_csrrc_i(logic_csr_csrrc),
 
-	        // MEM信号输入
+        // MEM信号输入
         .req_mem_i     (logic_req_mem),
         .mem_op_lb_i   (logic_mem_op_lb),
         .mem_op_lh_i   (logic_mem_op_lh),
@@ -3526,7 +3565,7 @@ module dispatch #(
         .mem_op_amo_i  (logic_mem_op_amo),
         .mem_amo_op_i  (logic_mem_amo_op),
         .mem_op_amo_d_i(logic_mem_op_amo_d),
-	        .mem_addr_i    (logic_mem_addr),
+        .mem_addr_i    (logic_mem_addr),
         .mem_wmask_i   (logic_mem_wmask),
         .mem_misaligned_load_i(logic_mem_misaligned_load),
         .mem_misaligned_store_i(logic_mem_misaligned_store),
@@ -3657,3 +3696,5 @@ module dispatch #(
     );
 
 endmodule
+
+`default_nettype wire

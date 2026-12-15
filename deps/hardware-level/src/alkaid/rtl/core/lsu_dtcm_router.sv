@@ -22,16 +22,21 @@
  SOFTWARE.
  */
 
+`default_nettype none
+
 `include "defines.svh"
 
-// LSU DTCM/AXI 路由模块（2-deep 时序优化版）
-// 功能：
+// ============================================================================
+// 模块名称：lsu_dtcm_router（LSU DTCM/AXI 路由模块，2-deep 时序优化版）
+// 功能说明：
 //   1. 位于 u_exu 的 M1 AXI 主端与外部 M1 AXI 总线之间，按访存地址将读写请求分流至
-//      单周期零气泡 DTCM 直连口或外部 AXI4-Full 通道；
-//   2. 严格维护跨通路保序（DTCM 与外部 AXI 在途读写互斥），确保存储器访问顺序一致；
-//   3. 内置 2 项移位队头 DTCM 读 skid 队列与 2 项 B 响应队列，使 dtcm_r_can_issue /
-//      dtcm_w_can_issue 成为纯寄存器判定（完全解耦 S_AXI_RREADY/S_AXI_BREADY 组合路径，
-//      并彻底切断 S_AXI_ARADDR -> M_AXI_AWVALID 跨通道关键路径）。
+//      单周期零气泡 DTCM 直连口或外部 AXI4-Full 通道。
+//   2. 严格维护跨通路保序（DTCM 与外部 AXI 在途读写互斥），确保存储器访问顺序一致。
+//   3. 早期 DTCM 读解耦设计：内置 2 项移位队头 DTCM 读 skid 队列与 2 项 B 响应队列，
+//      配合预寄存的在途/忙状态标志，使 dtcm_r_can_issue / dtcm_w_can_issue 成为纯寄存器
+//      判定（完全解耦 S_AXI_RREADY/S_AXI_BREADY 组合反压路径，并彻底切断
+//      S_AXI_ARADDR -> M_AXI_AWVALID 跨通道关键路径）。
+// ============================================================================
 module lsu_dtcm_router #(
     parameter int ID_WIDTH   = `BUS_ID_WIDTH,   // AXI 事务 ID 位宽
     parameter int ADDR_WIDTH = `BUS_ADDR_WIDTH, // AXI 地址总线位宽
@@ -138,17 +143,27 @@ module lsu_dtcm_router #(
     input  wire                        dtcm_gnt_i     // DTCM 访存授权
 );
 
+    // ========================================================================
+    // 1. 读写地址译码（DTCM 局部区间与外部 AXI 区间分流）
+    // ========================================================================
     localparam logic [ADDR_WIDTH-1:0] DTCM_BASE_PADDED = ADDR_WIDTH'(`DTCM_BASE_ADDR);
 
-    // 读写地址译码
     logic hit_dtcm_r;
     logic hit_dtcm_w;
+
     assign hit_dtcm_r = (S_AXI_ARADDR[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
                          DTCM_BASE_PADDED[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
     assign hit_dtcm_w = (S_AXI_AWADDR[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH] ==
                          DTCM_BASE_PADDED[ADDR_WIDTH-1:`DTCM_ADDR_WIDTH]);
 
-    // 外部 AXI 在途跟踪寄存器（同步预寄存 1-bit 状态标志以压缩组合 LUT 级数，零额外周期）
+    // ========================================================================
+    // 2. 在途事务跟踪寄存器与 2 项移位队头响应队列（早期 DTCM 读解耦核心）
+    //    - 通过同步预寄存 1-bit 非零/满标志（*_pending_q / *_full_q / dtcm_busy_q），
+    //      将组合发射判定压缩至单级 LUT，不引入额外时钟周期。
+    //    - DTCM 读 skid 队列与 B 响应队列采用 2 项移位队头结构，slot0 恒为队头，
+    //      使上游 S_AXI_RREADY/BREADY 反压仅影响队列出队，不串联进新请求发射路径。
+    // ========================================================================
+    // 外部 AXI 在途跟踪寄存器
     logic [2:0] axi_r_cnt_q;
     logic       axi_r_pending_q;       // 预寄存 (axi_r_cnt_q != 3'd0)
     logic       axi_r_full_q;          // 预寄存 (axi_r_cnt_q == 3'd7)
@@ -161,10 +176,10 @@ module lsu_dtcm_router #(
 
     // DTCM 读路径跟踪与 2 项移位队头 skid 队列
     logic [1:0]            dtcm_r_cnt_q;
-    logic                  dtcm_r_pending_q;      // 预寄存 (dtcm_r_cnt_q != 2'd0)
+    logic                  dtcm_r_pending_q;  // 预寄存 (dtcm_r_cnt_q != 2'd0)
     logic [ID_WIDTH-1:0]   dtcm_rid_q;
     logic [1:0]            dtcm_skid_cnt_q;
-    logic                  dtcm_skid_valid_q;     // 预寄存 (dtcm_skid_cnt_q != 2'd0)
+    logic                  dtcm_skid_valid_q; // 预寄存 (dtcm_skid_cnt_q != 2'd0)
     logic [DATA_WIDTH-1:0] dtcm_skid_data0_q;
     logic [ID_WIDTH-1:0]   dtcm_skid_id0_q;
     logic [DATA_WIDTH-1:0] dtcm_skid_data1_q;
@@ -175,11 +190,20 @@ module lsu_dtcm_router #(
     logic [`DTCM_ADDR_WIDTH-1:0] dtcm_aw_addr_q;
     logic [ID_WIDTH-1:0]         dtcm_aw_id_q;
     logic [1:0]                  dtcm_b_cnt_q;
-    logic                        dtcm_b_valid_q;  // 预寄存 (dtcm_b_cnt_q != 2'd0)
+    logic                        dtcm_b_valid_q; // 预寄存 (dtcm_b_cnt_q != 2'd0)
     logic [ID_WIDTH-1:0]         dtcm_bid0_q;
     logic [ID_WIDTH-1:0]         dtcm_bid1_q;
 
-    // 跨通路忙状态预寄存标志（零额外周期，将 dtcm_re_o/M_AXI_AWVALID/S_AXI_WREADY 发射判定压至单级 LUT）
+    // ========================================================================
+    // 3. 跨通路互斥与早期 DTCM 读解耦发射判定
+    //    - axi_w_can_issue：双比特纯寄存器判定（单级 LUT2），彻底移除对 S_AXI_ARVALID
+    //      的跨通道依赖，避免将 exu_lsu 读路径 RAW 冲突链引入 M_AXI_AWVALID/WVALID。
+    //    - dtcm_r_can_issue：空闲态下若同拍存在外部 AXI 写（S_AXI_AWVALID && !hit_dtcm_w）
+    //      则由 DTCM 读避让，在保持跨通路严格互斥且无死锁的同时将组合判定压至单级 LUT5；
+    //      结合 2 项读在途上限（!dtcm_r_cnt_q[1]），完全解耦上游 RREADY 反压。
+    //    - axi_r_can_issue：空闲态下若同拍存在 DTCM 写（S_AXI_AWVALID && hit_dtcm_w）
+    //      则由外部读避让。
+    // ========================================================================
     logic axi_busy;
     logic dtcm_busy_q;
     logic dtcm_skid_has_data;
@@ -190,12 +214,6 @@ module lsu_dtcm_router #(
     assign axi_busy           = axi_r_pending_q || axi_w_pending_q ||
                                 axi_w_need_data_q || axi_w_ahead_q;
 
-    // 各通路发射允许信号（零额外周期）：
-    //   - axi_w_can_issue：双比特纯寄存器判定（单级 LUT2），彻底移除对 S_AXI_ARVALID 的跨通道依赖，
-    //     避免将 exu_lsu 读路径 RAW 冲突链引入 M_AXI_AWVALID/WVALID 及外部写计数控制
-    //   - dtcm_r_can_issue：空闲态下若同拍存在外部 AXI 写（S_AXI_AWVALID && !hit_dtcm_w）则由 DTCM 读避让，
-    //     在保持通用 AXI 跨通路严格互斥且无死锁的同时将组合判定压至单级 LUT5
-    //   - axi_r_can_issue：空闲态下若同拍存在 DTCM 写（S_AXI_AWVALID && hit_dtcm_w）则由外部读避让
     logic dtcm_r_can_issue;
     logic dtcm_w_can_issue;
     logic axi_r_can_issue;
@@ -208,7 +226,10 @@ module lsu_dtcm_router #(
     assign axi_r_can_issue  = !dtcm_busy_q && !axi_r_full_q &&
                               (axi_busy || !S_AXI_AWVALID || !hit_dtcm_w);
 
-    // ---------------- 读通路控制 ----------------
+    // ========================================================================
+    // 4. 读通路与写通路握手控制
+    // ========================================================================
+    // 读通路握手与响应归属
     logic dtcm_re_comb;
     logic dtcm_r_fire;
     logic axi_ar_valid_comb;
@@ -227,7 +248,7 @@ module lsu_dtcm_router #(
     assign axi_r_last_fire = !resp_from_dtcm && axi_r_pending_q &&
                              M_AXI_RVALID && S_AXI_RREADY && M_AXI_RLAST;
 
-    // ---------------- 写通路控制 ----------------
+    // 写通路握手与响应归属
     logic dtcm_w_same_cycle_req;
     logic dtcm_aw_only_accept;
     logic dtcm_w_from_pend_req;
@@ -259,7 +280,9 @@ module lsu_dtcm_router #(
     assign axi_b_fire         = !dtcm_b_valid_q && axi_w_pending_q &&
                                 M_AXI_BVALID && S_AXI_BREADY;
 
-    // ---------------- 组合输出驱动 ----------------
+    // ========================================================================
+    // 5. 组合输出驱动与端口连接
+    // ========================================================================
     logic                        s_arready_comb;
     logic [ID_WIDTH-1:0]         s_rid_comb;
     logic [DATA_WIDTH-1:0]       s_rdata_comb;
@@ -287,18 +310,20 @@ module lsu_dtcm_router #(
     assign s_rlast_comb   = resp_from_dtcm ? 1'b1  : M_AXI_RLAST;
     assign m_rready_comb  = resp_from_dtcm ? 1'b0  : S_AXI_RREADY;
 
-    assign s_awready_comb = dtcm_aw_pend_q ? 1'b0 :
-                            hit_dtcm_w     ? (dtcm_w_can_issue && (S_AXI_WVALID ? dtcm_gnt_i : 1'b1)) :
-                                             (axi_w_can_issue && M_AXI_AWREADY);
-    assign s_wready_comb  = dtcm_aw_pend_q ? (!dtcm_b_cnt_q[1] && dtcm_gnt_i) :
-                            (S_AXI_AWVALID && hit_dtcm_w && dtcm_w_can_issue) ? dtcm_gnt_i :
-                            axi_w_route_active ? M_AXI_WREADY : 1'b0;
+    assign s_awready_comb =
+        dtcm_aw_pend_q ? 1'b0 :
+        hit_dtcm_w     ? (dtcm_w_can_issue && (S_AXI_WVALID ? dtcm_gnt_i : 1'b1)) :
+                         (axi_w_can_issue && M_AXI_AWREADY);
+    assign s_wready_comb =
+        dtcm_aw_pend_q                                   ? (!dtcm_b_cnt_q[1] && dtcm_gnt_i) :
+        (S_AXI_AWVALID && hit_dtcm_w && dtcm_w_can_issue) ? dtcm_gnt_i :
+        axi_w_route_active                               ? M_AXI_WREADY :
+                                                           1'b0;
 
-    assign s_bvalid_comb  = dtcm_b_valid_q || (axi_w_pending_q && M_AXI_BVALID);
-    assign s_bid_comb     = dtcm_b_valid ? dtcm_bid0_q : M_AXI_BID;
-    assign s_bresp_comb   = dtcm_b_valid ? 2'b00 : M_AXI_BRESP;
-    assign m_bready_comb  = dtcm_b_valid ? 1'b0 : S_AXI_BREADY;
-
+    assign s_bvalid_comb   = dtcm_b_valid_q || (axi_w_pending_q && M_AXI_BVALID);
+    assign s_bid_comb      = dtcm_b_valid ? dtcm_bid0_q : M_AXI_BID;
+    assign s_bresp_comb    = dtcm_b_valid ? 2'b00 : M_AXI_BRESP;
+    assign m_bready_comb   = dtcm_b_valid ? 1'b0 : S_AXI_BREADY;
     assign dtcm_waddr_comb = dtcm_aw_pend_q ? dtcm_aw_addr_q : S_AXI_AWADDR[`DTCM_ADDR_WIDTH-1:0];
 
     // 上游 AXI 从端输出连接
@@ -351,26 +376,30 @@ module lsu_dtcm_router #(
     assign dtcm_waddr_o = dtcm_waddr_comb;
     assign dtcm_wdata_o = S_AXI_WDATA;
 
-    // 下一拍忙状态预计算（与各独立在途标志严格等价）
-    logic dtcm_r_pending_d;
-    logic dtcm_aw_pend_d;
-    logic dtcm_b_valid_d;
-    logic dtcm_busy_d;
-
-    assign dtcm_r_pending_d  = (dtcm_r_fire && !dtcm_r_retire) ? 1'b1 :
-                               (!dtcm_r_fire && dtcm_r_retire) ? (dtcm_r_cnt_q != 2'd1) :
-                               dtcm_r_pending_q;
-    assign dtcm_aw_pend_d    = dtcm_aw_only_accept ? 1'b1 :
-                               (dtcm_w_from_pend_req && dtcm_gnt_i) ? 1'b0 :
-                               dtcm_aw_pend_q;
-    assign dtcm_b_valid_d    = (dtcm_b_cnt_q == 2'd0) ? dtcm_w_fire :
-                               (dtcm_b_cnt_q == 2'd1) ? (dtcm_w_fire || !dtcm_b_retire) :
-                               1'b1;
-    assign dtcm_busy_d       = dtcm_r_pending_d || dtcm_b_valid_d || dtcm_aw_pend_d;
-
-    // 时序状态更新
+    // ========================================================================
+    // 6. 下一拍忙状态预计算与时序状态更新
+    // ========================================================================
+    logic                dtcm_r_pending_d;
+    logic                dtcm_aw_pend_d;
+    logic                dtcm_b_valid_d;
+    logic                dtcm_busy_d;
     logic [ID_WIDTH-1:0] dtcm_w_bid_in;
-    assign dtcm_w_bid_in = dtcm_aw_pend_q ? dtcm_aw_id_q : S_AXI_AWID;
+
+    // 下一拍 DTCM 忙状态与各独立在途标志严格等价，寄存后用于下拍跨通路互斥
+    assign dtcm_r_pending_d =
+        (dtcm_r_fire && !dtcm_r_retire) ? 1'b1 :
+        (!dtcm_r_fire && dtcm_r_retire) ? (dtcm_r_cnt_q != 2'd1) :
+                                          dtcm_r_pending_q;
+    assign dtcm_aw_pend_d =
+        dtcm_aw_only_accept                  ? 1'b1 :
+        (dtcm_w_from_pend_req && dtcm_gnt_i) ? 1'b0 :
+                                               dtcm_aw_pend_q;
+    assign dtcm_b_valid_d =
+        (dtcm_b_cnt_q == 2'd0) ? dtcm_w_fire :
+        (dtcm_b_cnt_q == 2'd1) ? (dtcm_w_fire || !dtcm_b_retire) :
+                                 1'b1;
+    assign dtcm_busy_d    = dtcm_r_pending_d || dtcm_b_valid_d || dtcm_aw_pend_d;
+    assign dtcm_w_bid_in  = dtcm_aw_pend_q ? dtcm_aw_id_q : S_AXI_AWID;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -478,7 +507,7 @@ module lsu_dtcm_router #(
                 dtcm_rid_q <= S_AXI_ARID;
             end
 
-            // 2 项移位队头 DTCM 读响应 skid 队列
+            // 2 项移位队头 DTCM 读响应 skid 队列（吸收上游 RREADY 反压）
             case (dtcm_skid_cnt_q)
                 2'd0: begin
                     if (dtcm_rvalid_i && !S_AXI_RREADY) begin
@@ -529,7 +558,7 @@ module lsu_dtcm_router #(
                 dtcm_aw_pend_q <= 1'b0;
             end
 
-            // 2 项移位队头 DTCM B 响应队列
+            // 2 项移位队头 DTCM B 响应队列（解耦 BREADY 反压）
             case (dtcm_b_cnt_q)
                 2'd0: begin
                     if (dtcm_w_fire) begin
@@ -569,3 +598,5 @@ module lsu_dtcm_router #(
     end
 
 endmodule
+
+`default_nettype wire

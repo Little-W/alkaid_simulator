@@ -22,24 +22,37 @@
  SOFTWARE.
  */
 
-// 简单的两读一写存储，写端在时钟沿更新，两个读端始终异步返回各自地址的数据
-// 该模块不包含复位、读写地址相等时的旁路或厂商属性，使用方负责定义这些行为
-module gnrl_ram_2r1w_async #(
-    parameter int DATA_WIDTH = 32,
-    parameter int ADDR_WIDTH = 8,
-    parameter int DEPTH = (1 << ADDR_WIDTH)
-) (
-    input  wire                  clk,
-    input  wire                  write_enable_i,
-    input  wire [ADDR_WIDTH-1:0] write_addr_i,
-    input  wire [DATA_WIDTH-1:0] write_data_i,
-    input  wire [ADDR_WIDTH-1:0] read0_addr_i,
-    output wire [DATA_WIDTH-1:0] read0_data_o,
-    input  wire [ADDR_WIDTH-1:0] read1_addr_i,
-    output wire [DATA_WIDTH-1:0] read1_data_o
-);
-    reg [DATA_WIDTH-1:0] mem [0:DEPTH-1];
+`default_nettype none
 
+// ============================================================================
+// 模块名称：gnrl_ram_2r1w_async
+// 功能说明：两读一写异步读通用存储阵列
+//   1. 写端在时钟上升沿同步更新存储单元，两个读端组合异步返回各自地址的数据
+//   2. 不包含复位、读写同址旁路或厂商属性，上述策略由调用方按具体用途定义
+// ============================================================================
+module gnrl_ram_2r1w_async #(
+    parameter int DATA_WIDTH = 32,                // 数据位宽
+    parameter int ADDR_WIDTH = 8,                 // 地址位宽
+    parameter int DEPTH      = (1 << ADDR_WIDTH)  // 存储深度
+) (
+    input  wire                  clk,             // 系统时钟
+    input  wire                  write_enable_i,  // 写使能
+    input  wire [ADDR_WIDTH-1:0] write_addr_i,    // 写地址
+    input  wire [DATA_WIDTH-1:0] write_data_i,    // 写数据
+    input  wire [ADDR_WIDTH-1:0] read0_addr_i,    // 读端口 0 地址
+    output wire [DATA_WIDTH-1:0] read0_data_o,    // 读端口 0 异步输出数据
+    input  wire [ADDR_WIDTH-1:0] read1_addr_i,    // 读端口 1 地址
+    output wire [DATA_WIDTH-1:0] read1_data_o     // 读端口 1 异步输出数据
+);
+
+    // ========================================================================
+    // 1. 存储阵列定义（保持标准分布式 RAM 综合推断模板）
+    // ========================================================================
+    logic [DATA_WIDTH-1:0] mem [0:DEPTH-1];
+
+    // ========================================================================
+    // 2. 同步写与双端口异步读逻辑
+    // ========================================================================
     always_ff @(posedge clk) begin
         if (write_enable_i) begin
             mem[write_addr_i] <= write_data_i;
@@ -48,4 +61,7 @@ module gnrl_ram_2r1w_async #(
 
     assign read0_data_o = mem[read0_addr_i];
     assign read1_data_o = mem[read1_addr_i];
+
 endmodule
+
+`default_nettype wire

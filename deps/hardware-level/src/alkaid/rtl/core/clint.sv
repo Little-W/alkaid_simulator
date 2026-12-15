@@ -34,6 +34,8 @@
 //              异常入口跳转脉冲与目标 PC；
 //           3. 例化 clint_swi 提供 AXI4-Full 映射的 msip/mtime/mtimecmp 寄存器。
 // ============================================================================
+`default_nettype none
+
 module clint #(
     parameter int PIPELINE_STAGES = 5   // 流水线级数（3/4/5）
 ) (
@@ -520,3 +522,5 @@ module clint #(
     );
 
 endmodule
+
+`default_nettype wire
