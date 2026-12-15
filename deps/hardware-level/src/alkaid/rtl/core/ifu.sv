@@ -676,7 +676,7 @@ module ifu #(
             ) u_ifu_tcm_router (
                 .clk           (clk),
                 .rst_n         (rst_n),
-        
+
                 // 上游 AXI 从端（连接 u_ifu_axi_master）
                 .S_AXI_ARID    (ifu_arid),
                 .S_AXI_ARADDR  (ifu_araddr),
@@ -695,7 +695,7 @@ module ifu #(
                 .S_AXI_RLAST   (ifu_rlast),
                 .S_AXI_RVALID  (ifu_rvalid),
                 .S_AXI_RREADY  (ifu_rready),
-        
+
                 // 下游 AXI 主端（连接外部系统总线）
                 .M_AXI_ARID    (M_AXI_ARID),
                 .M_AXI_ARADDR  (M_AXI_ARADDR),
@@ -714,7 +714,7 @@ module ifu #(
                 .M_AXI_RLAST   (M_AXI_RLAST),
                 .M_AXI_RVALID  (M_AXI_RVALID),
                 .M_AXI_RREADY  (M_AXI_RREADY),
-        
+
                 // ITCM 直连只读接口
                 .itcm_req_o    (itcm_req_o),
                 .itcm_addr_o   (itcm_addr_o),
