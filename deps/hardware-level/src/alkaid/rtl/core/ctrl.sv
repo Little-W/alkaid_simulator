@@ -35,21 +35,21 @@
 module ctrl #(
     parameter int PIPELINE_STAGES = 5   // 流水线级数（3/4/5）
 ) (
-    input  logic                        clk,
-    input  logic                        rst_n,
+    input  wire                         clk,
+    input  wire                         rst_n,
 
     // EXU 提供的跳转重定向与执行级停顿请求
-    input  logic                        jump_flag_i,
-    input  logic [`INST_ADDR_WIDTH-1:0] jump_addr_i,
-    input  logic                        stall_flag_ex_i,
-    input  logic                        atom_opt_busy_i,    // 原子操作/记分牌忙信号
+    input  wire                         jump_flag_i,
+    input  wire  [`INST_ADDR_WIDTH-1:0] jump_addr_i,
+    input  wire                         stall_flag_ex_i,
+    input  wire                         atom_opt_busy_i,    // 原子操作/记分牌忙信号
 
     // CLINT 提供的异常/中断冲刷请求
-    input  logic                        flush_flag_clint_i,
+    input  wire                         flush_flag_clint_i,
 
     // HDU 与 IRS 提供的流水线停顿请求
-    input  logic                        stall_flag_hdu_i,
-    input  logic                        stall_flag_irs_i,
+    input  wire                         stall_flag_hdu_i,
+    input  wire                         stall_flag_irs_i,
 
     // 输出到各流水级的停顿与冲刷控制总线
     output logic [   `CU_BUS_WIDTH-1:0] stall_flag_o,

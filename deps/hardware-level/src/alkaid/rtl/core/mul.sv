@@ -46,19 +46,19 @@ module mul #(
     // P3 仅保留提交编号，WBU 从 HDU 编号表取得目的寄存器
     parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
-    input  logic                        clk,               // 系统时钟
-    input  logic                        rst_n,             // 低有效异步复位
+    input  wire                         clk,               // 系统时钟
+    input  wire                         rst_n,             // 低有效异步复位
 
     // 来自执行控制单元的输入
-    input  logic [ `REG_DATA_WIDTH-1:0] multiplicand_i,    // 被乘数
-    input  logic [ `REG_DATA_WIDTH-1:0] multiplier_i,      // 乘数
+    input  wire  [ `REG_DATA_WIDTH-1:0] multiplicand_i,    // 被乘数
+    input  wire  [ `REG_DATA_WIDTH-1:0] multiplier_i,      // 乘数
     // 宽松操作数捕获有效位：仅驱动快速 DSP 输入寄存器，避免宽操作数分类进入 DSP CE
-    input  logic                        operand_capture_i, // 快速通道操作数捕获使能
-    input  logic                        valid_in,          // 乘法请求有效
-    input  logic                        ctrl_ready_i,      // 写回端就绪信号
-    input  logic [                 3:0] op_i,              // 操作编码（MUL/MULH/MULHSU/MULHU/MULW）
-    input  logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,       // 目的寄存器地址
-    input  logic [`COMMIT_ID_WIDTH-1:0] commit_id_i,       // 提交编号
+    input  wire                         operand_capture_i, // 快速通道操作数捕获使能
+    input  wire                         valid_in,          // 乘法请求有效
+    input  wire                         ctrl_ready_i,      // 写回端就绪信号
+    input  wire  [                 3:0] op_i,              // 操作编码（MUL/MULH/MULHSU/MULHU/MULW）
+    input  wire  [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,       // 目的寄存器地址
+    input  wire  [`COMMIT_ID_WIDTH-1:0] commit_id_i,       // 提交编号
 
     // 输出到执行控制单元
     output logic [ `REG_DATA_WIDTH-1:0] result_o,          // 乘法结果

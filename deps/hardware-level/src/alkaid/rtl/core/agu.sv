@@ -37,9 +37,9 @@ module agu #(
     parameter bit ENABLE_MISALIGNED_DATA = 1'b0  // RV32 下是否允许硬件处理非对齐数据访问
 ) (
     // 译码与地址输入
-    input  logic                           op_mem,             // 当前指令为访存指令有效标志
-    input  logic [     `DECINFO_WIDTH-1:0] mem_info,           // 译码后的访存子操作控制位
-    input  logic [    `BUS_ADDR_WIDTH-1:0] mem_addr_i,         // ALU 计算得到的有效访存地址
+    input  wire                            op_mem,             // 当前指令为访存指令有效标志
+    input  wire  [     `DECINFO_WIDTH-1:0] mem_info,           // 译码后的访存子操作控制位
+    input  wire  [    `BUS_ADDR_WIDTH-1:0] mem_addr_i,         // ALU 计算得到的有效访存地址
 
     // 访存类型输出
     output logic                           mem_op_lb_o,        // LB 指令标志

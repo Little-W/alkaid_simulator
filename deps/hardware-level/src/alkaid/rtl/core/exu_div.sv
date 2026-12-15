@@ -36,27 +36,27 @@ module exu_div #(
     // P3 传输编号是区分 x0、刷新和编号复用的唯一有效依据，该配置中除法器无需保留重复目的寄存器
     parameter bit COMPACT_STAGE3_WADDR = 1'b0
 ) (
-    input  logic                        clk,                    // 系统时钟
-    input  logic                        rst_n,                  // 低有效异步复位
-    input  logic                        wb_ready,               // 写回级接收就绪信号
+    input  wire                         clk,                    // 系统时钟
+    input  wire                         rst_n,                  // 低有效异步复位
+    input  wire                         wb_ready,               // 写回级接收就绪信号
 
     // 指令与操作数输入
-    input  logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,            // 目的寄存器地址
-    input  logic [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,           // 源操作数 1（被除数）
-    input  logic [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,           // 源操作数 2（除数）
-    input  logic [`COMMIT_ID_WIDTH-1:0] commit_id_i,            // 提交编号
-    input  logic                        stage3_ticket_valid_i,  // P3 提交编号有效位
+    input  wire  [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,            // 目的寄存器地址
+    input  wire  [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,           // 源操作数 1（被除数）
+    input  wire  [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,           // 源操作数 2（除数）
+    input  wire  [`COMMIT_ID_WIDTH-1:0] commit_id_i,            // 提交编号
+    input  wire                         stage3_ticket_valid_i,  // P3 提交编号有效位
 
     // 译码控制输入
-    input  logic                        req_div_i,              // 除法请求有效
-    input  logic                        div_op_div_i,           // DIV 有符号除法
-    input  logic                        div_op_divu_i,          // DIVU 无符号除法
-    input  logic                        div_op_rem_i,           // REM 有符号取余
-    input  logic                        div_op_remu_i,          // REMU 无符号取余
-    input  logic                        div_op_word_i,          // RV64 字操作（DIVW/DIVUW/REMW/REMUW）
+    input  wire                         req_div_i,              // 除法请求有效
+    input  wire                         div_op_div_i,           // DIV 有符号除法
+    input  wire                         div_op_divu_i,          // DIVU 无符号除法
+    input  wire                         div_op_rem_i,           // REM 有符号取余
+    input  wire                         div_op_remu_i,          // REMU 无符号取余
+    input  wire                         div_op_word_i,          // RV64 字操作（DIVW/DIVUW/REMW/REMUW）
 
     // 中断信号
-    input  logic                        int_assert_i,           // 中断/异常屏蔽信号
+    input  wire                         int_assert_i,           // 中断/异常屏蔽信号
 
     // 流水线控制输出
     output logic                        div_stall_flag_o,       // 除法器忙碌停顿标志

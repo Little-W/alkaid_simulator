@@ -40,33 +40,33 @@ module exu_mul #(
     parameter bit     ENABLE_ZBC           = 1'b0, // 是否启用 Zbc 无进位乘法扩展
     parameter integer ZBC_CHUNK_BITS       = 16    // Zbc Horner 迭代每拍位宽（4/8/16）
 ) (
-    input  logic                        clk,                         // 系统时钟
-    input  logic                        rst_n,                       // 低有效异步复位
-    input  logic                        wb_ready,                    // 写回级接收就绪信号
+    input  wire                         clk,                         // 系统时钟
+    input  wire                         rst_n,                       // 低有效异步复位
+    input  wire                         wb_ready,                    // 写回级接收就绪信号
 
     // 指令与操作数输入
-    input  logic [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,                 // 目的寄存器地址
-    input  logic [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,                // 源操作数 1
-    input  logic [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,                // 源操作数 2
-    input  logic [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op1_i,     // 源操作数 1 旁路数据
-    input  logic [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op2_i,     // 源操作数 2 旁路数据
-    input  logic                        mul_pass_op1_i,              // 源操作数 1 旁路使能
-    input  logic                        mul_pass_op2_i,              // 源操作数 2 旁路使能
-    input  logic [`COMMIT_ID_WIDTH-1:0] commit_id_i,                 // 提交编号
-    input  logic                        stage3_ticket_valid_i,       // P3 提交编号有效位
+    input  wire  [ `REG_ADDR_WIDTH-1:0] reg_waddr_i,                 // 目的寄存器地址
+    input  wire  [ `REG_DATA_WIDTH-1:0] reg1_rdata_i,                // 源操作数 1
+    input  wire  [ `REG_DATA_WIDTH-1:0] reg2_rdata_i,                // 源操作数 2
+    input  wire  [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op1_i,     // 源操作数 1 旁路数据
+    input  wire  [ `REG_DATA_WIDTH-1:0] alu_result_bypass_op2_i,     // 源操作数 2 旁路数据
+    input  wire                         mul_pass_op1_i,              // 源操作数 1 旁路使能
+    input  wire                         mul_pass_op2_i,              // 源操作数 2 旁路使能
+    input  wire  [`COMMIT_ID_WIDTH-1:0] commit_id_i,                 // 提交编号
+    input  wire                         stage3_ticket_valid_i,       // P3 提交编号有效位
 
     // 译码控制输入
-    input  logic                        req_mul_i,                   // 乘法/Zbc 请求有效
-    input  logic                        mul_op_mul_i,                // MUL 指令标志
-    input  logic                        mul_op_mulh_i,               // MULH 指令标志
-    input  logic                        mul_op_mulhsu_i,             // MULHSU 指令标志
-    input  logic                        mul_op_mulhu_i,              // MULHU 指令标志
-    input  logic                        mul_op_clmul_i,              // CLMUL 指令标志
-    input  logic                        mul_op_clmulh_i,             // CLMULH 指令标志
-    input  logic                        mul_op_clmulr_i,             // CLMULR 指令标志
+    input  wire                         req_mul_i,                   // 乘法/Zbc 请求有效
+    input  wire                         mul_op_mul_i,                // MUL 指令标志
+    input  wire                         mul_op_mulh_i,               // MULH 指令标志
+    input  wire                         mul_op_mulhsu_i,             // MULHSU 指令标志
+    input  wire                         mul_op_mulhu_i,              // MULHU 指令标志
+    input  wire                         mul_op_clmul_i,              // CLMUL 指令标志
+    input  wire                         mul_op_clmulh_i,             // CLMULH 指令标志
+    input  wire                         mul_op_clmulr_i,             // CLMULR 指令标志
 
     // 中断屏蔽输入
-    input  logic                        int_assert_i,                // 中断/异常屏蔽信号
+    input  wire                         int_assert_i,                // 中断/异常屏蔽信号
 
     // 流水线控制输出
     output logic                        mul_stall_flag_o,            // 乘法器忙碌停顿标志

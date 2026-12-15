@@ -38,23 +38,23 @@
 module csr #(
     parameter bit ENABLE_RV64 = 1'b0  // RV64 模式使能（0: RV32 含高 32 位计数器；1: RV64 64 位单计数器）
 ) (
-    input  logic                           clk,             // 时钟信号
-    input  logic                           rst_n,           // 异步低有效复位
+    input  wire                            clk,             // 时钟信号
+    input  wire                            rst_n,           // 异步低有效复位
 
     // 来自 EXU/WBU 的 CSR 读写端口
-    input  logic                           we_i,            // EXU CSR 写使能
-    input  logic [`BUS_ADDR_WIDTH-1:0]     raddr_i,         // EXU CSR 读地址（低 12 位有效）
-    input  logic [`CSR_READ_SEL_WIDTH-1:0] rsel_i,          // 预译码 CSR 读选择编码
-    input  logic [`BUS_ADDR_WIDTH-1:0]     waddr_i,         // EXU CSR 写地址（低 12 位有效）
-    input  logic [`REG_DATA_WIDTH-1:0]     data_i,          // EXU CSR 写数据
+    input  wire                            we_i,            // EXU CSR 写使能
+    input  wire  [`BUS_ADDR_WIDTH-1:0]     raddr_i,         // EXU CSR 读地址（低 12 位有效）
+    input  wire  [`CSR_READ_SEL_WIDTH-1:0] rsel_i,          // 预译码 CSR 读选择编码
+    input  wire  [`BUS_ADDR_WIDTH-1:0]     waddr_i,         // EXU CSR 写地址（低 12 位有效）
+    input  wire  [`REG_DATA_WIDTH-1:0]     data_i,          // EXU CSR 写数据
 
     // 来自 CLINT 的异常处理 CSR 写端口（CLINT 仅写 mepc/mstatus/mtval/mcause）
-    input  logic                           clint_we_i,      // CLINT CSR 写使能
-    input  logic [`BUS_ADDR_WIDTH-1:0]     clint_raddr_i,   // CLINT CSR 读地址（保留接口，当前未使用）
-    input  logic [`BUS_ADDR_WIDTH-1:0]     clint_waddr_i,   // CLINT CSR 写地址（低 12 位有效）
-    input  logic [`REG_DATA_WIDTH-1:0]     clint_data_i,    // CLINT CSR 写数据
+    input  wire                            clint_we_i,      // CLINT CSR 写使能
+    input  wire  [`BUS_ADDR_WIDTH-1:0]     clint_raddr_i,   // CLINT CSR 读地址（保留接口，当前未使用）
+    input  wire  [`BUS_ADDR_WIDTH-1:0]     clint_waddr_i,   // CLINT CSR 写地址（低 12 位有效）
+    input  wire  [`REG_DATA_WIDTH-1:0]     clint_data_i,    // CLINT CSR 写数据
 
-    input  logic                           inst_valid_i,    // 指令退休有效脉冲（驱动 minstret 递增）
+    input  wire                            inst_valid_i,    // 指令退休有效脉冲（驱动 minstret 递增）
 
     // 输出到 CLINT 的 CSR 状态直连端口
     output logic [`REG_DATA_WIDTH-1:0]     clint_data_o,    // CLINT CSR 读数据（CLINT 直读专用端口，恒为 0）

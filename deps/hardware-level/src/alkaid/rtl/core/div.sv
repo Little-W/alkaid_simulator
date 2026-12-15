@@ -36,14 +36,14 @@
 `default_nettype none
 
 module div (
-    input  logic                       clk,          // 系统时钟
-    input  logic                       rst_n,        // 低有效异步复位
+    input  wire                        clk,          // 系统时钟
+    input  wire                        rst_n,        // 低有效异步复位
 
-    input  logic [`REG_DATA_WIDTH-1:0] dividend_i,   // 被除数输入
-    input  logic [`REG_DATA_WIDTH-1:0] divisor_i,    // 除数输入
-    input  logic                       start_i,      // 启动除法运算请求
-    input  logic                       ctrl_ready_i, // 下游写回接收就绪
-    input  logic [                4:0] op_i,         // 操作编码：{word, remu, rem, divu, div}
+    input  wire  [`REG_DATA_WIDTH-1:0] dividend_i,   // 被除数输入
+    input  wire  [`REG_DATA_WIDTH-1:0] divisor_i,    // 除数输入
+    input  wire                        start_i,      // 启动除法运算请求
+    input  wire                        ctrl_ready_i, // 下游写回接收就绪
+    input  wire  [                4:0] op_i,         // 操作编码：{word, remu, rem, divu, div}
 
     output logic [`REG_DATA_WIDTH-1:0] result_o,     // 商或余数结果输出
     output logic                       busy_o,       // 除法器忙碌标志

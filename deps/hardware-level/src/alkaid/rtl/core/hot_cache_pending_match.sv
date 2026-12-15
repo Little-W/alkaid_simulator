@@ -39,23 +39,23 @@ module hot_cache_pending_match #(
     parameter int WAYS      = 1   // 路数（支持 1 路直映或 2 路组相联）
 ) (
     // 查找请求输入
-    input  logic                 lookup_cacheable_i,  // 当前查找地址属于可缓存 DTCM 区间
-    input  logic [IDX_WIDTH-1:0] lookup_idx_i,        // 查找组索引
-    input  logic [TAG_WIDTH-1:0] lookup_tag_i,        // 查找标签
+    input  wire                  lookup_cacheable_i,  // 当前查找地址属于可缓存 DTCM 区间
+    input  wire  [IDX_WIDTH-1:0] lookup_idx_i,        // 查找组索引
+    input  wire  [TAG_WIDTH-1:0] lookup_tag_i,        // 查找标签
 
     // 标签目录 RAM 读出的已存条目
-    input  logic                 stored_valid0_i,     // Way 0 已存有效位
-    input  logic [TAG_WIDTH-1:0] stored_tag0_i,       // Way 0 已存标签
-    input  logic                 stored_valid1_i,     // Way 1 已存有效位（双路有效）
-    input  logic [TAG_WIDTH-1:0] stored_tag1_i,       // Way 1 已存标签（双路有效）
+    input  wire                  stored_valid0_i,     // Way 0 已存有效位
+    input  wire  [TAG_WIDTH-1:0] stored_tag0_i,       // Way 0 已存标签
+    input  wire                  stored_valid1_i,     // Way 1 已存有效位（双路有效）
+    input  wire  [TAG_WIDTH-1:0] stored_tag1_i,       // Way 1 已存标签（双路有效）
 
     // 尚未写入目录 RAM 的挂起更新信息
-    input  logic                 pending_valid_i,     // 存在挂起目录更新
-    input  logic                 pending_clear_i,     // 挂起更新为失效/清除操作
-    input  logic                 pending_full_i,      // 挂起清除作用于整表
-    input  logic [IDX_WIDTH-1:0] pending_idx_i,       // 挂起更新组索引
-    input  logic [TAG_WIDTH-1:0] pending_tag_i,       // 挂起更新标签
-    input  logic                 pending_way_i,       // 挂起更新目标路号（双路有效）
+    input  wire                  pending_valid_i,     // 存在挂起目录更新
+    input  wire                  pending_clear_i,     // 挂起更新为失效/清除操作
+    input  wire                  pending_full_i,      // 挂起清除作用于整表
+    input  wire  [IDX_WIDTH-1:0] pending_idx_i,       // 挂起更新组索引
+    input  wire  [TAG_WIDTH-1:0] pending_tag_i,       // 挂起更新标签
+    input  wire                  pending_way_i,       // 挂起更新目标路号（双路有效）
 
     // 旁路修正后的各路命中输出
     output logic                 match0_o,            // Way 0 最终命中标志

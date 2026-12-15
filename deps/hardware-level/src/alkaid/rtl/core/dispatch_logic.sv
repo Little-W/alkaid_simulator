@@ -44,19 +44,19 @@ module dispatch_logic #(
     parameter bit USE_PRECOMP_MEM_ADDR   = 1'b0,  // 外部预计算访存地址使能
     parameter bit USE_SPLIT_ADDR_ADDERS  = 1'b0   // 访存/分支地址加法器拆分使能
 ) (
-    input  logic [`DECINFO_WIDTH-1:0]      dec_info_bus_i,          // 译码信息总线
-    input  logic                           op_alu_i,                // ALU 类别使能
-    input  logic                           op_bjp_i,                // 分支/跳转类别使能
-    input  logic                           op_muldiv_i,             // 乘除类别使能
-    input  logic                           op_csr_i,                // CSR 类别使能
-    input  logic                           op_mem_i,                // 访存类别使能
-    input  logic                           op_sys_i,                // 系统指令类别使能
-    input  logic [`REG_DATA_WIDTH-1:0]     dec_imm_i,               // 译码立即数
-    input  logic [`INST_ADDR_WIDTH-1:0]    dec_pc_i,                // 当前指令 PC
-    input  logic [`INST_ADDR_WIDTH-1:0]    bjp_addr_precomputed_i,  // 预计算分支目标地址（增强 BPU）
-    input  logic [`REG_DATA_WIDTH-1:0]     rs1_rdata_i,             // rs1 读数据（保留端口）
-    input  logic [`BUS_ADDR_WIDTH-1:0]     mem_rs1_rdata_i,         // 访存基址 rs1 数据
-    input  logic [`BUS_ADDR_WIDTH-1:0]     mem_addr_precomputed_i,  // 预计算访存地址（增强 BPU）
+    input  wire  [`DECINFO_WIDTH-1:0]      dec_info_bus_i,          // 译码信息总线
+    input  wire                            op_alu_i,                // ALU 类别使能
+    input  wire                            op_bjp_i,                // 分支/跳转类别使能
+    input  wire                            op_muldiv_i,             // 乘除类别使能
+    input  wire                            op_csr_i,                // CSR 类别使能
+    input  wire                            op_mem_i,                // 访存类别使能
+    input  wire                            op_sys_i,                // 系统指令类别使能
+    input  wire  [`REG_DATA_WIDTH-1:0]     dec_imm_i,               // 译码立即数
+    input  wire  [`INST_ADDR_WIDTH-1:0]    dec_pc_i,                // 当前指令 PC
+    input  wire  [`INST_ADDR_WIDTH-1:0]    bjp_addr_precomputed_i,  // 预计算分支目标地址（增强 BPU）
+    input  wire  [`REG_DATA_WIDTH-1:0]     rs1_rdata_i,             // rs1 读数据（保留端口）
+    input  wire  [`BUS_ADDR_WIDTH-1:0]     mem_rs1_rdata_i,         // 访存基址 rs1 数据
+    input  wire  [`BUS_ADDR_WIDTH-1:0]     mem_addr_precomputed_i,  // 预计算访存地址（增强 BPU）
 
     // ALU 请求及运算编码输出
     output logic                           req_alu_o,
