@@ -49,7 +49,8 @@ module exu #(
     parameter bit ENABLE_PROFILE4_ALU_BRANCH_COMPARE = 1'b0,
     parameter int BPU_GHR_BITS           = 2,
     parameter bit ENABLE_SUPERVISOR      = `HAS_SUPERVISOR,
-    parameter bit ENABLE_MMU_SV39        = 1'b0
+    parameter bit ENABLE_MMU_SV39        = 1'b0,
+    parameter bit ENABLE_MULW_FAST_PATH = `HAS_MULW_FAST_PATH
 ) (
     input wire clk,
     input wire rst_n,
@@ -1042,8 +1043,9 @@ module exu #(
         .AREA_OPT(!ENABLE_LSU_HOT_CACHE),
         // P3 保留正常寄存的 EX 到 WBU 结果位置，但不需要 RV32 迭代控制状态机
         .SINGLE_CYCLE_RV32(STAGE3_INTERLOCKED && !ENABLE_RV64),
-        .COMPACT_STAGE3_WADDR(STAGE3_INTERLOCKED),
-        .ENABLE_ZBC          (ENABLE_ZBC)
+        .COMPACT_STAGE3_WADDR (STAGE3_INTERLOCKED),
+        .ENABLE_ZBC           (ENABLE_ZBC),
+        .ENABLE_MULW_FAST_PATH(ENABLE_MULW_FAST_PATH)
     ) u_mul (
         .clk                    (clk),
         .rst_n                  (rst_n),

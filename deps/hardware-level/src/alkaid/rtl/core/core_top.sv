@@ -75,7 +75,19 @@ module core_top #(
     parameter bit ENABLE_SUPERVISOR      = `HAS_SUPERVISOR,
     parameter bit ENABLE_MMU_SV39        = `HAS_MMU_SV39,
     parameter int ENABLE_TLB_COALESCING  = `ENABLE_TLB_COALESCING,
-    parameter bit ENABLE_CORE_L1_CACHE   = 1'b1
+    parameter int MMU_L1_ITLB_ENTRIES    = `MMU_L1_ITLB_ENTRIES,
+    parameter int MMU_L1_DTLB_ENTRIES    = `MMU_L1_DTLB_ENTRIES,
+    parameter int MMU_L2_STLB_SETS       = `MMU_L2_STLB_SETS,
+    parameter int MMU_L2_STLB_WAYS       = `MMU_L2_STLB_WAYS,
+    parameter int MMU_L2_SUPER_ENTRIES   = `MMU_L2_SUPER_ENTRIES,
+    parameter bit MMU_REGISTER_DTLB_RESP = `MMU_REGISTER_DTLB_RESP,
+    parameter bit ENABLE_CORE_L1_CACHE   = `HAS_CORE_L1_CACHE,
+    parameter int CORE_ICACHE_NUM_SETS   = `CORE_ICACHE_NUM_SETS,
+    parameter int CORE_ICACHE_LINE_WORDS = `CORE_ICACHE_LINE_WORDS,
+    parameter int CORE_DCACHE_NUM_SETS   = `CORE_DCACHE_NUM_SETS,
+    parameter int CORE_DCACHE_LINE_WORDS = `CORE_DCACHE_LINE_WORDS,
+    parameter int CORE_DCACHE_WBUF_DEPTH = `CORE_DCACHE_WBUF_DEPTH,
+    parameter bit ENABLE_MULW_FAST_PATH  = `HAS_MULW_FAST_PATH
 ) (
 
     input  wire                             clk,
@@ -1417,8 +1429,8 @@ module core_top #(
                 .DATA_WIDTH       (`BUS_DATA_WIDTH),
                 .CACHE_BASE_ADDR  (`DDR_LINUX_BASE_ADDR),
                 .CACHE_ADDR_WIDTH (`DDR_LINUX_ADDR_WIDTH),
-                .NUM_SETS         (256),
-                .LINE_WORDS       (4)
+                .NUM_SETS         (CORE_ICACHE_NUM_SETS),
+                .LINE_WORDS       (CORE_ICACHE_LINE_WORDS)
             ) u_core_icache (
                 .clk           (clk),
                 .rst_n         (rst_n),
@@ -1963,7 +1975,8 @@ module core_top #(
         // 条件分支的既有吞吐；P3 的互锁配置已在 EXU 内固定选择共享实现
         .ENABLE_PROFILE4_ALU_BRANCH_COMPARE(PIPELINE_STAGES == 4),
         .ENABLE_SUPERVISOR     (ENABLE_SUPERVISOR),
-        .ENABLE_MMU_SV39       (MMU_EN)
+        .ENABLE_MMU_SV39       (MMU_EN),
+        .ENABLE_MULW_FAST_PATH   (ENABLE_MULW_FAST_PATH)
     ) u_exu (
         .clk(clk),
         .rst_n(rst_n),
@@ -2290,9 +2303,9 @@ module core_top #(
                     .DATA_WIDTH       (`BUS_DATA_WIDTH),
                     .CACHE_BASE_ADDR  (`DDR_LINUX_BASE_ADDR),
                     .CACHE_ADDR_WIDTH (`DDR_LINUX_ADDR_WIDTH),
-                    .NUM_SETS         (256),
-                    .LINE_WORDS       (4),
-                    .WBUF_DEPTH       (4)
+                    .NUM_SETS         (CORE_DCACHE_NUM_SETS),
+                    .LINE_WORDS       (CORE_DCACHE_LINE_WORDS),
+                    .WBUF_DEPTH       (CORE_DCACHE_WBUF_DEPTH)
                 ) u_core_dcache (
                     .clk           (clk),
                     .rst_n         (rst_n),
@@ -2683,12 +2696,15 @@ module core_top #(
 
             mmu_top #(
                 .ENABLE_TLB_COALESCING (ENABLE_TLB_COALESCING),
-                .L1_ITLB_ENTRIES       (8),
-                .L1_DTLB_ENTRIES       (8),
-                .L2_SUPER_ENTRIES      (4),
+                .L1_ITLB_ENTRIES       (MMU_L1_ITLB_ENTRIES),
+                .L1_DTLB_ENTRIES       (MMU_L1_DTLB_ENTRIES),
+                .L2_STLB_SETS          (MMU_L2_STLB_SETS),
+                .L2_STLB_WAYS          (MMU_L2_STLB_WAYS),
+                .L2_SUPER_ENTRIES      (MMU_L2_SUPER_ENTRIES),
                 .AXI_ID_WIDTH          (`BUS_ID_WIDTH),
                 .AXI_ADDR_WIDTH        (`BUS_ADDR_WIDTH),
-                .AXI_DATA_WIDTH        (`BUS_DATA_WIDTH)
+                .AXI_DATA_WIDTH        (`BUS_DATA_WIDTH),
+                .REGISTER_DTLB_RESP    (MMU_REGISTER_DTLB_RESP)
             ) u_mmu_top (
                 .clk                    (clk),
                 .rst_n                  (rst_n),

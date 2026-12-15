@@ -38,7 +38,8 @@ module exu_mul #(
     parameter bit     SINGLE_CYCLE_RV32    = 1'b0, // P3 RV32 单拍寄存乘法模式
     parameter bit     COMPACT_STAGE3_WADDR = 1'b0, // P3 紧凑地址配置（由 HDU 维护 rd）
     parameter bit     ENABLE_ZBC           = 1'b0, // 是否启用 Zbc 无进位乘法扩展
-    parameter integer ZBC_CHUNK_BITS       = 16    // Zbc Horner 迭代每拍位宽（4/8/16）
+    parameter integer ZBC_CHUNK_BITS       = 16,   // Zbc Horner 迭代每拍位宽（4/8/16）
+    parameter bit     ENABLE_MULW_FAST_PATH = `HAS_MULW_FAST_PATH // RV64 MULW 单周期快速通道
 ) (
     input  wire                         clk,                         // 系统时钟
     input  wire                         rst_n,                       // 低有效异步复位
@@ -612,9 +613,10 @@ module exu_mul #(
 
     // 例化底层乘法器
     mul #(
-        .AREA_OPT            (AREA_OPT),
-        .SINGLE_CYCLE_RV32   (SINGLE_CYCLE_RV32),
-        .COMPACT_STAGE3_WADDR(COMPACT_STAGE3_WADDR)
+        .AREA_OPT             (AREA_OPT),
+        .SINGLE_CYCLE_RV32    (SINGLE_CYCLE_RV32),
+        .COMPACT_STAGE3_WADDR (COMPACT_STAGE3_WADDR),
+        .ENABLE_MULW_FAST_PATH(ENABLE_MULW_FAST_PATH)
     ) u_mul (
         .clk              (clk),
         .rst_n            (rst_n),

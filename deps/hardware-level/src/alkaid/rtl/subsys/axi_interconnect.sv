@@ -555,8 +555,8 @@ module axi_interconnect #(
     localparam logic [C_AXI_ADDR_WIDTH-1:0] SRAM_BASE_ADDR_L = C_AXI_ADDR_WIDTH'(32'h8000_0000);
 `endif
 
-`ifdef ALKAID_ENABLE_LINUX_SOC
-    localparam int unsigned SRAM_ADDR_WIDTH_L = `DDR_LINUX_ADDR_WIDTH;
+`ifdef HAS_LINUX_SOC
+    localparam int unsigned SRAM_ADDR_WIDTH_L = (`HAS_LINUX_SOC) ? `DDR_LINUX_ADDR_WIDTH : `SRAM_ADDR_WIDTH;
 `elsif SRAM_ADDR_WIDTH
     localparam int unsigned SRAM_ADDR_WIDTH_L = `SRAM_ADDR_WIDTH;
 `else

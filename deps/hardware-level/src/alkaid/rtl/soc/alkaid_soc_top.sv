@@ -34,7 +34,20 @@ module alkaid_soc_top #(
     parameter bit ENABLE_RV64            = `IS_RV64,
     parameter bit ENABLE_SUPERVISOR      = `HAS_SUPERVISOR,
     parameter bit ENABLE_MMU_SV39        = `HAS_MMU_SV39,
-    parameter bit ENABLE_TLB_COALESCING  = `ENABLE_TLB_COALESCING,
+    parameter int ENABLE_TLB_COALESCING  = `ENABLE_TLB_COALESCING,
+    parameter int MMU_L1_ITLB_ENTRIES    = `MMU_L1_ITLB_ENTRIES,
+    parameter int MMU_L1_DTLB_ENTRIES    = `MMU_L1_DTLB_ENTRIES,
+    parameter int MMU_L2_STLB_SETS       = `MMU_L2_STLB_SETS,
+    parameter int MMU_L2_STLB_WAYS       = `MMU_L2_STLB_WAYS,
+    parameter int MMU_L2_SUPER_ENTRIES   = `MMU_L2_SUPER_ENTRIES,
+    parameter bit MMU_REGISTER_DTLB_RESP = `MMU_REGISTER_DTLB_RESP,
+    parameter bit ENABLE_CORE_L1_CACHE   = `HAS_CORE_L1_CACHE,
+    parameter int CORE_ICACHE_NUM_SETS   = `CORE_ICACHE_NUM_SETS,
+    parameter int CORE_ICACHE_LINE_WORDS = `CORE_ICACHE_LINE_WORDS,
+    parameter int CORE_DCACHE_NUM_SETS   = `CORE_DCACHE_NUM_SETS,
+    parameter int CORE_DCACHE_LINE_WORDS = `CORE_DCACHE_LINE_WORDS,
+    parameter int CORE_DCACHE_WBUF_DEPTH = `CORE_DCACHE_WBUF_DEPTH,
+    parameter bit ENABLE_MULW_FAST_PATH  = `HAS_MULW_FAST_PATH,
     parameter int PIPELINE_STAGES        = `PIPELINE_STAGES,
     parameter bit ENABLE_ZBA             = `HAS_ZBA,
     parameter bit ENABLE_ZBB             = `HAS_ZBB,
@@ -1263,10 +1276,21 @@ module alkaid_soc_top #(
         .PIPELINE_STAGES       (PIPELINE_STAGES),
         .ENABLE_RV64           (ENABLE_RV64),
         .ENABLE_SUPERVISOR     (ENABLE_SUPERVISOR),
-`ifdef ALKAID_ENABLE_MMU_SV39
         .ENABLE_MMU_SV39       (ENABLE_MMU_SV39),
         .ENABLE_TLB_COALESCING (ENABLE_TLB_COALESCING),
-`endif
+        .MMU_L1_ITLB_ENTRIES   (MMU_L1_ITLB_ENTRIES),
+        .MMU_L1_DTLB_ENTRIES   (MMU_L1_DTLB_ENTRIES),
+        .MMU_L2_STLB_SETS      (MMU_L2_STLB_SETS),
+        .MMU_L2_STLB_WAYS      (MMU_L2_STLB_WAYS),
+        .MMU_L2_SUPER_ENTRIES  (MMU_L2_SUPER_ENTRIES),
+        .MMU_REGISTER_DTLB_RESP(MMU_REGISTER_DTLB_RESP),
+        .ENABLE_CORE_L1_CACHE  (ENABLE_CORE_L1_CACHE),
+        .CORE_ICACHE_NUM_SETS  (CORE_ICACHE_NUM_SETS),
+        .CORE_ICACHE_LINE_WORDS(CORE_ICACHE_LINE_WORDS),
+        .CORE_DCACHE_NUM_SETS  (CORE_DCACHE_NUM_SETS),
+        .CORE_DCACHE_LINE_WORDS(CORE_DCACHE_LINE_WORDS),
+        .CORE_DCACHE_WBUF_DEPTH(CORE_DCACHE_WBUF_DEPTH),
+        .ENABLE_MULW_FAST_PATH (ENABLE_MULW_FAST_PATH),
         .ENABLE_ZBA            (ENABLE_ZBA),
         .ENABLE_ZBB            (ENABLE_ZBB),
         .ENABLE_ZBS            (ENABLE_ZBS),
@@ -2595,17 +2619,6 @@ module alkaid_soc_top #(
         .S_AXI_RREADY (BOOTROM_AXI_RREADY)
     );
 
-`ifndef ALKAID_ENABLE_MMU_SV39
-    // 未启用 Sv39 MMU 时，将性能计数输出绑定为 0
-    assign perf_itlb_hit_o        = 1'b0;
-    assign perf_itlb_miss_o       = 1'b0;
-    assign perf_dtlb_hit_o        = 1'b0;
-    assign perf_dtlb_miss_o       = 1'b0;
-    assign perf_stlb_hit_o        = 1'b0;
-    assign perf_stlb_miss_o       = 1'b0;
-    assign perf_ptw_req_o         = 1'b0;
-    assign perf_coalesced_fills_o = 1'b0;
-`endif
 `else
     // u_sram 提供统一总线主 SRAM（0x8000_0000，256 KB）；伪双端口 RAM 支持并发读写
     gnrl_ram_pseudo_dual_axi #(

@@ -44,7 +44,9 @@ module mul #(
     // P3 在 RV32 下使用单拍寄存完整 33x33 有符号乘积
     parameter bit SINGLE_CYCLE_RV32    = 1'b0,
     // P3 仅保留提交编号，WBU 从 HDU 编号表取得目的寄存器
-    parameter bit COMPACT_STAGE3_WADDR = 1'b0
+    parameter bit COMPACT_STAGE3_WADDR = 1'b0,
+    // RV64 MULW 单周期快速 32x32 通道（1: 1 拍完成，裸机零回退；0: 复用 16x16 CSA 迭代以收敛纯 LUT6 150 MHz）
+    parameter bit ENABLE_MULW_FAST_PATH = `HAS_MULW_FAST_PATH
 ) (
     input  wire                         clk,               // 系统时钟
     input  wire                         rst_n,             // 低有效异步复位
@@ -281,11 +283,11 @@ module mul #(
             logic [             63:0] high64_signed;
             logic [             63:0] slow_result_next;
 
-            // MULW 统一复用迭代 16x16 乘法通路（已原生支持 op_word_q 符号扩展），
-            // 消除旁路输入直连 32x32 组合乘法器产生的 14 级 6-LUT 关键路径
-            assign fast_low_op       = 1'b0;
+            // RV64 MULW 快速 32x32 通道由 ENABLE_MULW_FAST_PATH 参数控制：
+            // 裸机默认使能（1 拍完成，与初始分支 0 周期偏差）；纯 LUT6 150 MHz Linux 目标默认关闭并复用 16x16 CSA 迭代通路
+            assign fast_low_op       = ENABLE_MULW_FAST_PATH && (op_i == 4'b0011);
             assign input_fire        = valid_in && ready_o;
-            assign fast_low_result   = 32'd0;
+            assign fast_low_result   = ENABLE_MULW_FAST_PATH ? low32_from_operands(multiplicand_i, multiplier_i) : 32'd0;
             // 16x16 无符号 Wallace/CSA 压缩树（仅做 6 级 3:2 压缩输出 {sum, carry}，
             // 将末级加法推迟到下一拍累加级与 col_sum_q 融合，两级均 <=8 级 6-LUT 且零周期开销）
             function automatic [63:0] mul16x16_csa_sc(input [15:0] a, input [15:0] b);
@@ -583,9 +585,6 @@ module mul #(
             logic signed [         16:0] multiplier_high_q;
             logic signed [         16:0] iter_multiplier_q;
             logic signed [         33:0] column_sum_q;
-            // 两拍拆分 17x17 部分积与 34 位累加，切断 RV32 乘法器 13 级 6-LUT 关键路径
-            logic                        iter_acc_phase_q;
-            logic signed [         33:0] iter_part_product_q;
 
             // 快速 17x17 低位通道与共享元数据寄存
             logic                        fast_valid_q;
@@ -687,16 +686,14 @@ module mul #(
                     csa34_add  = res;
                 end
             endfunction
-            assign column_sum_next   = $signed(csa34_add(iter_part_product_q, column_carry));
+            assign column_sum_next   = $signed(csa34_add(iter_part_product, column_carry));
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    state_q             <= ST_IDLE;
-                    valid_o             <= 1'b0;
-                    valid_nonzero_q     <= 1'b0;
-                    fast_valid_q        <= 1'b0;
-                    iter_acc_phase_q    <= 1'b0;
-                    iter_part_product_q <= 34'sd0;
+                    state_q         <= ST_IDLE;
+                    valid_o         <= 1'b0;
+                    valid_nonzero_q <= 1'b0;
+                    fast_valid_q    <= 1'b0;
                 end else begin
                     if (fast_stage_ready) begin
                         fast_valid_q <= fast_input_fire;
@@ -727,72 +724,46 @@ module mul #(
                                 multiplier_high_q   <= $signed({op_mulh && multiplier_i[31], multiplier_i[31:16]});
                                 iter_multiplier_q   <= $signed({1'b0, multiplier_i[15:0]});
                                 column_sum_q        <= 34'sd0;
-                                iter_acc_phase_q    <= 1'b0;
                                 state_q             <= (!fast_valid_q && ctrl_ready_i) ? ST_P00 : ST_WAIT;
                             end
                         end
 
                         ST_WAIT: begin
                             if (ctrl_ready_i) begin
-                                iter_acc_phase_q <= 1'b0;
-                                state_q          <= ST_P00;
+                                state_q <= ST_P00;
                             end
                         end
 
                         ST_P00: begin
-                            if (!iter_acc_phase_q) begin
-                                iter_part_product_q <= iter_part_product;
-                                iter_acc_phase_q    <= 1'b1;
-                            end else begin
-                                iter_acc_phase_q  <= 1'b0;
-                                column_sum_q      <= column_sum_next;
-                                result_o[15:0]    <= column_sum_next[15:0];
-                                iter_multiplier_q <= multiplier_high_q;
-                                state_q           <= ST_P01;
-                            end
+                            column_sum_q      <= column_sum_next;
+                            result_o[15:0]    <= column_sum_next[15:0];
+                            iter_multiplier_q <= multiplier_high_q;
+                            state_q           <= ST_P01;
                         end
 
                         ST_P01: begin
-                            if (!iter_acc_phase_q) begin
-                                iter_part_product_q <= iter_part_product;
-                                iter_acc_phase_q    <= 1'b1;
-                            end else begin
-                                iter_acc_phase_q    <= 1'b0;
-                                column_sum_q        <= column_sum_next;
-                                iter_multiplicand_q <= high_multiplicand_q;
-                                iter_multiplier_q   <= $signed({1'b0, multiplier_low_q});
-                                state_q             <= ST_P10;
-                            end
+                            column_sum_q        <= column_sum_next;
+                            iter_multiplicand_q <= high_multiplicand_q;
+                            iter_multiplier_q   <= $signed({1'b0, multiplier_low_q});
+                            state_q             <= ST_P10;
                         end
 
                         ST_P10: begin
-                            if (!iter_acc_phase_q) begin
-                                iter_part_product_q <= iter_part_product;
-                                iter_acc_phase_q    <= 1'b1;
-                            end else begin
-                                iter_acc_phase_q  <= 1'b0;
-                                column_sum_q      <= column_sum_next;
-                                result_o[31:16]   <= column_sum_next[15:0];
-                                iter_multiplier_q <= multiplier_high_q;
-                                state_q           <= ST_P11;
-                            end
+                            column_sum_q      <= column_sum_next;
+                            result_o[31:16]   <= column_sum_next[15:0];
+                            iter_multiplier_q <= multiplier_high_q;
+                            state_q           <= ST_P11;
                         end
 
                         ST_P11: begin
-                            if (!iter_acc_phase_q) begin
-                                iter_part_product_q <= iter_part_product;
-                                iter_acc_phase_q    <= 1'b1;
-                            end else begin
-                                iter_acc_phase_q <= 1'b0;
-                                if (high_result_q) begin
-                                    result_o <= column_sum_next[31:0];
-                                end
-                                reg_waddr_o     <= input_reg_waddr_q;
-                                commit_id_o     <= input_commit_id_q;
-                                valid_o         <= 1'b1;
-                                valid_nonzero_q <= input_reg_waddr_nonzero_q;
-                                state_q         <= ST_HOLD;
+                            if (high_result_q) begin
+                                result_o <= column_sum_next[31:0];
                             end
+                            reg_waddr_o     <= input_reg_waddr_q;
+                            commit_id_o     <= input_commit_id_q;
+                            valid_o         <= 1'b1;
+                            valid_nonzero_q <= input_reg_waddr_nonzero_q;
+                            state_q         <= ST_HOLD;
                         end
 
                         ST_HOLD: begin

@@ -68,7 +68,12 @@
 `endif
 `define HAS_A_RV64 (`IS_RV64 && `HAS_A)
 
-// S/U 特权级架构使能配置（0: 仅 M 模式裸机基线；1: 完整 M/S/U 特权级）
+// ============================================================================
+// 操作系统支持：M/S/U 特权级、Sv39 MMU、核内 L1 I/D-Cache 与 Linux SoC 平台配置
+// 全部支持在此文件中直接修改，亦可通过仿真/综合命令行 -DENABLE_*=... 或 -DALKAID_ENABLE_* 覆盖
+// ============================================================================
+
+// S/U 特权级架构与特权指令使能（0: 仅 M 模式裸机基线；1: 完整 M/S/U 特权级、异常委托、sret/sfence.vma、CSR 权限检查）
 `ifndef ENABLE_SUPERVISOR
 `define ENABLE_SUPERVISOR 0
 `endif
@@ -78,7 +83,7 @@
 `define HAS_SUPERVISOR (`ENABLE_SUPERVISOR != 0)
 `endif
 
-// Sv39 虚拟内存 MMU 使能配置（0: 关闭，裸机直通；1: 启用 L1/L2 多页并行合并 TLB + 硬件 PTW）
+// Sv39 虚拟内存 MMU 使能（0: 关闭，裸机直通；1: 启用 L1/L2 多页并行合并 TLB + 硬件 PTW，需配合 XLEN=64）
 `ifndef ENABLE_MMU_SV39
 `define ENABLE_MMU_SV39 0
 `endif
@@ -88,12 +93,65 @@
 `define HAS_MMU_SV39 (`ENABLE_MMU_SV39 != 0)
 `endif
 
-// 高通 Oryon 风格 4 页并行合并 TLB 开关（1: 启用 4 页合并 + L0 4-beat 突发填充；0: 传统单页模式用于 A/B 对比）
+// 4 页并行合并 TLB 开关（1: 启用 4 页合并 + L0 4-beat 突发填充；0: 传统单页模式用于 A/B 对比）
 `ifndef ENABLE_TLB_COALESCING
 `define ENABLE_TLB_COALESCING 1
 `endif
 
+// Sv39 MMU 内部 TLB 容量与 DTLB 打拍配置（默认 8/8/64x4/4 为 150 MHz 面积与时序收敛推荐值）
+`ifndef MMU_L1_ITLB_ENTRIES
+`define MMU_L1_ITLB_ENTRIES 8
+`endif
+`ifndef MMU_L1_DTLB_ENTRIES
+`define MMU_L1_DTLB_ENTRIES 8
+`endif
+`ifndef MMU_L2_STLB_SETS
+`define MMU_L2_STLB_SETS 64
+`endif
+`ifndef MMU_L2_STLB_WAYS
+`define MMU_L2_STLB_WAYS 4
+`endif
+`ifndef MMU_L2_SUPER_ENTRIES
+`define MMU_L2_SUPER_ENTRIES 4
+`endif
+`ifndef MMU_REGISTER_DTLB_RESP
+`define MMU_REGISTER_DTLB_RESP 1
+`endif
+
+// 核内 L1 I/D-Cache 使能与容量配置（仅在启用 RV64 + Sv39 MMU 时例化，用于加速外部 DDR 主存访问）
+`ifndef ENABLE_CORE_L1_CACHE
+`define ENABLE_CORE_L1_CACHE 1
+`endif
+`ifdef ALKAID_ENABLE_CORE_L1_CACHE
+`define HAS_CORE_L1_CACHE 1'b1
+`else
+`define HAS_CORE_L1_CACHE (`ENABLE_CORE_L1_CACHE != 0)
+`endif
+`ifndef CORE_ICACHE_NUM_SETS
+`define CORE_ICACHE_NUM_SETS 256
+`endif
+`ifndef CORE_ICACHE_LINE_WORDS
+`define CORE_ICACHE_LINE_WORDS 4
+`endif
+`ifndef CORE_DCACHE_NUM_SETS
+`define CORE_DCACHE_NUM_SETS 256
+`endif
+`ifndef CORE_DCACHE_LINE_WORDS
+`define CORE_DCACHE_LINE_WORDS 4
+`endif
+`ifndef CORE_DCACHE_WBUF_DEPTH
+`define CORE_DCACHE_WBUF_DEPTH 4
+`endif
+
+// RV64 MULW 单周期快速 32x32 通道使能（裸机默认 1 与初始分支 0 周期偏差；启用 Sv39 MMU 时默认 0 以收敛 150 MHz 纯 LUT6 时序，DSP48 目标可显式置 1）
+`ifndef ENABLE_MULW_FAST_PATH
+`define ENABLE_MULW_FAST_PATH (!(`HAS_MMU_SV39))
+`endif
+`define HAS_MULW_FAST_PATH (`ENABLE_MULW_FAST_PATH != 0)
+
 // Linux 最小 SoC 平台开关（0: 原裸机 ITCM/DTCM 地址映射；1: BootROM 0x10000 + CLINT + 4MB SiFive PLIC + NS16550A 0x10000000 + 128MB DRAM 0x80000000）
+// 如需在 config.svh 中直接启用完整 Linux SoC（含顶层仿真串口与性能计数端口），取消下一行注释即可：
+// `define ALKAID_ENABLE_LINUX_SOC
 `ifndef ENABLE_LINUX_SOC
 `define ENABLE_LINUX_SOC 0
 `endif
@@ -307,7 +365,9 @@
 `define DTCM_SIZE (32'h1 << `DTCM_ADDR_WIDTH)           // DTCM大小
 `define SRAM_BASE_ADDR `ALKAID_ADDR_WIDTH'h8000_0000    // 统一总线SRAM基地址
 `define SRAM_SIZE (32'h1 << `SRAM_ADDR_WIDTH)           // 统一总线SRAM大小
-`define DDR_LINUX_ADDR_WIDTH 27                         // Linux 主存 DRAM 地址宽度：128MB (0x8000_0000..0x87FF_FFFF)
+`ifndef DDR_LINUX_ADDR_WIDTH
+`define DDR_LINUX_ADDR_WIDTH 27                         // Linux 主存 DRAM 地址宽度：默认 27 位对应 128MB (0x8000_0000..0x87FF_FFFF)
+`endif
 `define DDR_LINUX_BASE_ADDR `ALKAID_ADDR_WIDTH'h8000_0000 // Linux 主存 DRAM 基地址
 `define DDR_LINUX_SIZE (32'h1 << `DDR_LINUX_ADDR_WIDTH)
 
@@ -315,22 +375,16 @@
 `define PC_RESET_BOOTROM `BOOTROM_BASE_ADDR // 从BootROM启动时的复位PC
 `define PC_RESET_ITCM    `ITCM_BASE_ADDR    // 从ITCM启动时的复位PC
 `ifndef PC_RESET_ADDR
-`ifdef ALKAID_ENABLE_LINUX_SOC
-`define PC_RESET_ADDR    `PC_RESET_BOOTROM  // Linux SoC 从 Mini BootROM 启动
-`else
-`define PC_RESET_ADDR    `PC_RESET_ITCM     // 默认复位PC（兼容旧宏）
-`endif
+`define PC_RESET_ADDR    ((`HAS_LINUX_SOC) ? `PC_RESET_BOOTROM : `PC_RESET_ITCM)
 `endif
 
 // APB地址配置
 `define APB_ADDR_WIDTH 20  // APB地址宽度，20位
 `ifndef APB_BASE_ADDR
-`ifdef ALKAID_ENABLE_LINUX_SOC
-`define APB_BASE_ADDR 32'h1000_0000          // Linux SoC APB/UART0 基地址（与 QEMU virt 一致，避开 128MB DRAM）
-`elsif JYD_PLATFORM
-`define APB_BASE_ADDR 32'h8020_0000          // JYD平台外设基地址
+`ifdef JYD_PLATFORM
+`define APB_BASE_ADDR ((`HAS_LINUX_SOC) ? 32'h1000_0000 : 32'h8020_0000)
 `else
-`define APB_BASE_ADDR 32'h8400_0000          // APB基地址
+`define APB_BASE_ADDR ((`HAS_LINUX_SOC) ? 32'h1000_0000 : 32'h8400_0000)
 `endif
 `endif
 `define APB_SIZE (1 << `APB_ADDR_WIDTH)      // APB大小
@@ -341,11 +395,9 @@
 `define CLINT_BASE_ADDR 32'h0200_0000        // CLINT基地址
 `define CLINT_SIZE (1 << `CLINT_ADDR_WIDTH)  // CLINT大小：64KB
 
-// PLIC地址配置
-`ifdef ALKAID_ENABLE_LINUX_SOC
-`define PLIC_ADDR_WIDTH 22   // Linux SoC SiFive PLIC 地址宽度：4MB (含 Context 0/1 0x200000/0x201000)
-`else
-`define PLIC_ADDR_WIDTH 16   // PLIC地址宽度，16位
+// PLIC地址配置（Linux SoC 4MB 含 Context 0/1 0x200000/0x201000；裸机默认 64KB）
+`ifndef PLIC_ADDR_WIDTH
+`define PLIC_ADDR_WIDTH ((`HAS_LINUX_SOC) ? 22 : 16)
 `endif
 `define PLIC_BASE_ADDR 32'h0C00_0000         // PLIC基地址
 `define PLIC_SIZE (1 << `PLIC_ADDR_WIDTH)    // PLIC大小：64KB

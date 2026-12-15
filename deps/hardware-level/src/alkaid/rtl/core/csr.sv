@@ -166,8 +166,8 @@ module csr #(
     logic [2:0]                 mcountinhibit_bits;  // mcountinhibit 有效位 [2:0]
 
     // 只读常量 CSR（SUP_EN=1 时自动置位 misa.S 与 misa.U）
-    localparam logic MISA_S_BIT = SUP_EN ? 1'b1 : `MISA_S_SUPPORT;
-    localparam logic MISA_U_BIT = SUP_EN ? 1'b1 : `MISA_U_SUPPORT;
+    localparam logic MISA_S_BIT = SUP_EN ? 1'b1 : 1'b0;
+    localparam logic MISA_U_BIT = SUP_EN ? 1'b1 : 1'b0;
     localparam logic [`REG_DATA_WIDTH-1:0] MISA_VAL = {
         `MISA_MXL,
         {(`REG_DATA_WIDTH - 28){1'b0}},
