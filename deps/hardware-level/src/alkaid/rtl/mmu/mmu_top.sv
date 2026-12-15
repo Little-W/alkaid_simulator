@@ -493,7 +493,11 @@ module mmu_top #(
     // IFU / LSU 组合响应生成（扁平并行逻辑，消除 6 级串联 if-else 深度）
     // ------------------------------------------------------------------------
     logic        sfence_block;
-    assign sfence_block = stlb_sfence_busy || sfence_valid_i;
+    logic        lsu_sfence_block;
+    assign sfence_block     = stlb_sfence_busy || sfence_valid_i;
+    // LSU 侧在 EXU 发射 sfence.vma 当拍与 req_mem_i 互斥，仅由纯 FF 寄存器 stlb_sfence_busy 阻断，
+    // 彻底切断 lsu_mem_inflight_busy -> sfence_valid_i -> lsu_resp_fault_o -> exu_lsu 组合路径
+    assign lsu_sfence_block = stlb_sfence_busy;
 
     logic        ifu_trans_active;
     logic        ifu_page_fault;
@@ -619,7 +623,7 @@ module mmu_top #(
     logic [3:0]  lsu_resp_cause_comb;
     logic        lsu_stall_comb;
 
-    assign lsu_trans_active    = lsu_req_valid_i && !sfence_block && lsu_trans_en;
+    assign lsu_trans_active    = lsu_req_valid_i && !lsu_sfence_block && lsu_trans_en;
     assign lsu_page_fault      = lsu_trans_active && (!lsu_va_canon || (dtlb_hit && !lsu_perm_ok));
     assign lsu_ptw_fault_act   = lsu_trans_active && lsu_va_canon && !dtlb_hit && ptw_fault_lsu;
 
@@ -655,17 +659,17 @@ module mmu_top #(
                 end
             end
 
-            assign lsu_resp_valid_comb = lsu_req_valid_i && !sfence_block &&
+            assign lsu_resp_valid_comb = lsu_req_valid_i && !lsu_sfence_block &&
                                          (!lsu_trans_en || dtlb_resp_valid_q);
             assign lsu_resp_pa_comb    = {
                 (lsu_trans_en ? {8'd0, dtlb_resp_ppn_q} : lsu_req_va_i[63:12]),
                 lsu_req_va_i[11:0]
             };
-            assign lsu_resp_fault_comb = lsu_req_valid_i && !sfence_block &&
+            assign lsu_resp_fault_comb = lsu_req_valid_i && !lsu_sfence_block &&
                                          lsu_trans_en && dtlb_resp_valid_q && dtlb_resp_fault_q;
             assign lsu_resp_cause_comb = lsu_resp_fault_comb ? dtlb_resp_cause_q : 4'd0;
             assign lsu_stall_comb      = lsu_req_valid_i &&
-                                         (sfence_block || (lsu_trans_en && !dtlb_resp_valid_q));
+                                         (lsu_sfence_block || (lsu_trans_en && !dtlb_resp_valid_q));
         end else begin : gen_comb_dtlb_resp
             logic unused_lsu_ex_hold;
             assign unused_lsu_ex_hold  = lsu_ex_hold_i ^ lsu_lookup_hit_or_fault;
@@ -673,7 +677,7 @@ module mmu_top #(
             assign dtlb_resp_ppn_q     = 44'd0;
             assign dtlb_resp_fault_q   = 1'b0;
             assign dtlb_resp_cause_q   = 4'd0;
-            assign lsu_resp_valid_comb = lsu_req_valid_i && !sfence_block &&
+            assign lsu_resp_valid_comb = lsu_req_valid_i && !lsu_sfence_block &&
                                          (!lsu_trans_en || !lsu_va_canon || dtlb_hit || ptw_fault_lsu);
             assign lsu_resp_pa_comb    = {
                 (lsu_trans_en ? {8'd0, dtlb_pa[55:12]} : lsu_req_va_i[63:12]),
@@ -683,7 +687,7 @@ module mmu_top #(
             assign lsu_resp_cause_comb = lsu_page_fault    ? mmu_pkg::page_fault_cause(lsu_req_acc_type_i) :
                                          lsu_ptw_fault_act ? ptw_resp_fault_cause : 4'd0;
             assign lsu_stall_comb      = lsu_req_valid_i &&
-                                         (sfence_block || (lsu_trans_en && lsu_va_canon && !dtlb_hit && !ptw_fault_lsu));
+                                         (lsu_sfence_block || (lsu_trans_en && lsu_va_canon && !dtlb_hit && !ptw_fault_lsu));
         end
     endgenerate
 

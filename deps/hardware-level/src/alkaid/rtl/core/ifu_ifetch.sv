@@ -209,14 +209,13 @@ module ifu_ifetch #(
         logic pc_hold_sel;
         logic [`INST_ADDR_WIDTH-1:0] pc_update_val;
 
-        if (ENABLE_BPU) begin : gen_bpu_predict_mux
-            assign predict_or_hold_pc =
-                predict_jump_flag_i ? predict_jump_addr_i : pc_next_seq;
-        end else begin : gen_no_bpu_predict_mux
-            assign predict_or_hold_pc = pc_next_seq;
-        end
-
         if (ENABLE_DIRECT_PREDICT) begin : gen_direct_predict_mux
+            if (ENABLE_BPU) begin : gen_bpu_predict_mux
+                assign predict_or_hold_pc =
+                    predict_jump_flag_i ? predict_jump_addr_i : pc_next_seq;
+            end else begin : gen_no_bpu_predict_mux
+                assign predict_or_hold_pc = pc_next_seq;
+            end
             assign direct_predict_accept =
                 direct_predict_flag_i &&
                 (!interrupt_jump_flag_i) &&
@@ -225,17 +224,25 @@ module ifu_ifetch #(
                 recovery_pc_select ? recovery_pc : predict_or_hold_pc;
             assign pc_update_val =
                 direct_predict_accept ? direct_predict_addr_i : normal_pc_nxt;
+            assign pc_hold_sel = !recovery_pc_select && !direct_predict_accept &&
+                                 !(ENABLE_BPU && predict_jump_flag_i) &&
+                                 (stall_pc_i || !axi_arready_i);
+            assign pc_nxt = pc_hold_sel ? pc_o : pc_update_val;
         end else begin : gen_no_direct_predict_mux
+            logic [`INST_ADDR_WIDTH-1:0] non_pred_pc;
+            logic                        take_bpu_predict;
             assign direct_predict_accept = 1'b0;
-            assign normal_pc_nxt =
-                recovery_pc_select ? recovery_pc : predict_or_hold_pc;
-            assign pc_update_val = normal_pc_nxt;
+            assign predict_or_hold_pc    = pc_next_seq;
+            assign normal_pc_nxt         = recovery_pc_select ? recovery_pc : pc_next_seq;
+            assign pc_update_val         = normal_pc_nxt;
+            assign pc_hold_sel           = !recovery_pc_select &&
+                                           !(ENABLE_BPU && predict_jump_flag_i) &&
+                                           (stall_pc_i || !axi_arready_i);
+            assign non_pred_pc = recovery_pc_select ? recovery_pc :
+                                 (stall_pc_i || !axi_arready_i) ? pc_o : pc_next_seq;
+            assign take_bpu_predict = ENABLE_BPU && !recovery_pc_select && predict_jump_flag_i;
+            assign pc_nxt = take_bpu_predict ? predict_jump_addr_i : non_pred_pc;
         end
-
-        assign pc_hold_sel = !recovery_pc_select && !direct_predict_accept &&
-                             !(ENABLE_BPU && predict_jump_flag_i) &&
-                             (stall_pc_i || !axi_arready_i);
-        assign pc_nxt = pc_hold_sel ? pc_o : pc_update_val;
     endgenerate
 
     assign pc_next_o       = pc_nxt;

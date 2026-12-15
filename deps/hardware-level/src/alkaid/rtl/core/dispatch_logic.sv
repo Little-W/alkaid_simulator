@@ -145,8 +145,12 @@ module dispatch_logic #(
     logic [`INST_ADDR_WIDTH-1:0] bjp_addr_sum;
 
     generate
-        if (ENABLE_BPU_ENHANCED || USE_PRECOMP_MEM_ADDR) begin : gen_precomputed_mem_addr
+        if (ENABLE_BPU_ENHANCED || (USE_PRECOMP_MEM_ADDR && !ENABLE_RV64)) begin : gen_precomputed_mem_addr
             assign mem_addr_sum = mem_addr_precomputed_i;
+            assign bjp_addr_sum = bjp_addr_precomputed_i;
+        end else if (USE_PRECOMP_MEM_ADDR && ENABLE_RV64) begin : gen_rv64_carry_mem_addr
+            // RV64 P5 使用原生进位链加法器（CARRY4）计算访存地址，规避外部纯 LUT6 前缀树的多级布线延迟
+            assign mem_addr_sum = mem_rs1_rdata_i + dec_imm_i[`BUS_ADDR_WIDTH-1:0];
             assign bjp_addr_sum = bjp_addr_precomputed_i;
         end else if (USE_SPLIT_ADDR_ADDERS) begin : gen_split_addr_adders
             // P5 分离访存地址加法器：采用 4-bit 进位选择 + Kogge-Stone 并行前缀进位树，

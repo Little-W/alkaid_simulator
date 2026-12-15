@@ -226,6 +226,7 @@ module core_dcache #(
     logic [ADDR_WIDTH-1:0]   bpw_addr_q;
     logic [2:0]              bpw_size_q;
     logic                    bpw_lock_q;
+    logic                    bpw_is_ddr_q;
     logic [2:0]              bpw_prot_q;
     logic [DATA_WIDTH-1:0]   bpw_data_q;
     logic [STRB_WIDTH-1:0]   bpw_strb_q;
@@ -276,6 +277,7 @@ module core_dcache #(
     // Stage 1 Load Hit (from synchronous BRAM tag_r0_q / tag_r1_q; feeds internal FFs only)
     wire [TAG_WIDTH-1:0]    s1_tag    = s1_addr_q[CACHE_ADDR_WIDTH-1:TAG_LSB];
     wire [INDEX_BITS-1:0]   s1_set    = s1_addr_q[TAG_LSB-1:LINE_BITS];
+    wire [INDEX_BITS-1:0]   bpw_set   = bpw_addr_q[TAG_LSB-1:LINE_BITS];
     wire [WORD_BITS-1:0]    s1_word   = s1_addr_q[LINE_BITS-1:BYTE_BITS];
     wire                    s1_hit_w0 = s1_is_ddr_q && !s1_lock_q && s1_v0_q && (tag_r0_q == s1_tag);
     wire                    s1_hit_w1 = s1_is_ddr_q && !s1_lock_q && s1_v1_q && (tag_r1_q == s1_tag);
@@ -486,6 +488,7 @@ module core_dcache #(
             bpw_addr_q     <= '0;
             bpw_size_q     <= 3'd3;
             bpw_lock_q     <= 1'b0;
+            bpw_is_ddr_q   <= 1'b0;
             bpw_prot_q     <= 3'd0;
             bpw_data_q     <= '0;
             bpw_strb_q     <= '0;
@@ -611,17 +614,14 @@ module core_dcache #(
                             end
                         end
                     end else if (launch_bypass_store) begin
-                        // MMIO or AMO/SC write: invalidate set if DDR AMO/SC, then bypass to M_AXI
-                        if (eff_aw_is_ddr && eff_aw_lock) begin
-                            valid_w0_q[eff_aw_set] <= 1'b0;
-                            valid_w1_q[eff_aw_set] <= 1'b0;
-                        end
+                        // MMIO 或 AMO/SC 写旁路：仅锁存请求，组失效延迟到 ST_BYPASS_W（由纯 FF 驱动 CE）
                         bpw_aw_sent_q <= 1'b0;
                         bpw_w_sent_q  <= 1'b0;
                         bpw_id_q      <= eff_aw_id;
                         bpw_addr_q    <= eff_aw_addr;
                         bpw_size_q    <= eff_aw_size;
                         bpw_lock_q    <= eff_aw_lock;
+                        bpw_is_ddr_q  <= eff_aw_is_ddr;
                         bpw_prot_q    <= eff_aw_prot;
                         bpw_data_q    <= eff_w_data;
                         bpw_strb_q    <= eff_w_strb;
@@ -738,6 +738,11 @@ module core_dcache #(
                 end
 
                 ST_BYPASS_W: begin
+                    // 在 ST_BYPASS_W 期间（仅由本地 FF 驱动）执行 DDR AMO/SC 组失效，切断 S_AXI_WVALID -> valid_w0_q/w1_q CE 长链
+                    if (bpw_is_ddr_q && bpw_lock_q) begin
+                        valid_w0_q[bpw_set] <= 1'b0;
+                        valid_w1_q[bpw_set] <= 1'b0;
+                    end
                     if (!bpw_aw_sent_q && M_AXI_AWREADY) begin
                         bpw_aw_sent_q <= 1'b1;
                     end

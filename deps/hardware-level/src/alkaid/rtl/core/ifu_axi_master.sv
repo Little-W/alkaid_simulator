@@ -473,12 +473,6 @@ module ifu_axi_master #(
             inst_fifo_data[inst_wr_ptr_live] <= selected_inst_data;
         end
 
-        // 不变量保证 !addr_fifo_full 时 ring_wr_ptr_live 必指向空闲槽位（总占用 <=3 < 4），
-        // 提前以纯寄存满标志预写可彻底切断 ITLB -> hit_itcm -> M_AXI_ARREADY -> pc_ring 写使能长路径
-        if (!addr_fifo_full) begin
-            pc_ring[ring_wr_ptr_live] <= pc_ring_wr_entry;
-        end
-
         // 同理 !req_id_fifo_full 时 req_id_wr_ptr 必指向空闲槽位，仅在 push_req_id_fifo 时推进写指针
         if (!req_id_fifo_full) begin
             if (req_id_wr_ptr) begin
@@ -488,6 +482,30 @@ module ifu_axi_master #(
             end
         end
     end
+
+    // 不变量保证 !addr_fifo_full 时 ring_wr_ptr_live 必指向空闲槽位（总占用 <=3 < 4），
+    // 提前以纯寄存满标志预写可彻底切断 ITLB -> hit_itcm -> M_AXI_ARREADY -> pc_ring 写使能长路径；
+    // 启用 C 扩展或 Sv39 MMU 时为 pc_ring 添加异步复位，使 Vivado 将 4 项地址环综合为 FF + 4:1 LUT6，
+    // 消除 RAMD32 读端口延迟与高扇出；裸机模式下保持无复位分布式 RAM 形态。
+    generate
+        if (ENABLE_C || ENABLE_MMU_SV39) begin : gen_pc_ring_ff
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    for (int idx = 0; idx < PC_RING_DEPTH; idx = idx + 1) begin
+                        pc_ring[idx] <= {PC_RING_WIDTH{1'b0}};
+                    end
+                end else if (!addr_fifo_full) begin
+                    pc_ring[ring_wr_ptr_live] <= pc_ring_wr_entry;
+                end
+            end
+        end else begin : gen_pc_ring_ram
+            always_ff @(posedge clk) begin
+                if (!addr_fifo_full) begin
+                    pc_ring[ring_wr_ptr_live] <= pc_ring_wr_entry;
+                end
+            end
+        end
+    endgenerate
 
     // FIFO 指针、计数与批次号控制状态机
     always_ff @(posedge clk or negedge rst_n) begin

@@ -200,6 +200,8 @@ module idu_id_pipe #(
             logic                          rs2_re_direct_q;
             logic [`EX_INFO_BUS_WIDTH-1:0] ex_info_bus_direct_q;
             logic                          illegal_inst_direct_q;
+            // 指令 rs2/rs1 位域 [24:15] 同样采用直出触发器，避免 ping-pong 输出 MUX 串入 GPR 异步读地址路径
+            logic [9:0]                    inst_rs_direct_q;
 
             always_ff @(posedge clk) begin
                 reg_we_direct_q       <= stall_en ? reg_we_direct_q       : reg_we_i;
@@ -210,6 +212,7 @@ module idu_id_pipe #(
                 rs2_re_direct_q       <= stall_en ? rs2_re_direct_q       : rs2_re;
                 ex_info_bus_direct_q  <= stall_en ? ex_info_bus_direct_q  : ex_info_bus_i;
                 illegal_inst_direct_q <= stall_en ? illegal_inst_direct_q : illegal_inst_i;
+                inst_rs_direct_q      <= stall_en ? inst_rs_direct_q      : inst_i[24:15];
             end
 
             assign reg_we_q       = reg_we_direct_q;
@@ -258,8 +261,10 @@ module idu_id_pipe #(
             logic                        is_pred_jalr_bank1_q;
             logic [`INST_ADDR_WIDTH-1:0] pred_target_bank0_q;
             logic [`INST_ADDR_WIDTH-1:0] pred_target_bank1_q;
-            logic [`INST_DATA_WIDTH-1:0] inst_bank0_q;
-            logic [`INST_DATA_WIDTH-1:0] inst_bank1_q;
+            logic [`INST_DATA_WIDTH-26:0] inst_hi_bank0_q;
+            logic [`INST_DATA_WIDTH-26:0] inst_hi_bank1_q;
+            logic [14:0]                  inst_lo_bank0_q;
+            logic [14:0]                  inst_lo_bank1_q;
 
             always_ff @(posedge clk) begin
                 if (payload_bank_sel_q) begin
@@ -269,7 +274,8 @@ module idu_id_pipe #(
                     is_pred_branch_bank0_q <= is_pred_branch_i;
                     is_pred_jalr_bank0_q   <= is_pred_jalr_i;
                     pred_target_bank0_q    <= pred_target_i;
-                    inst_bank0_q           <= inst_i;
+                    inst_hi_bank0_q        <= inst_i[`INST_DATA_WIDTH-1:25];
+                    inst_lo_bank0_q        <= inst_i[14:0];
                 end else begin
                     inst_addr_bank1_q      <= inst_addr_i;
                     csr_we_bank1_q         <= csr_we_i;
@@ -277,7 +283,8 @@ module idu_id_pipe #(
                     is_pred_branch_bank1_q <= is_pred_branch_i;
                     is_pred_jalr_bank1_q   <= is_pred_jalr_i;
                     pred_target_bank1_q    <= pred_target_i;
-                    inst_bank1_q           <= inst_i;
+                    inst_hi_bank1_q        <= inst_i[`INST_DATA_WIDTH-1:25];
+                    inst_lo_bank1_q        <= inst_i[14:0];
                 end
             end
 
@@ -287,7 +294,11 @@ module idu_id_pipe #(
             assign is_pred_branch_q = payload_bank_sel_q ? is_pred_branch_bank1_q : is_pred_branch_bank0_q;
             assign is_pred_jalr_q   = payload_bank_sel_q ? is_pred_jalr_bank1_q   : is_pred_jalr_bank0_q;
             assign pred_target_q    = payload_bank_sel_q ? pred_target_bank1_q    : pred_target_bank0_q;
-            assign inst_q           = payload_bank_sel_q ? inst_bank1_q           : inst_bank0_q;
+            assign inst_q           = {
+                (payload_bank_sel_q ? inst_hi_bank1_q : inst_hi_bank0_q),
+                inst_rs_direct_q,
+                (payload_bank_sel_q ? inst_lo_bank1_q : inst_lo_bank0_q)
+            };
 
             // 3.6 可选扩展载荷双 Bank 乒乓缓冲：RVC 压缩指令长度标志（未启用 C 扩展时恒零）
             if (ENABLE_C) begin : gen_c_inst_len_2

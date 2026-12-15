@@ -316,7 +316,7 @@ module sbpu #(
     // 压缩指令模式才需要从 16 位编码重新识别控制流，固定宽度直接使用 RV opcode
     generate
         if (ENABLE_C) begin : gen_c_decode_enable
-            assign use_c_decode = inst_len_2_i;
+            assign use_c_decode = (inst_i[1:0] != 2'b11);
         end else begin : gen_no_c_decode_enable
             assign use_c_decode = 1'b0;
         end
@@ -872,16 +872,29 @@ module sbpu #(
             assign bj_imm = inst_jal ? inst_j_type_imm :
                             (use_c_decode ? c_b_imm_ext : rv_inst_b_type_imm);
             if (`INST_ADDR_WIDTH == 64) begin : gen_rv64_bj_target_fast
-                // bj_imm[63:21] 全为符号位 bj_imm[20]，将 64 位加法拆分为低 21 位进位选择加 + 高 43 位并行 +1/-1
-                logic [10:0] lo0_sum;
-                logic [11:0] lo1_sum0, lo1_sum1;
+                // bj_imm[63:21] 全为符号位 bj_imm[20]，将 64 位加法拆分为三段 7 位进位选择加（每段仅 2 级 CARRY4）+ 高 43 位并行 +1/-1
+                logic [7:0]  lo0_sum;
+                logic [7:0]  lo1_sum0, lo1_sum1;
+                logic [7:0]  lo2_sum0, lo2_sum1;
                 logic [20:0] lo_sum;
-                logic        lo_cout;
-                assign lo0_sum  = {1'b0, pc_i[9:0]}   + {1'b0, bj_imm[9:0]};
-                assign lo1_sum0 = {1'b0, pc_i[20:10]} + {1'b0, bj_imm[20:10]};
-                assign lo1_sum1 = {1'b0, pc_i[20:10]} + {1'b0, bj_imm[20:10]} + 12'd1;
-                assign lo_sum   = {lo0_sum[10] ? lo1_sum1[10:0] : lo1_sum0[10:0], lo0_sum[9:0]};
-                assign lo_cout  = lo0_sum[10] ? lo1_sum1[11] : lo1_sum0[11];
+                logic        c7, c14_0, c14_1, c14, c21_0, c21_1, lo_cout;
+                assign lo0_sum  = {1'b0, pc_i[6:0]}   + {1'b0, bj_imm[6:0]};
+                assign lo1_sum0 = {1'b0, pc_i[13:7]}  + {1'b0, bj_imm[13:7]};
+                assign lo1_sum1 = {1'b0, pc_i[13:7]}  + {1'b0, bj_imm[13:7]} + 8'd1;
+                assign lo2_sum0 = {1'b0, pc_i[20:14]} + {1'b0, bj_imm[20:14]};
+                assign lo2_sum1 = {1'b0, pc_i[20:14]} + {1'b0, bj_imm[20:14]} + 8'd1;
+                assign c7       = lo0_sum[7];
+                assign c14_0    = lo1_sum0[7];
+                assign c14_1    = lo1_sum1[7];
+                assign c14      = c7 ? c14_1 : c14_0;
+                assign c21_0    = lo2_sum0[7];
+                assign c21_1    = lo2_sum1[7];
+                assign lo_sum   = {
+                    c14 ? lo2_sum1[6:0] : lo2_sum0[6:0],
+                    c7  ? lo1_sum1[6:0] : lo1_sum0[6:0],
+                    lo0_sum[6:0]
+                };
+                assign lo_cout  = c7 ? (c14_1 ? c21_1 : c21_0) : (c14_0 ? c21_1 : c21_0);
 
                 // 高 43 位 pc_i[63:21] 并行预计算 +1（正偏移进位）与 -1（负偏移借位），仅依赖 pc_i
                 logic [14:0] hi_inc0, hi_dec0;
@@ -908,9 +921,14 @@ module sbpu #(
                     hi_all0_0               ? hi_dec1 : pc_i[49:36],
                     hi_dec0
                 };
-                assign pc_hi_sel = (!bj_imm[20] &&  lo_cout) ? pc_hi_inc :
-                                   ( bj_imm[20] && !lo_cout) ? pc_hi_dec :
-                                                               pc_i[63:21];
+                logic pc_hi_sel_inc, pc_hi_sel_dec;
+                assign pc_hi_sel_inc = !bj_imm[20] &&
+                    (c7 ? (c14_1 ? c21_1 : c21_0) : (c14_0 ? c21_1 : c21_0));
+                assign pc_hi_sel_dec =  bj_imm[20] &&
+                    !(c7 ? (c14_1 ? c21_1 : c21_0) : (c14_0 ? c21_1 : c21_0));
+                assign pc_hi_sel = pc_hi_sel_inc ? pc_hi_inc :
+                                   pc_hi_sel_dec ? pc_hi_dec :
+                                                   pc_i[63:21];
                 assign bj_target_addr = {pc_hi_sel, lo_sum};
             end else begin : gen_rv32_bj_target
                 assign bj_target_addr = pc_i + bj_imm;
@@ -1007,9 +1025,9 @@ module sbpu #(
             assign jalr_predict = 1'b0;
             assign branch_taken = c_path_branch_taken;
             assign branch_addr_o =
-                (pred_enable && c_path_pred_jalr) ? jalr_pred_target :
-                (pred_enable && c_path_pred_jal)  ? jal_target_addr :
-                                                   branch_target_addr;
+                c_path_pred_jalr ? jalr_pred_target :
+                c_path_pred_jal  ? jal_target_addr :
+                                   branch_target_addr;
         end
     endgenerate
 
