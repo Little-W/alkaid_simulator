@@ -4051,6 +4051,24 @@ ensure_component_source_file $ip_component_xml \
     "src/axi_lite_ro_cache.sv" "src/axi_lite_ro_cache_ctrl.sv"
 ensure_component_source_file $ip_component_xml \
     "src/axi_lite_cache.sv" "src/axi_lite_ro_cache.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/bootrom_axi_slave.sv" "src/alkaid_soc_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/itcm_wrapper.sv" "src/alkaid_soc_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/dtcm_wrapper.sv" "src/alkaid_soc_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/axi_m1_dbg_mux.sv" "src/core_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/jtag_dtm.sv" "src/core_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/jtag_dm.sv" "src/core_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/jtag_dm_top.sv" "src/core_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/ifu_tcm_router.sv" "src/core_top.sv"
+ensure_component_source_file $ip_component_xml \
+    "src/lsu_dtcm_router.sv" "src/core_top.sv"
 remove_stale_alkaid_soc_ip_cache_dirs $project_path
 
 remove_duplicate_project_msg_rules $project_path "17-179"
