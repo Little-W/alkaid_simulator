@@ -156,12 +156,12 @@ module core_dcache #(
     logic [NUM_SETS-1:0] lru_q;
 
     // Synchronous Simple-Dual-Port Block RAMs for tags (256x14 x 2 ways -> 2 RAMB18E1)
-    (* ram_style = "block" *) logic [TAG_WIDTH-1:0]  tag_ram_w0  [0:NUM_SETS-1];
-    (* ram_style = "block" *) logic [TAG_WIDTH-1:0]  tag_ram_w1  [0:NUM_SETS-1];
+    logic [TAG_WIDTH-1:0]  tag_ram_w0  [0:NUM_SETS-1];
+    logic [TAG_WIDTH-1:0]  tag_ram_w1  [0:NUM_SETS-1];
 
     // Synchronous Simple-Dual-Port Block RAMs for data (1024x64 x 2 ways -> 4 RAMB36E1)
-    (* ram_style = "block" *) logic [DATA_WIDTH-1:0] data_ram_w0 [0:DATA_DEPTH-1];
-    (* ram_style = "block" *) logic [DATA_WIDTH-1:0] data_ram_w1 [0:DATA_DEPTH-1];
+    logic [DATA_WIDTH-1:0] data_ram_w0 [0:DATA_DEPTH-1];
+    logic [DATA_WIDTH-1:0] data_ram_w1 [0:DATA_DEPTH-1];
 
     // Registered BRAM read outputs
     logic [TAG_WIDTH-1:0]  tag_r0_q;

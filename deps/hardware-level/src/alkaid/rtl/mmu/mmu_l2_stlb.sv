@@ -252,7 +252,7 @@ module mmu_l2_stlb #(
     genvar gw;
     generate
         for (gw = 0; gw < WAYS; gw++) begin : gen_stlb_way_ram
-            (* ram_style = "block" *) logic [ENTRY_W-1:0] way_ram [0:SETS-1];
+            logic [ENTRY_W-1:0] way_ram [0:SETS-1];
             logic [ENTRY_W-1:0] way_rdata_q;
 
             always_ff @(posedge clk) begin
