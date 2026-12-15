@@ -114,9 +114,39 @@ module ifu_ifetch #(
                 end
             end
         end
-        grp_cin[0] = 1'b1;
-        for (int g = 1; g < NUM_GRP; g = g + 1) begin
-            grp_cin[g] = grp_cin[g - 1] & grp_and[g - 1];
+        // 两级超组并行前缀（每 5 组为一个超组），避免 RV64 62 位下退化为 13 级串行进位链
+        begin
+            localparam int NUM_SGRP = (NUM_GRP + 4) / 5;
+            logic [NUM_SGRP-1:0] sgrp_and;
+            logic [NUM_SGRP-1:0] sgrp_cin;
+            for (int sg = 0; sg < NUM_SGRP; sg = sg + 1) begin
+                sgrp_and[sg] = 1'b1;
+                for (int k = 0; k < 5; k = k + 1) begin
+                    if ((sg * 5 + k) < NUM_GRP) begin
+                        sgrp_and[sg] = sgrp_and[sg] & grp_and[sg * 5 + k];
+                    end
+                end
+            end
+            for (int sg = 0; sg < NUM_SGRP; sg = sg + 1) begin
+                sgrp_cin[sg] = 1'b1;
+                for (int k = 0; k < NUM_SGRP; k = k + 1) begin
+                    if (k < sg) begin
+                        sgrp_cin[sg] = sgrp_cin[sg] & sgrp_and[k];
+                    end
+                end
+            end
+            for (int g = 0; g < NUM_GRP; g = g + 1) begin
+                int sg_idx;
+                int g_in_sg;
+                sg_idx     = g / 5;
+                g_in_sg    = g % 5;
+                grp_cin[g] = sgrp_cin[sg_idx];
+                for (int k = 0; k < 5; k = k + 1) begin
+                    if (k < g_in_sg) begin
+                        grp_cin[g] = grp_cin[g] & grp_and[sg_idx * 5 + k];
+                    end
+                end
+            end
         end
         for (int i = 0; i < WORD_W; i = i + 1) begin
             int grp_idx;

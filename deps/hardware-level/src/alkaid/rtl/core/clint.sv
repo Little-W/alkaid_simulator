@@ -362,6 +362,19 @@ module clint #(
     // ------------------------------------------------------------------------
     // 3. 上下文与待处理状态寄存
     // ------------------------------------------------------------------------
+    // 32+32 分段进位选择计算顺序下一 PC（避免 64 位行波进位链进入 clint 关键路径）
+    logic [`INST_ADDR_WIDTH-1:0] saved_next_pc_comb;
+    generate
+        if (`INST_ADDR_WIDTH == 64) begin : gen_saved_next_pc_64
+            logic [32:0] npc_lo_sum;
+            logic [31:0] npc_hi_inc;
+            assign npc_lo_sum         = {1'b0, inst_addr_i[31:0]} + (inst_len_2_i ? 33'd2 : 33'd4);
+            assign npc_hi_inc         = inst_addr_i[63:32] + 32'd1;
+            assign saved_next_pc_comb = {npc_lo_sum[32] ? npc_hi_inc : inst_addr_i[63:32], npc_lo_sum[31:0]};
+        end else begin : gen_saved_next_pc_32
+            assign saved_next_pc_comb = inst_addr_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
+        end
+    endgenerate
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             saved_inst_pc <= `ZeroWord;
@@ -371,7 +384,7 @@ module clint #(
             trap_priv_r   <= `PRIV_M;
         end else if (clint_idle) begin
             saved_inst_pc <= inst_addr_i;
-            saved_next_pc <= inst_addr_i + (inst_len_2_i ? `INST_ADDR_WIDTH'd2 : `INST_ADDR_WIDTH'd4);
+            saved_next_pc <= saved_next_pc_comb;
             saved_jump_pc <= jump_addr_i;
             jump_flag_r   <= jump_flag_i;
             trap_priv_r   <= SUP_EN ? cur_priv_i : `PRIV_M;

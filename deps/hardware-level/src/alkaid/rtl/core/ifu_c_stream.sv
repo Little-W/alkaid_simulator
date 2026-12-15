@@ -198,6 +198,36 @@ module ifu_c_stream (
         end
     end
 
+    // 跨字 32 位指令 PC+4 并行进位选择递增器（RV64 拆分为 4 段并行 +1，压缩至 <=6 级 6-LUT）
+    logic [`INST_ADDR_WIDTH-3:0] upper_pc_word_inc;
+    generate
+        if (`INST_ADDR_WIDTH == 64) begin : gen_rv64_upper_pc_inc
+            logic [13:0] up_s0;
+            logic [15:0] up_s1, up_s2, up_s3;
+            logic [2:0]  up_all1;
+            logic [2:0]  up_cin;
+            assign up_all1[0] = &upper_pc[15:2];
+            assign up_all1[1] = &upper_pc[31:16];
+            assign up_all1[2] = &upper_pc[47:32];
+            assign up_cin[0]  = up_all1[0];
+            assign up_cin[1]  = up_all1[0] & up_all1[1];
+            assign up_cin[2]  = up_all1[0] & up_all1[1] & up_all1[2];
+            assign up_s0      = upper_pc[15:2]  + 14'd1;
+            assign up_s1      = upper_pc[31:16] + 16'd1;
+            assign up_s2      = upper_pc[47:32] + 16'd1;
+            assign up_s3      = upper_pc[63:48] + 16'd1;
+            assign upper_pc_word_inc = {
+                up_cin[2] ? up_s3 : upper_pc[63:48],
+                up_cin[1] ? up_s2 : upper_pc[47:32],
+                up_cin[0] ? up_s1 : upper_pc[31:16],
+                up_s0
+            };
+        end else begin : gen_rv32_upper_pc_inc
+            assign upper_pc_word_inc =
+                upper_pc[`INST_ADDR_WIDTH-1:2] + {{(`INST_ADDR_WIDTH-3){1'b0}}, 1'b1};
+        end
+    endgenerate
+
     // 暂存高半字数据及配对 PC 寄存器
     always_ff @(posedge clk) begin
         if (!stall_i) begin
@@ -212,8 +242,7 @@ module ifu_c_stream (
             end else if (save_upper_from_pending_full) begin
                 // 跨字 32 位指令拼接完成后，保留当前字高半字并递进 PC+4
                 upper_half <= fetch_high_half;
-                upper_pc   <= {upper_pc[`INST_ADDR_WIDTH-1:2] + {{(`INST_ADDR_WIDTH-3){1'b0}}, 1'b1},
-                               upper_pc[1:0]};
+                upper_pc   <= {upper_pc_word_inc, upper_pc[1:0]};
             end
         end
     end

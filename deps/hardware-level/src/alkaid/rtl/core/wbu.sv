@@ -96,6 +96,7 @@ module wbu #(
     // 来自 EXU 的 LSU 写回数据
     input  wire  [ `REG_DATA_WIDTH-1:0]        lsu_reg_wdata_i,
     input  wire                                lsu_reg_we_i,
+    input  wire                                lsu_reg_pending_we_i,
     input  wire                                lsu_reg_hot_we_i,
     input  wire  [ `REG_ADDR_WIDTH-1:0]        lsu_pending_reg_waddr_i,
     input  wire  [`COMMIT_ID_WIDTH-1:0]        lsu_pending_commit_id_i,
@@ -158,7 +159,8 @@ module wbu #(
 
             assign mul_ready_o = !lsu_active;
             assign div_ready_o = !lsu_active && !mul_active;
-            assign csr_ready_o = !lsu_active && !mul_active && !div_active;
+            // 单发射 EX 级中 CSR 与热缓存访存严格互斥，csr_ready_o 仅需检查异步在途 LSU 写回
+            assign csr_ready_o = !lsu_reg_pending_we_i && !mul_active && !div_active;
             assign alu_ready_o = !alu_skid_full || alu_skid_pop;
 
             // 暂存数据与编号仅在入槽时更新，不复位
@@ -458,7 +460,8 @@ module wbu #(
             assign mul_fifo_en = non_lsu_mul_fifo_sel && !lsu_active;
             assign alu_fifo_en = non_lsu_alu_fifo_sel && !lsu_active;
             assign div_en      = non_lsu_div_sel      && !lsu_active;
-            assign csr_en      = non_lsu_csr_sel      && !lsu_active;
+            // 单发射 EX 级中 CSR 与热缓存访存严格互斥，csr_en 仅需检查异步在途 LSU 写回，切断热缓存到 csr_stall 路径
+            assign csr_en      = non_lsu_csr_sel      && !lsu_reg_pending_we_i;
 
             assign div_ready_o   = !div_active     || div_en;
             assign csr_ready_o   = !csr_reg_active || csr_en;

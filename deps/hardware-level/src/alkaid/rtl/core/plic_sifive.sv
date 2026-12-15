@@ -123,40 +123,87 @@ module plic_sifive #(
     logic [2:0]              c1_best_prio;
     logic                    c1_best_valid;
 
-    always_comb begin
-        c0_best_id    = 6'd0;
-        c0_best_prio  = 3'd0;
-        c0_best_valid = 1'b0;
-        for (int s = 1; s <= NUM_SOURCES; s = s + 1) begin
-            if (pending_q[s] && !claimed_q[s] && enable_c0_q[s] &&
-                (priority_q[s] > threshold_c0_q)) begin
-                if (!c0_best_valid || (priority_q[s] > c0_best_prio)) begin
-                    c0_best_valid = 1'b1;
-                    c0_best_prio  = priority_q[s];
-                    c0_best_id    = s[5:0];
-                end
-            end
+    // 5 级平衡二叉树优先级仲裁（将 31 级串行比较链从 ~50 级 6-LUT 压至 <=10 级，零周期开销，严格保持同优先级小 ID 胜出）
+    logic [31:0] c0_elig;
+    logic [31:0] c1_elig;
+
+    // 树节点打包：每节点 10 bit = {valid[9], prio[8:6], id[5:0]}
+    logic [9:0] c0_l0 [0:31];
+    logic [9:0] c0_l1 [0:15];
+    logic [9:0] c0_l2 [0:7];
+    logic [9:0] c0_l3 [0:3];
+    logic [9:0] c0_l4 [0:1];
+    logic [9:0] c0_l5;
+
+    logic [9:0] c1_l0 [0:31];
+    logic [9:0] c1_l1 [0:15];
+    logic [9:0] c1_l2 [0:7];
+    logic [9:0] c1_l3 [0:3];
+    logic [9:0] c1_l4 [0:1];
+    logic [9:0] c1_l5;
+
+    function automatic logic [9:0] plic_pick_better(
+        input logic [9:0] left_node,
+        input logic [9:0] right_node
+    );
+        logic take_right;
+        begin
+            // 左子树 ID 严格小于右子树 ID：仅当右有效且（左无效或右优先级严格大于左）时选右
+            take_right = right_node[9] && (!left_node[9] || (right_node[8:6] > left_node[8:6]));
+            plic_pick_better = take_right ? right_node : left_node;
         end
-    end
+    endfunction
 
     always_comb begin
-        c1_best_id    = 6'd0;
-        c1_best_prio  = 3'd0;
-        c1_best_valid = 1'b0;
-        for (int s = 1; s <= NUM_SOURCES; s = s + 1) begin
-            if (pending_q[s] && !claimed_q[s] && enable_c1_q[s] &&
-                (priority_q[s] > threshold_c1_q)) begin
-                if (!c1_best_valid || (priority_q[s] > c1_best_prio)) begin
-                    c1_best_valid = 1'b1;
-                    c1_best_prio  = priority_q[s];
-                    c1_best_id    = s[5:0];
-                end
+        c0_elig  = 32'd0;
+        c1_elig  = 32'd0;
+        c0_l0[0] = 10'd0;
+        c1_l0[0] = 10'd0;
+        for (int s = 1; s < 32; s = s + 1) begin
+            if (s <= NUM_SOURCES) begin
+                c0_elig[s] = pending_q[s] && !claimed_q[s] && enable_c0_q[s] &&
+                             (priority_q[s] > threshold_c0_q);
+                c1_elig[s] = pending_q[s] && !claimed_q[s] && enable_c1_q[s] &&
+                             (priority_q[s] > threshold_c1_q);
+                c0_l0[s]   = c0_elig[s] ? {1'b1, priority_q[s], s[5:0]} : 10'd0;
+                c1_l0[s]   = c1_elig[s] ? {1'b1, priority_q[s], s[5:0]} : 10'd0;
+            end else begin
+                c0_l0[s]   = 10'd0;
+                c1_l0[s]   = 10'd0;
             end
         end
+
+        for (int i = 0; i < 16; i = i + 1) begin
+            c0_l1[i] = plic_pick_better(c0_l0[2*i], c0_l0[2*i+1]);
+            c1_l1[i] = plic_pick_better(c1_l0[2*i], c1_l0[2*i+1]);
+        end
+        for (int i = 0; i < 8; i = i + 1) begin
+            c0_l2[i] = plic_pick_better(c0_l1[2*i], c0_l1[2*i+1]);
+            c1_l2[i] = plic_pick_better(c1_l1[2*i], c1_l1[2*i+1]);
+        end
+        for (int i = 0; i < 4; i = i + 1) begin
+            c0_l3[i] = plic_pick_better(c0_l2[2*i], c0_l2[2*i+1]);
+            c1_l3[i] = plic_pick_better(c1_l2[2*i], c1_l2[2*i+1]);
+        end
+        for (int i = 0; i < 2; i = i + 1) begin
+            c0_l4[i] = plic_pick_better(c0_l3[2*i], c0_l3[2*i+1]);
+            c1_l4[i] = plic_pick_better(c1_l3[2*i], c1_l3[2*i+1]);
+        end
+        c0_l5         = plic_pick_better(c0_l4[0], c0_l4[1]);
+        c1_l5         = plic_pick_better(c1_l4[0], c1_l4[1]);
+
+        c0_best_valid = c0_l5[9];
+        c0_best_prio  = c0_l5[8:6];
+        c0_best_id    = c0_l5[5:0];
+
+        c1_best_valid = c1_l5[9];
+        c1_best_prio  = c1_l5[8:6];
+        c1_best_id    = c1_l5[5:0];
     end
 
-    assign meip_o = c0_best_valid;
-    assign seip_o = c1_best_valid;
+    // 中断挂起标志直接由并行合格位向量归约生成（仅 2~3 级 LUT，无需等待优先级仲裁树）
+    assign meip_o = |c0_elig;
+    assign seip_o = |c1_elig;
 
     // ------------------------------------------------------------------------
     // AXI4-Full 写通道状态机（单事务寄存器访问，支持 32/64 位数据通道对齐）

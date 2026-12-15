@@ -140,6 +140,7 @@ module exu_lsu #(
     // 寄存器写回接口
     output wire [ `REG_DATA_WIDTH-1:0] reg_wdata_o,
     output wire                        reg_we_o,
+    output wire                        reg_pending_we_o,
     output wire                        reg_hot_we_o,
     // 两种互斥 LSU 完成类别分别保存目的寄存器、commit_id 和有效状态
     // 待处理状态来自寄存响应或 AMO 状态，在普通响应到达前已经稳定
@@ -150,6 +151,7 @@ module exu_lsu #(
     output wire [ `REG_ADDR_WIDTH-1:0] reg_hot_waddr_o,
     output wire [`COMMIT_ID_WIDTH-1:0] hot_commit_id_o,
     output wire                        hot_ticket_valid_o,
+    input  wire                        dcache_hit_lookahead_i,
     output wire                        reg_dtcm_bypass_lookahead_valid_o,
     output wire [`COMMIT_ID_WIDTH-1:0] reg_dtcm_bypass_lookahead_commit_id_o,
     output wire [ `REG_ADDR_WIDTH-1:0] reg_waddr_o,
@@ -1161,7 +1163,7 @@ module exu_lsu #(
         ENABLE_DTCM_LOAD_LOOKAHEAD &&
         effective_ticket_valid_i &&
         normal_arvalid && M_AXI_ARREADY &&
-        effective_hit_dtcm &&
+        (effective_hit_dtcm || dcache_hit_lookahead_i) &&
         !read_issue_split_first &&
         !read_issue_split_second &&
         (read_fifo_empty ||
@@ -1892,10 +1894,12 @@ module exu_lsu #(
     logic normal_nonsplit_load_response;
     assign normal_nonsplit_load_response =
         normal_read_response && !curr_split_first && !curr_split_second;
+    logic reg_pending_write_valid;
+    assign reg_pending_write_valid =
+        normal_nonsplit_load_response || split_load_valid_q;
     logic reg_write_valid_set;
     assign reg_write_valid_set =
-        normal_nonsplit_load_response || split_load_valid_q ||
-        lsu_hot_cache_hit;
+        reg_pending_write_valid || lsu_hot_cache_hit;
     logic reg_write_valid_nxt;
     assign reg_write_valid_nxt = reg_write_valid_set;
     // 热缓存命中源在本地决定是否产生零延迟结果
@@ -2753,6 +2757,7 @@ module exu_lsu #(
             assign use_alt_reg_wdata = amo_done_sel || alt_non_amo_wdata_sel;
             assign alt_reg_wdata     = amo_done_sel ? amo_result_data : alt_non_amo_wdata;
             assign reg_we_o          = amo_done_sel ? amo_reg_we : reg_write_valid_nxt;
+            assign reg_pending_we_o  = amo_done_sel ? amo_reg_we : reg_pending_write_valid;
             assign reg_wdata_o       = use_alt_reg_wdata ? alt_reg_wdata : normal_load_data;
             assign reg_pending_waddr_o    = (amo_state == AMO_DONE) ? amo_rd_addr : pending_wb_rd_addr;
             assign pending_commit_id_o    = (amo_state == AMO_DONE) ? amo_completion_commit_id :
@@ -2803,6 +2808,7 @@ module exu_lsu #(
             assign M_AXI_RREADY = normal_rready;
 
             assign reg_we_o = reg_write_valid_nxt;
+            assign reg_pending_we_o = reg_pending_write_valid;
             assign reg_wdata_o = current_reg_wdata;
             assign reg_pending_waddr_o = pending_wb_rd_addr;
             assign pending_commit_id_o = pending_wb_commit_id;

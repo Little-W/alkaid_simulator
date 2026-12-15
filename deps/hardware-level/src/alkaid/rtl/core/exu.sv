@@ -217,6 +217,7 @@ module exu #(
 
     output wire [ `REG_DATA_WIDTH-1:0] lsu_reg_wdata_o,
     output wire                        lsu_reg_we_o,
+    output wire                        lsu_reg_pending_we_o,
     output wire                        lsu_bypass_hot_valid_o,
     // 与当前 LSU 完成项同代的架构结果分配标签
     output wire                        lsu_bypass_ticket_valid_o,
@@ -312,9 +313,13 @@ module exu #(
     // Sv39 MMU 访存地址翻译与异常接口（ENABLE_MMU_SV39=1 生效）
     input  wire                       csr_wb_busy_i,
     input  wire                       mmu_sfence_busy_i,
+    input  wire                       dcache_wbuf_busy_i,
+    input  wire                       dcache_hit_lookahead_i,
+    output wire                       exu_fence_i_fire_o,
     output wire                       lsu_mmu_req_valid_o,
     output wire [`BUS_ADDR_WIDTH-1:0] lsu_mmu_req_va_o,
     output wire [1:0]                 lsu_mmu_req_acc_type_o,
+    output wire                       lsu_mmu_ex_hold_o,
     input  wire                       lsu_mmu_stall_i,
     input  wire                       lsu_mmu_resp_valid_i,
     input  wire [55:0]                lsu_mmu_resp_pa_i,
@@ -551,6 +556,7 @@ module exu #(
             ) u_bypass_bank (
                 .clk                (clk),
                 .rst_n              (rst_n),
+                .exu_stall_i        (stall_flag_o),
                 .alu_write_en_i     (alu_reg_we_o),
                 .alu_write_bank_i   (alu_result_bank_i),
                 .alu_write_data_i   (alu_reg_wdata_o),
@@ -822,6 +828,7 @@ module exu #(
                                       (lsu_hot_cache_meta_fill_preflight_o),
         .reg_wdata_o                 (lsu_reg_wdata),
         .reg_we_o                    (lsu_reg_we),
+        .reg_pending_we_o            (lsu_reg_pending_we_o),
         .reg_hot_we_o                (lsu_bypass_hot_valid_o),
         .reg_pending_waddr_o         (lsu_pending_reg_waddr_o),
         .pending_commit_id_o         (lsu_pending_commit_id_o),
@@ -829,6 +836,7 @@ module exu #(
         .reg_hot_waddr_o             (lsu_hot_reg_waddr_o),
         .hot_commit_id_o             (lsu_hot_commit_id_o),
         .hot_ticket_valid_o          (lsu_hot_ticket_valid),
+        .dcache_hit_lookahead_i      (dcache_hit_lookahead_i),
         .reg_dtcm_bypass_lookahead_valid_o
                                       (lsu_dtcm_bypass_lookahead_valid_o),
         .reg_dtcm_bypass_lookahead_commit_id_o
@@ -923,10 +931,14 @@ module exu #(
     logic exu_csr_satp_flush;
     // FENCE/FENCE.I 需等待 LSU 在途及排队写事务完全排空后再触发前端冲刷
     // 使用纯寄存的 lsu_mem_inflight_busy，避免 DTLB 故障路径经由 lsu_mem_busy 串入 stall/flush 关键路径
+    logic lsu_drain_busy;
+    assign lsu_drain_busy = lsu_mem_inflight_busy || dcache_wbuf_busy_i;
     logic exu_fence_stall;
     logic exu_fence_fire;
-    assign exu_fence_stall = sys_op_fence_i && !int_assert_i && lsu_mem_inflight_busy;
-    assign exu_fence_fire  = sys_op_fence_i && !lsu_mem_inflight_busy;
+    assign exu_fence_stall    = sys_op_fence_i && !int_assert_i && lsu_drain_busy;
+    assign exu_fence_fire     = sys_op_fence_i && !lsu_drain_busy;
+    assign exu_fence_i_fire_o = exu_fence_fire && !int_assert_i &&
+                                (inst_i[6:0] == 7'b0001111) && (inst_i[14:12] == 3'b001);
 
     exu_bru #(
         .PIPELINE_STAGES     (PIPELINE_STAGES),
@@ -1122,11 +1134,12 @@ module exu #(
                            ((req_mem_i && !mem_misaligned_load_i && !mem_misaligned_store_i &&
                              (csr_wb_busy_i || mmu_sfence_busy_i || lsu_mmu_stall_i)) ||
                             (sys_op_sfence_vma_i &&
-                             (csr_wb_busy_i || (!exu_sfence_illegal && (mmu_sfence_busy_i || lsu_mem_inflight_busy)))));
+                             (csr_wb_busy_i || (!exu_sfence_illegal && (mmu_sfence_busy_i || lsu_drain_busy)))));
     // 提前归并寄存器源头的非 MMU 停顿信号，避免 stall_flag_o 扇入超 6 导致 exu_mmu_stall 关键路径多增 1 级 LUT6
     logic exu_non_mmu_stall;
     assign exu_non_mmu_stall = mul_stall_flag | div_stall_flag | alu_stall |
                                csr_stall | exu_fence_stall;
+    assign lsu_mmu_ex_hold_o = exu_non_mmu_stall | lsu_mem_stall;
     assign stall_flag_o      = exu_non_mmu_stall | lsu_mem_stall | exu_mmu_stall;
     assign jump_flag_o     = bru_jump_flag || int_jump_i;
     // 中断仍参与取消事件，其地址只在 IFU 的独立中断输入使用
@@ -1249,7 +1262,9 @@ module exu #(
     assign exu_op_sret_o       = ENABLE_SUPERVISOR && sys_op_sret_i && !exu_sret_illegal;
     // 写 satp 会立即切换 Sv39 翻译模式/根页表（如 Linux relocate_enable_mmu 在 csrw satp 后不跟 sfence.vma），
     // 需在 EXU 级同步冲刷后续预取指令并重定向至下一条 PC，配合前端 wbu_csr_we_o 门控等待 satp 写回生效
-    assign exu_csr_satp_flush  = ENABLE_MMU_SV39 && csr_we_o && !csr_stall &&
+    // ctrl 与 ifu_bru_jump_flag 均已用 !exu_stall_flag_o 抑制停顿拍的跳转/冲刷，
+    // 此处无需重复串联 !csr_stall，避免 wbu.csr_ready_o -> csr_stall -> u_bru -> pc_r/mtval 组合长路径
+    assign exu_csr_satp_flush  = ENABLE_MMU_SV39 && csr_we_o &&
                                  (csr_waddr_o[11:0] == `CSR_SATP);
 
     // SFENCE.VMA 需在前序 CSR 写回与 LSU 写事务均排空后再向 MMU 与 BRU 发射

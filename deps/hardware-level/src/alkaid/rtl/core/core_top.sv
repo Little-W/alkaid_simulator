@@ -74,7 +74,8 @@ module core_top #(
     parameter bit ENABLE_JTAG_DM         = `ENABLE_JTAG_DM,
     parameter bit ENABLE_SUPERVISOR      = `HAS_SUPERVISOR,
     parameter bit ENABLE_MMU_SV39        = `HAS_MMU_SV39,
-    parameter int ENABLE_TLB_COALESCING  = `ENABLE_TLB_COALESCING
+    parameter int ENABLE_TLB_COALESCING  = `ENABLE_TLB_COALESCING,
+    parameter bit ENABLE_CORE_L1_CACHE   = 1'b1
 ) (
 
     input  wire                             clk,
@@ -352,6 +353,27 @@ module core_top #(
     logic exu_sfence_vma_o;
     logic [`REG_DATA_WIDTH-1:0] exu_sfence_vaddr_o;
     logic [15:0] exu_sfence_asid_o;
+    logic exu_fence_i_fire;
+    logic dcache_wbuf_busy;
+    logic dcache_hit_lookahead;
+
+    logic [`BUS_ID_WIDTH-1:0]   ifu_m0_axi_arid;
+    logic [`BUS_ADDR_WIDTH-1:0] ifu_m0_axi_araddr;
+    logic [7:0]                 ifu_m0_axi_arlen;
+    logic [2:0]                 ifu_m0_axi_arsize;
+    logic [1:0]                 ifu_m0_axi_arburst;
+    logic                       ifu_m0_axi_arlock;
+    logic [3:0]                 ifu_m0_axi_arcache;
+    logic [2:0]                 ifu_m0_axi_arprot;
+    logic [3:0]                 ifu_m0_axi_arqos;
+    logic                       ifu_m0_axi_arvalid;
+    logic                       ifu_m0_axi_arready;
+    logic [`BUS_ID_WIDTH-1:0]   ifu_m0_axi_rid;
+    logic [`BUS_DATA_WIDTH-1:0] ifu_m0_axi_rdata;
+    logic [1:0]                 ifu_m0_axi_rresp;
+    logic                       ifu_m0_axi_rlast;
+    logic                       ifu_m0_axi_rvalid;
+    logic                       ifu_m0_axi_rready;
     logic exu_priv_illegal_o;
 
     // CSR 特权级与门控状态内部连线
@@ -401,6 +423,7 @@ module core_top #(
     logic [`REG_DATA_WIDTH-1:0] exu_lsu_reg_wdata_o;
     logic [`REG_DATA_WIDTH-1:0] exu_lsu_bypass_bank_data_o;
     logic exu_lsu_reg_we_o;
+    logic exu_lsu_reg_pending_we_o;
     logic exu_lsu_bypass_hot_valid_o;
     logic exu_lsu_bypass_ticket_valid_o;
     logic [`REG_ADDR_WIDTH-1:0] exu_lsu_pending_reg_waddr_o;
@@ -578,6 +601,7 @@ module core_top #(
     logic                        lsu_mmu_req_valid;
     logic [`BUS_ADDR_WIDTH-1:0]  lsu_mmu_req_va;
     logic [1:0]                  lsu_mmu_req_acc_type;
+    logic                        lsu_mmu_ex_hold;
     logic                        lsu_mmu_stall;
     logic                        lsu_mmu_resp_valid;
     logic [55:0]                 lsu_mmu_resp_pa;
@@ -1358,24 +1382,24 @@ module core_top #(
         .pred_taken_o     (if_pred_taken_o),
         .inst_valid_o     (if_inst_valid_o),        // 接收 IFU 的指令有效标志
 
-        // AXI4-Full interface
-        .M_AXI_ARID        (M0_AXI_ARID),
-        .M_AXI_ARADDR      (M0_AXI_ARADDR),
-        .M_AXI_ARLEN       (M0_AXI_ARLEN),
-        .M_AXI_ARSIZE      (M0_AXI_ARSIZE),
-        .M_AXI_ARBURST     (M0_AXI_ARBURST),
-        .M_AXI_ARLOCK      (M0_AXI_ARLOCK),
-        .M_AXI_ARCACHE     (M0_AXI_ARCACHE),
-        .M_AXI_ARPROT      (M0_AXI_ARPROT),
-        .M_AXI_ARQOS       (M0_AXI_ARQOS),
-        .M_AXI_ARVALID     (M0_AXI_ARVALID),
-        .M_AXI_ARREADY     (M0_AXI_ARREADY),
-        .M_AXI_RID         (M0_AXI_RID),
-        .M_AXI_RDATA       (M0_AXI_RDATA),
-        .M_AXI_RRESP       (M0_AXI_RRESP),
-        .M_AXI_RLAST       (M0_AXI_RLAST),
-        .M_AXI_RVALID      (M0_AXI_RVALID),
-        .M_AXI_RREADY      (M0_AXI_RREADY),
+        // AXI4-Full interface (routed through core_icache when MMU_EN && ENABLE_CORE_L1_CACHE)
+        .M_AXI_ARID        (ifu_m0_axi_arid),
+        .M_AXI_ARADDR      (ifu_m0_axi_araddr),
+        .M_AXI_ARLEN       (ifu_m0_axi_arlen),
+        .M_AXI_ARSIZE      (ifu_m0_axi_arsize),
+        .M_AXI_ARBURST     (ifu_m0_axi_arburst),
+        .M_AXI_ARLOCK      (ifu_m0_axi_arlock),
+        .M_AXI_ARCACHE     (ifu_m0_axi_arcache),
+        .M_AXI_ARPROT      (ifu_m0_axi_arprot),
+        .M_AXI_ARQOS       (ifu_m0_axi_arqos),
+        .M_AXI_ARVALID     (ifu_m0_axi_arvalid),
+        .M_AXI_ARREADY     (ifu_m0_axi_arready),
+        .M_AXI_RID         (ifu_m0_axi_rid),
+        .M_AXI_RDATA       (ifu_m0_axi_rdata),
+        .M_AXI_RRESP       (ifu_m0_axi_rresp),
+        .M_AXI_RLAST       (ifu_m0_axi_rlast),
+        .M_AXI_RVALID      (ifu_m0_axi_rvalid),
+        .M_AXI_RREADY      (ifu_m0_axi_rready),
 
         // ITCM 直连只读接口
         .itcm_req_o        (itcm_req_o),
@@ -1384,6 +1408,76 @@ module core_top #(
         .itcm_rdata_i      (itcm_rdata_i),
         .itcm_rvalid_i     (itcm_rvalid_i)
     );
+
+    generate
+        if (MMU_EN && ENABLE_CORE_L1_CACHE) begin : gen_core_icache
+            core_icache #(
+                .ID_WIDTH         (`BUS_ID_WIDTH),
+                .ADDR_WIDTH       (`BUS_ADDR_WIDTH),
+                .DATA_WIDTH       (`BUS_DATA_WIDTH),
+                .CACHE_BASE_ADDR  (`DDR_LINUX_BASE_ADDR),
+                .CACHE_ADDR_WIDTH (`DDR_LINUX_ADDR_WIDTH),
+                .NUM_SETS         (256),
+                .LINE_WORDS       (4)
+            ) u_core_icache (
+                .clk           (clk),
+                .rst_n         (rst_n),
+                .invalidate_i  (exu_fence_i_fire),
+                .S_AXI_ARID    (ifu_m0_axi_arid),
+                .S_AXI_ARADDR  (ifu_m0_axi_araddr),
+                .S_AXI_ARLEN   (ifu_m0_axi_arlen),
+                .S_AXI_ARSIZE  (ifu_m0_axi_arsize),
+                .S_AXI_ARBURST (ifu_m0_axi_arburst),
+                .S_AXI_ARLOCK  (ifu_m0_axi_arlock),
+                .S_AXI_ARCACHE (ifu_m0_axi_arcache),
+                .S_AXI_ARPROT  (ifu_m0_axi_arprot),
+                .S_AXI_ARQOS   (ifu_m0_axi_arqos),
+                .S_AXI_ARVALID (ifu_m0_axi_arvalid),
+                .S_AXI_ARREADY (ifu_m0_axi_arready),
+                .S_AXI_RID     (ifu_m0_axi_rid),
+                .S_AXI_RDATA   (ifu_m0_axi_rdata),
+                .S_AXI_RRESP   (ifu_m0_axi_rresp),
+                .S_AXI_RLAST   (ifu_m0_axi_rlast),
+                .S_AXI_RVALID  (ifu_m0_axi_rvalid),
+                .S_AXI_RREADY  (ifu_m0_axi_rready),
+                .M_AXI_ARID    (M0_AXI_ARID),
+                .M_AXI_ARADDR  (M0_AXI_ARADDR),
+                .M_AXI_ARLEN   (M0_AXI_ARLEN),
+                .M_AXI_ARSIZE  (M0_AXI_ARSIZE),
+                .M_AXI_ARBURST (M0_AXI_ARBURST),
+                .M_AXI_ARLOCK  (M0_AXI_ARLOCK),
+                .M_AXI_ARCACHE (M0_AXI_ARCACHE),
+                .M_AXI_ARPROT  (M0_AXI_ARPROT),
+                .M_AXI_ARQOS   (M0_AXI_ARQOS),
+                .M_AXI_ARVALID (M0_AXI_ARVALID),
+                .M_AXI_ARREADY (M0_AXI_ARREADY),
+                .M_AXI_RID     (M0_AXI_RID),
+                .M_AXI_RDATA   (M0_AXI_RDATA),
+                .M_AXI_RRESP   (M0_AXI_RRESP),
+                .M_AXI_RLAST   (M0_AXI_RLAST),
+                .M_AXI_RVALID  (M0_AXI_RVALID),
+                .M_AXI_RREADY  (M0_AXI_RREADY)
+            );
+        end else begin : gen_no_core_icache
+            assign M0_AXI_ARID        = ifu_m0_axi_arid;
+            assign M0_AXI_ARADDR      = ifu_m0_axi_araddr;
+            assign M0_AXI_ARLEN       = ifu_m0_axi_arlen;
+            assign M0_AXI_ARSIZE      = ifu_m0_axi_arsize;
+            assign M0_AXI_ARBURST     = ifu_m0_axi_arburst;
+            assign M0_AXI_ARLOCK      = ifu_m0_axi_arlock;
+            assign M0_AXI_ARCACHE     = ifu_m0_axi_arcache;
+            assign M0_AXI_ARPROT      = ifu_m0_axi_arprot;
+            assign M0_AXI_ARQOS       = ifu_m0_axi_arqos;
+            assign M0_AXI_ARVALID     = ifu_m0_axi_arvalid;
+            assign ifu_m0_axi_arready = M0_AXI_ARREADY;
+            assign ifu_m0_axi_rid     = M0_AXI_RID;
+            assign ifu_m0_axi_rdata   = M0_AXI_RDATA;
+            assign ifu_m0_axi_rresp   = M0_AXI_RRESP;
+            assign ifu_m0_axi_rlast   = M0_AXI_RLAST;
+            assign ifu_m0_axi_rvalid  = M0_AXI_RVALID;
+            assign M0_AXI_RREADY      = ifu_m0_axi_rready;
+        end
+    endgenerate
 
     // ctrl 模块接收 dispatch 提供的 HDU stall 信号并控制流水线进入 stall
     ctrl #(
@@ -2025,6 +2119,7 @@ module core_top #(
 
         .lsu_reg_wdata_o(exu_lsu_reg_wdata_o),
         .lsu_reg_we_o   (exu_lsu_reg_we_o),
+        .lsu_reg_pending_we_o(exu_lsu_reg_pending_we_o),
         .lsu_bypass_hot_valid_o(exu_lsu_bypass_hot_valid_o),
         .lsu_bypass_ticket_valid_o(exu_lsu_bypass_ticket_valid_o),
         .lsu_pending_reg_waddr_o(exu_lsu_pending_reg_waddr_o),
@@ -2122,9 +2217,13 @@ module core_top #(
         // Sv39 MMU 访存翻译与同步异常端口
         .csr_wb_busy_i             (wbu_csr_we_o),
         .mmu_sfence_busy_i         (mmu_sfence_busy),
+        .dcache_wbuf_busy_i        (dcache_wbuf_busy),
+        .dcache_hit_lookahead_i    (dcache_hit_lookahead),
+        .exu_fence_i_fire_o        (exu_fence_i_fire),
         .lsu_mmu_req_valid_o       (lsu_mmu_req_valid),
         .lsu_mmu_req_va_o          (lsu_mmu_req_va),
         .lsu_mmu_req_acc_type_o    (lsu_mmu_req_acc_type),
+        .lsu_mmu_ex_hold_o         (lsu_mmu_ex_hold),
         .lsu_mmu_stall_i           (lsu_mmu_stall),
         .lsu_mmu_resp_valid_i      (lsu_mmu_resp_valid),
         .lsu_mmu_resp_pa_i         (lsu_mmu_resp_pa),
@@ -2184,47 +2283,141 @@ module core_top #(
     // - 未启用 Sv39 MMU 时保留原有 lsu_dtcm_router，命中 DTCM 走单周期直连，否则透传至外部 M1 AXI
     generate
         if (ENABLE_MMU_SV39) begin : gen_mmu_m1_direct
-            assign M1_AXI_AWID      = exu_m1_axi_awid;
-            assign M1_AXI_AWADDR    = exu_m1_axi_awaddr;
-            assign M1_AXI_AWLEN     = exu_m1_axi_awlen;
-            assign M1_AXI_AWSIZE    = exu_m1_axi_awsize;
-            assign M1_AXI_AWBURST   = exu_m1_axi_awburst;
-            assign M1_AXI_AWLOCK    = exu_m1_axi_awlock;
-            assign M1_AXI_AWCACHE   = exu_m1_axi_awcache;
-            assign M1_AXI_AWPROT    = exu_m1_axi_awprot;
-            assign M1_AXI_AWQOS     = exu_m1_axi_awqos;
-            assign M1_AXI_AWVALID   = exu_m1_axi_awvalid;
-            assign exu_m1_axi_awready = M1_AXI_AWREADY;
+            if (ENABLE_CORE_L1_CACHE) begin : gen_core_dcache
+                core_dcache #(
+                    .ID_WIDTH         (`BUS_ID_WIDTH),
+                    .ADDR_WIDTH       (`BUS_ADDR_WIDTH),
+                    .DATA_WIDTH       (`BUS_DATA_WIDTH),
+                    .CACHE_BASE_ADDR  (`DDR_LINUX_BASE_ADDR),
+                    .CACHE_ADDR_WIDTH (`DDR_LINUX_ADDR_WIDTH),
+                    .NUM_SETS         (256),
+                    .LINE_WORDS       (4),
+                    .WBUF_DEPTH       (4)
+                ) u_core_dcache (
+                    .clk           (clk),
+                    .rst_n         (rst_n),
+                    .wbuf_busy_o            (dcache_wbuf_busy),
+                    .dcache_hit_lookahead_o (dcache_hit_lookahead),
+                    .S_AXI_AWID    (exu_m1_axi_awid),
+                    .S_AXI_AWADDR  (exu_m1_axi_awaddr),
+                    .S_AXI_AWLEN   (exu_m1_axi_awlen),
+                    .S_AXI_AWSIZE  (exu_m1_axi_awsize),
+                    .S_AXI_AWBURST (exu_m1_axi_awburst),
+                    .S_AXI_AWLOCK  (exu_m1_axi_awlock),
+                    .S_AXI_AWCACHE (exu_m1_axi_awcache),
+                    .S_AXI_AWPROT  (exu_m1_axi_awprot),
+                    .S_AXI_AWQOS   (exu_m1_axi_awqos),
+                    .S_AXI_AWVALID (exu_m1_axi_awvalid),
+                    .S_AXI_AWREADY (exu_m1_axi_awready),
+                    .S_AXI_WDATA   (exu_m1_axi_wdata),
+                    .S_AXI_WSTRB   (exu_m1_axi_wstrb),
+                    .S_AXI_WLAST   (exu_m1_axi_wlast),
+                    .S_AXI_WVALID  (exu_m1_axi_wvalid),
+                    .S_AXI_WREADY  (exu_m1_axi_wready),
+                    .S_AXI_BID     (exu_m1_axi_bid),
+                    .S_AXI_BRESP   (exu_m1_axi_bresp),
+                    .S_AXI_BVALID  (exu_m1_axi_bvalid),
+                    .S_AXI_BREADY  (exu_m1_axi_bready),
+                    .S_AXI_ARID    (exu_m1_axi_arid),
+                    .S_AXI_ARADDR  (exu_m1_axi_araddr),
+                    .S_AXI_ARLEN   (exu_m1_axi_arlen),
+                    .S_AXI_ARSIZE  (exu_m1_axi_arsize),
+                    .S_AXI_ARBURST (exu_m1_axi_arburst),
+                    .S_AXI_ARLOCK  (exu_m1_axi_arlock),
+                    .S_AXI_ARCACHE (exu_m1_axi_arcache),
+                    .S_AXI_ARPROT  (exu_m1_axi_arprot),
+                    .S_AXI_ARQOS   (exu_m1_axi_arqos),
+                    .S_AXI_ARVALID (exu_m1_axi_arvalid),
+                    .S_AXI_ARREADY (exu_m1_axi_arready),
+                    .S_AXI_RID     (exu_m1_axi_rid),
+                    .S_AXI_RDATA   (exu_m1_axi_rdata),
+                    .S_AXI_RRESP   (exu_m1_axi_rresp),
+                    .S_AXI_RLAST   (exu_m1_axi_rlast),
+                    .S_AXI_RVALID  (exu_m1_axi_rvalid),
+                    .S_AXI_RREADY  (exu_m1_axi_rready),
+                    .M_AXI_AWID    (M1_AXI_AWID),
+                    .M_AXI_AWADDR  (M1_AXI_AWADDR),
+                    .M_AXI_AWLEN   (M1_AXI_AWLEN),
+                    .M_AXI_AWSIZE  (M1_AXI_AWSIZE),
+                    .M_AXI_AWBURST (M1_AXI_AWBURST),
+                    .M_AXI_AWLOCK  (M1_AXI_AWLOCK),
+                    .M_AXI_AWCACHE (M1_AXI_AWCACHE),
+                    .M_AXI_AWPROT  (M1_AXI_AWPROT),
+                    .M_AXI_AWQOS   (M1_AXI_AWQOS),
+                    .M_AXI_AWVALID (M1_AXI_AWVALID),
+                    .M_AXI_AWREADY (M1_AXI_AWREADY),
+                    .M_AXI_WDATA   (M1_AXI_WDATA),
+                    .M_AXI_WSTRB   (M1_AXI_WSTRB),
+                    .M_AXI_WLAST   (M1_AXI_WLAST),
+                    .M_AXI_WVALID  (M1_AXI_WVALID),
+                    .M_AXI_WREADY  (M1_AXI_WREADY),
+                    .M_AXI_BID     (M1_AXI_BID),
+                    .M_AXI_BRESP   (M1_AXI_BRESP),
+                    .M_AXI_BVALID  (M1_AXI_BVALID),
+                    .M_AXI_BREADY  (M1_AXI_BREADY),
+                    .M_AXI_ARID    (lsu_axi_arid),
+                    .M_AXI_ARADDR  (lsu_axi_araddr),
+                    .M_AXI_ARLEN   (lsu_axi_arlen),
+                    .M_AXI_ARSIZE  (lsu_axi_arsize),
+                    .M_AXI_ARBURST (lsu_axi_arburst),
+                    .M_AXI_ARLOCK  (lsu_axi_arlock),
+                    .M_AXI_ARCACHE (lsu_axi_arcache),
+                    .M_AXI_ARPROT  (lsu_axi_arprot),
+                    .M_AXI_ARQOS   (lsu_axi_arqos),
+                    .M_AXI_ARVALID (lsu_axi_arvalid),
+                    .M_AXI_ARREADY (lsu_axi_arready),
+                    .M_AXI_RID     (lsu_axi_rid),
+                    .M_AXI_RDATA   (lsu_axi_rdata),
+                    .M_AXI_RRESP   (lsu_axi_rresp),
+                    .M_AXI_RLAST   (lsu_axi_rlast),
+                    .M_AXI_RVALID  (lsu_axi_rvalid),
+                    .M_AXI_RREADY  (lsu_axi_rready)
+                );
+            end else begin : gen_no_core_dcache
+                assign dcache_wbuf_busy     = 1'b0;
+                assign dcache_hit_lookahead = 1'b0;
+                assign M1_AXI_AWID        = exu_m1_axi_awid;
+                assign M1_AXI_AWADDR      = exu_m1_axi_awaddr;
+                assign M1_AXI_AWLEN       = exu_m1_axi_awlen;
+                assign M1_AXI_AWSIZE      = exu_m1_axi_awsize;
+                assign M1_AXI_AWBURST     = exu_m1_axi_awburst;
+                assign M1_AXI_AWLOCK      = exu_m1_axi_awlock;
+                assign M1_AXI_AWCACHE     = exu_m1_axi_awcache;
+                assign M1_AXI_AWPROT      = exu_m1_axi_awprot;
+                assign M1_AXI_AWQOS       = exu_m1_axi_awqos;
+                assign M1_AXI_AWVALID     = exu_m1_axi_awvalid;
+                assign exu_m1_axi_awready = M1_AXI_AWREADY;
 
-            assign M1_AXI_WDATA     = exu_m1_axi_wdata;
-            assign M1_AXI_WSTRB     = exu_m1_axi_wstrb;
-            assign M1_AXI_WLAST     = exu_m1_axi_wlast;
-            assign M1_AXI_WVALID    = exu_m1_axi_wvalid;
-            assign exu_m1_axi_wready = M1_AXI_WREADY;
+                assign M1_AXI_WDATA       = exu_m1_axi_wdata;
+                assign M1_AXI_WSTRB       = exu_m1_axi_wstrb;
+                assign M1_AXI_WLAST       = exu_m1_axi_wlast;
+                assign M1_AXI_WVALID      = exu_m1_axi_wvalid;
+                assign exu_m1_axi_wready  = M1_AXI_WREADY;
 
-            assign exu_m1_axi_bid   = M1_AXI_BID;
-            assign exu_m1_axi_bresp = M1_AXI_BRESP;
-            assign exu_m1_axi_bvalid = M1_AXI_BVALID;
-            assign M1_AXI_BREADY    = exu_m1_axi_bready;
+                assign exu_m1_axi_bid     = M1_AXI_BID;
+                assign exu_m1_axi_bresp   = M1_AXI_BRESP;
+                assign exu_m1_axi_bvalid  = M1_AXI_BVALID;
+                assign M1_AXI_BREADY      = exu_m1_axi_bready;
 
-            assign lsu_axi_arid     = exu_m1_axi_arid;
-            assign lsu_axi_araddr   = exu_m1_axi_araddr;
-            assign lsu_axi_arlen    = exu_m1_axi_arlen;
-            assign lsu_axi_arsize   = exu_m1_axi_arsize;
-            assign lsu_axi_arburst  = exu_m1_axi_arburst;
-            assign lsu_axi_arlock   = exu_m1_axi_arlock;
-            assign lsu_axi_arcache  = exu_m1_axi_arcache;
-            assign lsu_axi_arprot   = exu_m1_axi_arprot;
-            assign lsu_axi_arqos    = exu_m1_axi_arqos;
-            assign lsu_axi_arvalid  = exu_m1_axi_arvalid;
-            assign exu_m1_axi_arready = lsu_axi_arready;
+                assign lsu_axi_arid       = exu_m1_axi_arid;
+                assign lsu_axi_araddr     = exu_m1_axi_araddr;
+                assign lsu_axi_arlen      = exu_m1_axi_arlen;
+                assign lsu_axi_arsize     = exu_m1_axi_arsize;
+                assign lsu_axi_arburst    = exu_m1_axi_arburst;
+                assign lsu_axi_arlock     = exu_m1_axi_arlock;
+                assign lsu_axi_arcache    = exu_m1_axi_arcache;
+                assign lsu_axi_arprot     = exu_m1_axi_arprot;
+                assign lsu_axi_arqos      = exu_m1_axi_arqos;
+                assign lsu_axi_arvalid    = exu_m1_axi_arvalid;
+                assign exu_m1_axi_arready = lsu_axi_arready;
 
-            assign exu_m1_axi_rid   = lsu_axi_rid;
-            assign exu_m1_axi_rdata = lsu_axi_rdata;
-            assign exu_m1_axi_rresp = lsu_axi_rresp;
-            assign exu_m1_axi_rlast = lsu_axi_rlast;
-            assign exu_m1_axi_rvalid = lsu_axi_rvalid;
-            assign lsu_axi_rready   = exu_m1_axi_rready;
+                assign exu_m1_axi_rid     = lsu_axi_rid;
+                assign exu_m1_axi_rdata   = lsu_axi_rdata;
+                assign exu_m1_axi_rresp   = lsu_axi_rresp;
+                assign exu_m1_axi_rlast   = lsu_axi_rlast;
+                assign exu_m1_axi_rvalid  = lsu_axi_rvalid;
+                assign lsu_axi_rready     = exu_m1_axi_rready;
+            end
 
             assign router_dtcm_re    = 1'b0;
             assign router_dtcm_raddr = '0;
@@ -2235,6 +2428,8 @@ module core_top #(
             assign dtcm_waddr_o      = '0;
             assign dtcm_wdata_o      = '0;
         end else begin : gen_lsu_dtcm_router
+            assign dcache_wbuf_busy     = 1'b0;
+            assign dcache_hit_lookahead = 1'b0;
             // 仅向 DTCM 输出路由器精确读使能；提前读通过默认投机读口与 dtcm_axi_rd_busy_i 互斥保障
             assign dtcm_re_o    = router_dtcm_re;
             assign dtcm_raddr_o = router_dtcm_re ? router_dtcm_raddr : dispatch_dtcm_early_raddr;
@@ -2398,6 +2593,7 @@ module core_top #(
 
         .lsu_reg_wdata_i(exu_lsu_reg_wdata_o),
         .lsu_reg_we_i   (exu_lsu_reg_we_o),
+        .lsu_reg_pending_we_i(exu_lsu_reg_pending_we_o),
         .lsu_reg_hot_we_i(exu_lsu_bypass_hot_valid_o),
         .lsu_pending_reg_waddr_i(exu_lsu_pending_reg_waddr_o),
         .lsu_pending_commit_id_i(exu_lsu_pending_commit_id_o),
@@ -2487,6 +2683,9 @@ module core_top #(
 
             mmu_top #(
                 .ENABLE_TLB_COALESCING (ENABLE_TLB_COALESCING),
+                .L1_ITLB_ENTRIES       (8),
+                .L1_DTLB_ENTRIES       (8),
+                .L2_SUPER_ENTRIES      (4),
                 .AXI_ID_WIDTH          (`BUS_ID_WIDTH),
                 .AXI_ADDR_WIDTH        (`BUS_ADDR_WIDTH),
                 .AXI_DATA_WIDTH        (`BUS_DATA_WIDTH)
@@ -2515,6 +2714,7 @@ module core_top #(
                 .lsu_req_valid_i        (lsu_mmu_req_valid),
                 .lsu_req_va_i           (mmu_lsu_va_in),
                 .lsu_req_acc_type_i     (lsu_mmu_req_acc_type),
+                .lsu_ex_hold_i          (lsu_mmu_ex_hold),
                 .lsu_resp_valid_o       (lsu_mmu_resp_valid),
                 .lsu_resp_pa_o          (mmu_lsu_pa_full),
                 .lsu_resp_fault_o       (lsu_mmu_resp_fault),
@@ -2559,7 +2759,7 @@ module core_top #(
             ) u_m1_axi_arb (
                 .clk              (clk),
                 .rst_n            (rst_n),
-                .lsu_write_busy_i (exu_mem_store_busy_o || M1_AXI_AWVALID),
+                .lsu_write_busy_i (exu_mem_store_busy_o || M1_AXI_AWVALID || dcache_wbuf_busy),
                 .s0_axi_arid_i    (lsu_axi_arid),
                 .s0_axi_araddr_i  (lsu_axi_araddr),
                 .s0_axi_arlen_i   (lsu_axi_arlen),
@@ -2653,7 +2853,8 @@ module core_top #(
             logic unused_no_mmu_reqs;
             assign unused_no_mmu_reqs = ifu_mmu_req_valid ^ (^ifu_mmu_req_va) ^
                                         lsu_mmu_req_valid ^ (^lsu_mmu_req_va) ^
-                                        (^lsu_mmu_req_acc_type) ^ (^exu_lsu_fault_addr_o);
+                                        (^lsu_mmu_req_acc_type) ^ lsu_mmu_ex_hold ^
+                                        (^exu_lsu_fault_addr_o);
         end
     endgenerate
 

@@ -54,7 +54,7 @@ module clint_swi #(
     output logic                                S_AXI_RVALID,
     input  wire                                 S_AXI_RREADY,
     output logic                                timer_irq,      // 机器定时器中断输出
-    output logic                                soft_irq        // 机器软件中断输出,
+    output logic                                soft_irq,       // 机器软件中断输出
     output logic [63:0]                         mtime_o         // 64 位实时计数器输出（供 time CSR 使用）
 );
 
@@ -100,7 +100,39 @@ module clint_swi #(
     logic [31:0] mtime_lo;
     logic [31:0] mtime_hi;
 
-    assign timer_irq     = ({mtime_hi, mtime_lo} >= {mtimecmp_hi, mtimecmp_lo});
+    // 寄存定时器比较结果（32+32 并行比较后打拍），切断 64 位比较器 -> clint.take_mti -> int_assert_q 长路径
+    logic timer_irq_q;
+    logic mtime_hi_gt;
+    logic mtime_hi_eq;
+    logic mtime_lo_ge;
+    logic mtimecmp_wr_hit;
+
+    assign mtime_hi_gt     = (mtime_hi > mtimecmp_hi);
+    assign mtime_hi_eq     = (mtime_hi == mtimecmp_hi);
+    assign mtime_lo_ge     = (mtime_lo >= mtimecmp_lo);
+    assign mtimecmp_wr_hit = write_cmd_valid &&
+                             ((axi_awaddr == `CLINT_MTIMECMP_ADDR) || (axi_awaddr == `CLINT_MTIMECMP_ADDR_H));
+
+    // 32+32 并行分段递增 mtime，将 64 位进位链减半至 <=7 级 6-LUT
+    logic [31:0] mtime_lo_plus1;
+    logic [31:0] mtime_hi_plus1;
+    logic        mtime_lo_all1;
+    assign mtime_lo_plus1 = mtime_lo + 32'd1;
+    assign mtime_hi_plus1 = mtime_hi + 32'd1;
+    assign mtime_lo_all1  = &mtime_lo;
+
+    always_ff @(posedge S_AXI_ACLK) begin
+        if (!S_AXI_ARESETN) begin
+            timer_irq_q <= 1'b0;
+        end else if (mtimecmp_wr_hit) begin
+            // 写 mtimecmp 当拍清零，次拍按新阈值重新评估，杜绝清中断后的 1 拍伪挂起窗口
+            timer_irq_q <= 1'b0;
+        end else begin
+            timer_irq_q <= mtime_hi_gt || (mtime_hi_eq && mtime_lo_ge);
+        end
+    end
+
+    assign timer_irq     = timer_irq_q;
     assign soft_irq      = msip;
     assign mtime_o       = {mtime_hi, mtime_lo};
 
@@ -261,7 +293,8 @@ module clint_swi #(
             mtime_lo    <= 32'h0;
             mtime_hi    <= 32'h0;
         end else begin
-            {mtime_hi, mtime_lo} <= {mtime_hi, mtime_lo} + 64'd1;
+            mtime_lo <= mtime_lo_plus1;
+            mtime_hi <= mtime_lo_all1 ? mtime_hi_plus1 : mtime_hi;
 
             if (write_cmd_valid) begin
                 case (axi_awaddr)

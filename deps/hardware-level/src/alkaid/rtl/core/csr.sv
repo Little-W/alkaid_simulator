@@ -611,20 +611,72 @@ module csr #(
     assign inhibit_cy = mcountinhibit_bits[0];  // CY 位：禁止 mcycle 递增
     assign inhibit_ir = mcountinhibit_bits[2];  // IR 位：禁止 minstret 递增
 
-    // mcycle 低位更新与溢出检测
+    // mcycle / minstret 递增器：RV64 使用 4x16-bit 并行进位选择递增，将 64 位 +1 压缩至 <=7 级 6-LUT
     logic                       mcycle_carry;
+    logic [`REG_DATA_WIDTH-1:0] mcycle_inc;
     logic [`REG_DATA_WIDTH-1:0] mcycle_next;
-    assign mcycle_carry = (&mcycle);
-    assign mcycle_next  = exu_wr_mcycle ? data_i :
-                          (inhibit_cy   ? mcycle : (mcycle + {{(`REG_DATA_WIDTH - 1){1'b0}}, 1'b1}));
-
-    // minstret 低位更新与溢出检测（保留 instret_overflow 语义）
     logic                       minstret_carry;
+    logic [`REG_DATA_WIDTH-1:0] minstret_inc;
     logic [`REG_DATA_WIDTH-1:0] minstret_next;
-    assign minstret_carry = inst_valid_i && (&minstret);
-    assign minstret_next  = exu_wr_minstret ? data_i :
-                            ((inst_valid_i && !inhibit_ir) ?
-                                (minstret + {{(`REG_DATA_WIDTH - 1){1'b0}}, 1'b1}) : minstret);
+
+    generate
+        if (`REG_DATA_WIDTH == 64) begin : gen_rv64_fast_counters
+            logic [3:0] cy_all1;
+            logic [2:0] cy_cin;
+            logic [15:0] cy_s0, cy_s1, cy_s2, cy_s3;
+            assign cy_all1[0] = &mcycle[15:0];
+            assign cy_all1[1] = &mcycle[31:16];
+            assign cy_all1[2] = &mcycle[47:32];
+            assign cy_all1[3] = &mcycle[63:48];
+            assign cy_cin[0]  = cy_all1[0];
+            assign cy_cin[1]  = cy_all1[0] & cy_all1[1];
+            assign cy_cin[2]  = cy_all1[0] & cy_all1[1] & cy_all1[2];
+            assign cy_s0      = mcycle[15:0]  + 16'd1;
+            assign cy_s1      = mcycle[31:16] + 16'd1;
+            assign cy_s2      = mcycle[47:32] + 16'd1;
+            assign cy_s3      = mcycle[63:48] + 16'd1;
+            assign mcycle_inc = {
+                cy_cin[2] ? cy_s3 : mcycle[63:48],
+                cy_cin[1] ? cy_s2 : mcycle[47:32],
+                cy_cin[0] ? cy_s1 : mcycle[31:16],
+                cy_s0
+            };
+            assign mcycle_carry = &cy_all1;
+
+            logic [3:0] ir_all1;
+            logic [2:0] ir_cin;
+            logic [15:0] ir_s0, ir_s1, ir_s2, ir_s3;
+            assign ir_all1[0] = &minstret[15:0];
+            assign ir_all1[1] = &minstret[31:16];
+            assign ir_all1[2] = &minstret[47:32];
+            assign ir_all1[3] = &minstret[63:48];
+            assign ir_cin[0]  = ir_all1[0];
+            assign ir_cin[1]  = ir_all1[0] & ir_all1[1];
+            assign ir_cin[2]  = ir_all1[0] & ir_all1[1] & ir_all1[2];
+            assign ir_s0      = minstret[15:0]  + 16'd1;
+            assign ir_s1      = minstret[31:16] + 16'd1;
+            assign ir_s2      = minstret[47:32] + 16'd1;
+            assign ir_s3      = minstret[63:48] + 16'd1;
+            assign minstret_inc = {
+                ir_cin[2] ? ir_s3 : minstret[63:48],
+                ir_cin[1] ? ir_s2 : minstret[47:32],
+                ir_cin[0] ? ir_s1 : minstret[31:16],
+                ir_s0
+            };
+            assign minstret_carry = inst_valid_i && (&ir_all1);
+        end else begin : gen_rv32_counters
+            assign mcycle_inc     = mcycle + {{(`REG_DATA_WIDTH - 1){1'b0}}, 1'b1};
+            assign mcycle_carry   = (&mcycle);
+            assign minstret_inc   = minstret + {{(`REG_DATA_WIDTH - 1){1'b0}}, 1'b1};
+            assign minstret_carry = inst_valid_i && (&minstret);
+        end
+    endgenerate
+
+    assign mcycle_next  = exu_wr_mcycle ? data_i :
+                          (inhibit_cy   ? mcycle : mcycle_inc);
+
+    assign minstret_next = exu_wr_minstret ? data_i :
+                           ((inst_valid_i && !inhibit_ir) ? minstret_inc : minstret);
 
     gnrl_dff #(
         .DW(`REG_DATA_WIDTH)

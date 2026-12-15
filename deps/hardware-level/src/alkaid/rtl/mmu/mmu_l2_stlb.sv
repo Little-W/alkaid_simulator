@@ -555,14 +555,8 @@ module mmu_l2_stlb #(
             for (int st = 0; st < SETS; st++) begin
                 plru_q[st] <= 3'b000;
                 for (int w = 0; w < WAYS; w++) begin
-                    stlb_valid_q[st][w]        <= 1'b0;
-                    stlb_tag_q[st][w]          <= '0;
-                    stlb_asid_q[st][w]         <= 8'd0;
-                    stlb_global_q[st][w]       <= 1'b0;
-                    stlb_is_coalesced_q[st][w] <= 1'b0;
-                    stlb_sub_valid_q[st][w]    <= 4'b0000;
-                    stlb_ppn_q[st][w]          <= 44'd0;
-                    stlb_perm_q[st][w]         <= 6'd0;
+                    stlb_valid_q[st][w]     <= 1'b0;
+                    stlb_sub_valid_q[st][w] <= 4'b0000;
                 end
             end
 
@@ -708,14 +702,8 @@ module mmu_l2_stlb #(
                         end
                     end
 
-                    stlb_valid_q[rf_set_q][refill_victim_way]        <= 1'b1;
-                    stlb_tag_q[rf_set_q][refill_victim_way]          <= rf_tag_hi_q;
-                    stlb_asid_q[rf_set_q][refill_victim_way]         <= rf_asid_q;
-                    stlb_global_q[rf_set_q][refill_victim_way]       <= rf_global_q;
-                    stlb_is_coalesced_q[rf_set_q][refill_victim_way] <= rf_coal_q;
-                    stlb_sub_valid_q[rf_set_q][refill_victim_way]    <= rf_sub_q;
-                    stlb_ppn_q[rf_set_q][refill_victim_way]          <= rf_ppn_q;
-                    stlb_perm_q[rf_set_q][refill_victim_way]         <= rf_perm_q;
+                    stlb_valid_q[rf_set_q][refill_victim_way]     <= 1'b1;
+                    stlb_sub_valid_q[rf_set_q][refill_victim_way] <= rf_sub_q;
                     plru_q[rf_set_q] <= plru_update_mru(rf_plru_q, refill_victim_way);
                 end
 
@@ -765,6 +753,21 @@ module mmu_l2_stlb #(
                     end
                 end
             end
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // 主阵列负载存储（无异步复位，便于综合为分布式 LUTRAM 并消除 19K-bit 复位扇出）
+    // 有效位 stlb_valid_q 复位清零，确保未写入表项永不命中
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk) begin
+        if (!sfence_valid_i && !sfence_va_pending_q && !sfence_sweep_q && rf_pending_q) begin
+            stlb_tag_q[rf_set_q][refill_victim_way]          <= rf_tag_hi_q;
+            stlb_asid_q[rf_set_q][refill_victim_way]         <= rf_asid_q;
+            stlb_global_q[rf_set_q][refill_victim_way]       <= rf_global_q;
+            stlb_is_coalesced_q[rf_set_q][refill_victim_way] <= rf_coal_q;
+            stlb_ppn_q[rf_set_q][refill_victim_way]          <= rf_ppn_q;
+            stlb_perm_q[rf_set_q][refill_victim_way]         <= rf_perm_q;
         end
     end
 

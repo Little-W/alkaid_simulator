@@ -43,6 +43,7 @@ module exu_bypass_bank #(
 ) (
     input  wire                         clk,                     // 系统时钟
     input  wire                         rst_n,                   // 低有效异步复位
+    input  wire                         exu_stall_i,             // EX 级停顿信号（停顿期间冻结当前指令所依赖的旁路槽，防止在途 LSU/MUL 写回覆盖）
 
     // 各执行单元写回旁路银行的写端口
     input  wire                         alu_write_en_i,          // ALU 旁路写使能
@@ -119,6 +120,45 @@ module exu_bypass_bank #(
     assign lsu_bank0         = {lsu_bank0_hi, lsu_bank0_byte1, lsu_bank0_lo};
     assign lsu_bypass_data_o = lsu_bank0;
 
+    // EX 级停顿（如 Sv39 DTLB 寄存/缺失或访存阻塞）期间，若后续在途 LSU/MUL 异步写回，
+    // 需将停顿前的旧旁路值锁存至保持寄存器，避免覆盖当前停顿指令正在读取的旁路操作数；
+    // lsu_bank0 本身仍保持最新值供 dispatch 侧正常读取。
+    logic [`REG_DATA_WIDTH-1:0] lsu_hold_bank;
+    logic                       lsu_hold_active;
+    logic [`REG_DATA_WIDTH-1:0] mul_hold_bank;
+    logic                       mul_hold_active;
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            lsu_hold_active <= 1'b0;
+            mul_hold_active <= 1'b0;
+        end else if (!exu_stall_i) begin
+            lsu_hold_active <= 1'b0;
+            mul_hold_active <= 1'b0;
+        end else begin
+            if (lsu_write_en_i && !lsu_hold_active) begin
+                lsu_hold_active <= 1'b1;
+            end
+            if (mul_write_en_i && !mul_hold_active) begin
+                mul_hold_active <= 1'b1;
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (exu_stall_i && lsu_write_en_i && !lsu_hold_active) begin
+            lsu_hold_bank <= lsu_bank0;
+        end
+        if (exu_stall_i && mul_write_en_i && !mul_hold_active) begin
+            mul_hold_bank <= mul_bank0;
+        end
+    end
+
+    logic [`REG_DATA_WIDTH-1:0] eff_lsu_bank;
+    logic [`REG_DATA_WIDTH-1:0] eff_mul_bank;
+    assign eff_lsu_bank = lsu_hold_active ? lsu_hold_bank : lsu_bank0;
+    assign eff_mul_bank = mul_hold_active ? mul_hold_bank : mul_bank0;
+
     // ========================================================================
     // 2. 共享两级 6-LUT 预选数据通路（将原始操作数折叠进第一级 LUT5）
     //    bypass_src 编码：00=NONE（原操作数）, 01=ALU, 10=LSU, 11=MUL
@@ -128,13 +168,13 @@ module exu_bypass_bank #(
     logic [`REG_DATA_WIDTH-1:0] lsu_or_mul_op1;
     logic [`REG_DATA_WIDTH-1:0] lsu_or_mul_op2;
 
-    // 第一级并行：5 输入单级 LUT5 完成 NONE/ALU0/ALU1 选择，LUT3 完成 LSU/MUL 选择
+    // 第一级并行：5 输入单级 LUT5 完成 NONE/ALU0/ALU1 选择，LSU/MUL 经停顿保持多路器选择
     assign none_or_alu_op1 = bypass_src_op1_i[0] ?
         (bypass_bank_op1_i ? alu_bank1 : alu_bank0) : branch_raw_op1_i;
     assign none_or_alu_op2 = bypass_src_op2_i[0] ?
         (bypass_bank_op2_i ? alu_bank1 : alu_bank0) : branch_raw_op2_i;
-    assign lsu_or_mul_op1  = bypass_src_op1_i[0] ? mul_bank0 : lsu_bank0;
-    assign lsu_or_mul_op2  = bypass_src_op2_i[0] ? mul_bank0 : lsu_bank0;
+    assign lsu_or_mul_op1  = bypass_src_op1_i[0] ? eff_mul_bank : eff_lsu_bank;
+    assign lsu_or_mul_op2  = bypass_src_op2_i[0] ? eff_mul_bank : eff_lsu_bank;
 
     // ========================================================================
     // 3. 本地条件分支快速比较器（复用 none_or_alu_op1/2，2 级 LUT 完成前递选择）
@@ -149,9 +189,9 @@ module exu_bypass_bank #(
             logic                       cond_branch_taken;
 
             assign branch_compare_op1 =
-                bypass_src_op1_i[1] ? lsu_bank0 : none_or_alu_op1;
+                bypass_src_op1_i[1] ? eff_lsu_bank : none_or_alu_op1;
             assign branch_compare_op2 =
-                bypass_src_op2_i[1] ? lsu_bank0 : none_or_alu_op2;
+                bypass_src_op2_i[1] ? eff_lsu_bank : none_or_alu_op2;
 
             if (`REG_DATA_WIDTH == 32) begin : gen_balanced_branch_compare_rv32
                 // RV32：使用原生 32 位进位链并行比较，

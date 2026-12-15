@@ -595,7 +595,37 @@ module sbpu #(
     endgenerate
 
     logic [`INST_ADDR_WIDTH-1:0] link_pc;
-    assign link_pc = pc_i + link_pc_step;
+    generate
+        if (`INST_ADDR_WIDTH == 64) begin : gen_rv64_link_pc_fast
+            logic        lp_word_cin;
+            logic [1:0]  lp_lo2;
+            logic [2:0]  lp_all1;
+            logic [2:0]  lp_cin;
+            logic [13:0] lp_s0;
+            logic [15:0] lp_s1, lp_s2, lp_s3;
+            assign lp_word_cin = ENABLE_C ? (inst_len_2_i ? pc_i[1] : 1'b1) : 1'b1;
+            assign lp_lo2      = (ENABLE_C && inst_len_2_i) ? {~pc_i[1], pc_i[0]} : pc_i[1:0];
+            assign lp_all1[0]  = &pc_i[15:2];
+            assign lp_all1[1]  = &pc_i[31:16];
+            assign lp_all1[2]  = &pc_i[47:32];
+            assign lp_cin[0]   = lp_word_cin & lp_all1[0];
+            assign lp_cin[1]   = lp_word_cin & lp_all1[0] & lp_all1[1];
+            assign lp_cin[2]   = lp_word_cin & lp_all1[0] & lp_all1[1] & lp_all1[2];
+            assign lp_s0       = pc_i[15:2]  + 14'd1;
+            assign lp_s1       = pc_i[31:16] + 16'd1;
+            assign lp_s2       = pc_i[47:32] + 16'd1;
+            assign lp_s3       = pc_i[63:48] + 16'd1;
+            assign link_pc     = {
+                lp_cin[2]   ? lp_s3 : pc_i[63:48],
+                lp_cin[1]   ? lp_s2 : pc_i[47:32],
+                lp_cin[0]   ? lp_s1 : pc_i[31:16],
+                lp_word_cin ? lp_s0 : pc_i[15:2],
+                lp_lo2
+            };
+        end else begin : gen_rv32_link_pc
+            assign link_pc = pc_i + link_pc_step;
+        end
+    endgenerate
 
     // 返回地址栈深度为二时采用三个物理寄存器轮换角色，其他深度使用通用栈指针
     generate
@@ -841,7 +871,50 @@ module sbpu #(
             assign c_b_imm_ext = {{(`INST_ADDR_WIDTH-13){c_b_imm[12]}}, c_b_imm};
             assign bj_imm = inst_jal ? inst_j_type_imm :
                             (use_c_decode ? c_b_imm_ext : rv_inst_b_type_imm);
-            assign bj_target_addr     = pc_i + bj_imm;
+            if (`INST_ADDR_WIDTH == 64) begin : gen_rv64_bj_target_fast
+                // bj_imm[63:21] 全为符号位 bj_imm[20]，将 64 位加法拆分为低 21 位进位选择加 + 高 43 位并行 +1/-1
+                logic [10:0] lo0_sum;
+                logic [11:0] lo1_sum0, lo1_sum1;
+                logic [20:0] lo_sum;
+                logic        lo_cout;
+                assign lo0_sum  = {1'b0, pc_i[9:0]}   + {1'b0, bj_imm[9:0]};
+                assign lo1_sum0 = {1'b0, pc_i[20:10]} + {1'b0, bj_imm[20:10]};
+                assign lo1_sum1 = {1'b0, pc_i[20:10]} + {1'b0, bj_imm[20:10]} + 12'd1;
+                assign lo_sum   = {lo0_sum[10] ? lo1_sum1[10:0] : lo1_sum0[10:0], lo0_sum[9:0]};
+                assign lo_cout  = lo0_sum[10] ? lo1_sum1[11] : lo1_sum0[11];
+
+                // 高 43 位 pc_i[63:21] 并行预计算 +1（正偏移进位）与 -1（负偏移借位），仅依赖 pc_i
+                logic [14:0] hi_inc0, hi_dec0;
+                logic [13:0] hi_inc1, hi_dec1, hi_inc2, hi_dec2;
+                logic        hi_all1_0, hi_all1_1, hi_all0_0, hi_all0_1;
+                logic [42:0] pc_hi_inc, pc_hi_dec, pc_hi_sel;
+                assign hi_all1_0 = &pc_i[35:21];
+                assign hi_all1_1 = &pc_i[49:36];
+                assign hi_all0_0 = ~(|pc_i[35:21]);
+                assign hi_all0_1 = ~(|pc_i[49:36]);
+                assign hi_inc0   = pc_i[35:21] + 15'd1;
+                assign hi_inc1   = pc_i[49:36] + 14'd1;
+                assign hi_inc2   = pc_i[63:50] + 14'd1;
+                assign hi_dec0   = pc_i[35:21] - 15'd1;
+                assign hi_dec1   = pc_i[49:36] - 14'd1;
+                assign hi_dec2   = pc_i[63:50] - 14'd1;
+                assign pc_hi_inc = {
+                    (hi_all1_0 & hi_all1_1) ? hi_inc2 : pc_i[63:50],
+                    hi_all1_0               ? hi_inc1 : pc_i[49:36],
+                    hi_inc0
+                };
+                assign pc_hi_dec = {
+                    (hi_all0_0 & hi_all0_1) ? hi_dec2 : pc_i[63:50],
+                    hi_all0_0               ? hi_dec1 : pc_i[49:36],
+                    hi_dec0
+                };
+                assign pc_hi_sel = (!bj_imm[20] &&  lo_cout) ? pc_hi_inc :
+                                   ( bj_imm[20] && !lo_cout) ? pc_hi_dec :
+                                                               pc_i[63:21];
+                assign bj_target_addr = {pc_hi_sel, lo_sum};
+            end else begin : gen_rv32_bj_target
+                assign bj_target_addr = pc_i + bj_imm;
+            end
             assign branch_target_addr = bj_target_addr;
             assign jal_target_addr    = bj_target_addr;
         end else begin : gen_rv_branch_target

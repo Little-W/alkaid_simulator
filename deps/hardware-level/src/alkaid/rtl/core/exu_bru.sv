@@ -157,6 +157,9 @@ module exu_bru #(
         jalr_csa_p[`INST_ADDR_WIDTH-1:1] ^ ~jalr_csa_g_shifted[`INST_ADDR_WIDTH-1:1],
         pred_target_i[0]
     };
+    logic pred_jalr_en;
+    assign pred_jalr_en = is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i;
+
     generate
         if (`INST_ADDR_WIDTH == 64) begin : gen_jalr_eq_tree64
             logic [10:0] jalr_or1;
@@ -168,6 +171,7 @@ module exu_bru #(
             assign jalr_or2[0]      = |jalr_or1[5:0];
             assign jalr_or2[1]      = |jalr_or1[10:6];
             assign jalr_eq_mismatch = jalr_or2[0] | jalr_or2[1];
+            assign pred_jalr_miss   = pred_jalr_en & (jalr_or2[0] | jalr_or2[1]);
         end else begin : gen_jalr_eq_tree32
             logic [5:0] jalr_or1;
             for (genvar g = 0; g < 5; g = g + 1) begin : g_or1
@@ -175,14 +179,13 @@ module exu_bru #(
             end
             assign jalr_or1[5]      = |jalr_diff_vec[`INST_ADDR_WIDTH-1:30];
             assign jalr_eq_mismatch = |jalr_or1;
+            assign pred_jalr_miss   = pred_jalr_en & (|jalr_or1);
         end
     endgenerate
-
-    assign pred_jalr_miss =
-        is_pred_jalr_i & req_bjp_i & bjp_op_jalr_i & jalr_eq_mismatch;
-    assign cond_branch_req =
-        req_bjp_i & (bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
-                     bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i);
+    assign cond_branch_req   = req_bjp_i & (
+        bjp_op_beq_i | bjp_op_bne_i | bjp_op_blt_i |
+        bjp_op_bltu_i | bjp_op_bge_i | bjp_op_bgeu_i
+    );
     assign legacy_noncond_redirect =
         pred_jalr_miss | sys_op_fence_i |
         (req_bjp_i && bjp_op_jalr_i && !is_pred_branch_i && !is_pred_jalr_i);
@@ -216,12 +219,18 @@ module exu_bru #(
                 logic [63:0] res;
                 begin
                     for (int blk = 0; blk < 16; blk = blk + 1) begin
-                        r0        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]};
-                        r1        = {1'b0, a[blk*4 +: 4]} + {1'b0, b[blk*4 +: 4]} + 5'd1;
-                        sum0[blk] = r0[3:0];
-                        sum1[blk] = r1[3:0];
-                        g0[blk]   = r0[4];
-                        p0[blk]   = r1[4];
+                        logic [3:0] aa, bb;
+                        logic [2:0] lo0, lo1, hi0, hi1;
+                        aa        = a[blk*4 +: 4];
+                        bb        = b[blk*4 +: 4];
+                        lo0       = {1'b0, aa[1:0]} + {1'b0, bb[1:0]};
+                        lo1       = {1'b0, aa[1:0]} + {1'b0, bb[1:0]} + 3'd1;
+                        hi0       = {1'b0, aa[3:2]} + {1'b0, bb[3:2]};
+                        hi1       = {1'b0, aa[3:2]} + {1'b0, bb[3:2]} + 3'd1;
+                        sum0[blk] = {lo0[2] ? hi1[1:0] : hi0[1:0], lo0[1:0]};
+                        sum1[blk] = {lo1[2] ? hi1[1:0] : hi0[1:0], lo1[1:0]};
+                        g0[blk]   = hi0[2] | (hi1[2] & lo0[2]);
+                        p0[blk]   = hi0[2] | (hi1[2] & lo1[2]);
                     end
                     g1[0] = g0[0];
                     p1[0] = p0[0];
@@ -436,32 +445,37 @@ module exu_bru #(
                 assign jump_flag    = cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
             end else begin : gen_c_jump_flag
                 logic unpred_inst;
-                logic base_redirect;
+                logic base_redirect_no_jalr_miss;
                 logic c_target_diff;
-
+                logic non_jalr_t0;
+                logic non_jalr_t1;
+                logic non_jalr_flag;
                 assign unpred_inst = ~is_pred_branch_i & ~is_pred_jalr_i;
-                assign base_redirect =
-                    pred_jalr_miss | sys_op_fence_i |
-                    (req_bjp_i & bjp_op_jalr_i & unpred_inst);
+                assign base_redirect_no_jalr_miss =
+                    sys_op_fence_i | (req_bjp_i & bjp_op_jalr_i & unpred_inst);
                 assign c_target_diff =
                     is_pred_branch_i & cond_branch_req &
                     (bjp_adder_result_i != pred_target_i);
 
-                assign jump_flag_t0 = base_redirect | (is_pred_branch_i & req_bjp_i);
-                assign jump_flag_t1 = base_redirect | unpred_inst | c_target_diff;
-                assign jump_flag    = cond_branch_taken ? jump_flag_t1 : jump_flag_t0;
+                assign non_jalr_t0 =
+                    base_redirect_no_jalr_miss | (is_pred_branch_i & req_bjp_i);
+                assign non_jalr_t1 =
+                    base_redirect_no_jalr_miss | unpred_inst | c_target_diff;
+                assign non_jalr_flag =
+                    cond_branch_taken ? non_jalr_t1 : non_jalr_t0;
+                // pred_jalr_miss 与 cond_branch_taken 无关，后置合并以缩短 JALR 比较到输出级数
+                assign jump_flag_t0 = non_jalr_t0 | pred_jalr_miss;
+                assign jump_flag_t1 = non_jalr_t1 | pred_jalr_miss;
+                assign jump_flag    = non_jalr_flag | pred_jalr_miss;
             end
 
             // 2-bit 扁平化目标选择器：2'b00 顺序 PC，2'b01 分支/JAL 目标，2'b10 JALR 目标
             logic [1:0]                  legacy_target_sel;
             logic [`INST_ADDR_WIDTH-1:0] legacy_jump_addr;
-
+            // 目标类型仅依赖指令类别与回滚标志，将 64 位目标比较（jalr_eq_mismatch / pred_branch_target_miss）
+            // 从 jump_addr_o 选择路径中解耦（跳转有效性仍由 jump_flag_o 精确门控）
             always_comb begin
-                if (pred_jalr_miss) begin
-                    legacy_target_sel = 2'b10;
-                end else if (pred_branch_target_miss) begin
-                    legacy_target_sel = 2'b01;
-                end else if (sys_op_fence_i || pred_rollback) begin
+                if (sys_op_fence_i || (pred_rollback && !is_pred_jalr_i)) begin
                     legacy_target_sel = 2'b00;
                 end else if (bjp_op_jalr_i) begin
                     legacy_target_sel = 2'b10;
