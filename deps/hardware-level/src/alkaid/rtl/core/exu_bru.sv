@@ -573,29 +573,33 @@ module exu_bru #(
     // ========================================================================
     // 5. 跳转目标非对齐异常与专用条件重定向输出
     // ========================================================================
-    // 跳转目标地址对齐异常检查（启用 C 扩展时 2 字节对齐，否则 4 字节对齐）
+    // 跳转目标地址对齐异常检查（启用 C 扩展时 2 字节对齐且 JALR 清除 bit[0]，目标不可能非对齐）
     logic jal_target_misaligned;
-    logic jalr_target_misaligned;
 
     generate
         if (ENABLE_C) begin : gen_c_target_alignment
-            assign jal_target_misaligned  = bjp_adder_result_i[0];
-            assign jalr_target_misaligned = jalr_target_addr[0];
+            // RISC-V C 扩展（IALIGN=16）：B/J 立即数恒为 2 字节倍数且 JALR 清除 bit[0]，
+            // 跳转/分支目标地址不可能非对齐；常量 0 可彻底切断 cond_branch_taken -> misaligned_fetch_o 路径
+            assign jal_target_misaligned = 1'b0;
+            assign link_misaligned_o     = 1'b0;
+            assign misaligned_fetch_o    = 1'b0;
         end else begin : gen_no_c_target_alignment
-            assign jal_target_misaligned  = bjp_adder_result_i[1];
+            logic jalr_target_misaligned;
+
+            assign jal_target_misaligned = bjp_adder_result_i[1];
             // 直接由最低 2 位计算 JALR 目标地址 bit[1]，避免 32 位进位链进入非对齐判定
             assign jalr_target_misaligned =
                 bru_op1[1] ^ dec_imm_i[1] ^ (bru_op1[0] & dec_imm_i[0]);
+
+            assign link_misaligned_o =
+                req_bjp_i &&
+                ((bjp_op_jal_i && jal_target_misaligned) ||
+                 (bjp_op_jalr_i && jalr_target_misaligned));
+            assign misaligned_fetch_o =
+                link_misaligned_o ||
+                (req_bjp_i && cond_branch_taken && jal_target_misaligned);
         end
     endgenerate
-
-    assign link_misaligned_o =
-        req_bjp_i &&
-        ((bjp_op_jal_i && jal_target_misaligned) ||
-         (bjp_op_jalr_i && jalr_target_misaligned));
-    assign misaligned_fetch_o =
-        link_misaligned_o ||
-        (req_bjp_i && cond_branch_taken && jal_target_misaligned);
 
     // 通用重定向仅检查本次实际采用的目标地址是否对齐，回滚到顺序 PC 不受分支目标非对齐抑制
     logic generic_redirect_misaligned;

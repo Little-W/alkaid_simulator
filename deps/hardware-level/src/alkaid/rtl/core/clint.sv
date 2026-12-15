@@ -506,22 +506,28 @@ module clint #(
     end
 
     // 保存异常附加值（mtval / stval）
+    // 上游 core_top 已为取指页/访问异常直接提供精确 fault_addr_i（含跨页 PC+2），
+    // 消除 64 位 (fault_addr_i != 0) 6 级 CARRY4 比较链，将 mtval_reg 输入压缩至 <= 2 级 LUT
+    logic mtval_sel_fault_addr;
+    logic mtval_sel_inst_data;
+
+    assign mtval_sel_fault_addr =
+        SUP_EN && (inst_page_fault_i || inst_access_fault_i ||
+                   (!illegal_inst_i &&
+                    (load_page_fault_i || store_page_fault_i ||
+                     load_access_fault_i || store_access_fault_i ||
+                     misaligned_load_i || misaligned_store_i ||
+                     misaligned_fetch_i)));
+    assign mtval_sel_inst_data =
+        illegal_inst_i && !(SUP_EN && (inst_page_fault_i || inst_access_fault_i));
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             mtval_reg <= `ZeroWord;
         end else if (clint_idle) begin
-            if (SUP_EN && (inst_page_fault_i || inst_access_fault_i)) begin
-                mtval_reg <= (fault_addr_i != `ZeroWord) ? fault_addr_i : inst_addr_i;
-            end else if (illegal_inst_i) begin
-                mtval_reg <= inst_data_i;
-            end else if (SUP_EN && (load_page_fault_i || store_page_fault_i ||
-                                    load_access_fault_i || store_access_fault_i ||
-                                    misaligned_load_i || misaligned_store_i ||
-                                    misaligned_fetch_i)) begin
-                mtval_reg <= fault_addr_i;
-            end else begin
-                mtval_reg <= `ZeroWord;
-            end
+            mtval_reg <= mtval_sel_fault_addr ? fault_addr_i :
+                         mtval_sel_inst_data  ? inst_data_i  :
+                                                `ZeroWord;
         end
     end
 

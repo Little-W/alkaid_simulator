@@ -1,14 +1,13 @@
 /*
  * Core-Integrated 2-Way Set-Associative L1 Data Cache (16 KB, 32B Line)
- * Write-Through with 4-Entry Non-Blocking Write Buffer + Load Hit Lookahead
+ * Write-Through with 4-Entry Non-Blocking Write Buffer + Synchronous BRAM Tag/Data
  *
  * - Sits directly between exu_lsu and core_m1_axi_arb / M1_AXI inside core_top
- * - Pipelined 1-cycle load hit latency (ARREADY=1 -> RVALID=1 next cycle)
- * - Distributed-RAM tag arrays (256x14 x 2 ways) enable:
- *   1. Deterministic 0-cycle dcache_hit_lookahead_o for 1-cycle load-to-use bypass in dispatch
- *   2. Simultaneous Load S0 + Store S0 in the same cycle (independent SDP BRAM R/W ports)
- *   3. 1-LUT Stage 1 RDATA mux (registered s1_hit_w0_q / s1_hit_w1_q)
- * - 1-cycle non-blocking DDR store accept (AW/W independent accept -> WBUF + SDP BRAM write)
+ * - Synchronous Block RAMs for both Tag (256x14 x 2 ways -> 2 RAMB18E1) and
+ *   Data (1024x64 x 2 ways -> 4 RAMB36E1) with single muxed write port & byte-write-enable
+ * - Valid and LRU bits kept in small FFs
+ * - Fully registered Slave AXI R/B outputs (zero combinational BRAM-to-output path at 150 MHz)
+ * - 1-cycle non-blocking DDR store accept (AW/W independent accept -> WBUF + pipelined tag/data update)
  * - 4-beat INCR burst refill (ARLEN=3, 32-byte line) on DDR load misses
  * - Full coherence for Sv39 PTW (via wbuf_busy_o -> core_m1_axi_arb), fence/fence.i/sfence.vma,
  *   MMIO (< 0x8000_0000), and AMO/LR/SC (ARLOCK/AWLOCK bypass + set invalidation)
@@ -31,7 +30,7 @@ module core_dcache #(
 
     // Busy indicator for PTW / fence / fence.i / sfence.vma drain synchronization
     output wire                      wbuf_busy_o,
-    // Deterministic 1-cycle hit lookahead for exu_lsu/dispatch bypass wakeup
+    // Deterministic 1-cycle hit lookahead (tied 0 with synchronous BRAM tags)
     output wire                      dcache_hit_lookahead_o,
 
     // Slave AXI4 Interface (from exu_lsu)
@@ -156,15 +155,17 @@ module core_dcache #(
     logic [NUM_SETS-1:0] valid_w1_q;
     logic [NUM_SETS-1:0] lru_q;
 
-    // Distributed-RAM tag arrays (dual async read for simultaneous Load S0 & Store S0)
-    logic [TAG_WIDTH-1:0]  tag_ram_w0  [0:NUM_SETS-1];
-    logic [TAG_WIDTH-1:0]  tag_ram_w1  [0:NUM_SETS-1];
+    // Synchronous Simple-Dual-Port Block RAMs for tags (256x14 x 2 ways -> 2 RAMB18E1)
+    (* ram_style = "block" *) logic [TAG_WIDTH-1:0]  tag_ram_w0  [0:NUM_SETS-1];
+    (* ram_style = "block" *) logic [TAG_WIDTH-1:0]  tag_ram_w1  [0:NUM_SETS-1];
 
-    // Synchronous Simple-Dual-Port RAMs for data (independent Read & Byte-Write ports)
-    logic [DATA_WIDTH-1:0] data_ram_w0 [0:DATA_DEPTH-1];
-    logic [DATA_WIDTH-1:0] data_ram_w1 [0:DATA_DEPTH-1];
+    // Synchronous Simple-Dual-Port Block RAMs for data (1024x64 x 2 ways -> 4 RAMB36E1)
+    (* ram_style = "block" *) logic [DATA_WIDTH-1:0] data_ram_w0 [0:DATA_DEPTH-1];
+    (* ram_style = "block" *) logic [DATA_WIDTH-1:0] data_ram_w1 [0:DATA_DEPTH-1];
 
     // Registered BRAM read outputs
+    logic [TAG_WIDTH-1:0]  tag_r0_q;
+    logic [TAG_WIDTH-1:0]  tag_r1_q;
     logic [DATA_WIDTH-1:0] data_r0_q;
     logic [DATA_WIDTH-1:0] data_r1_q;
 
@@ -180,10 +181,26 @@ module core_dcache #(
     logic [DATA_WIDTH-1:0]   w_data_q;
     logic [STRB_WIDTH-1:0]   w_strb_q;
 
+    // Pipelined Store Stage 1 registers (tag compare -> data BRAM byte write)
+    logic                    st_tag_pend_q;
+    logic [TAG_WIDTH-1:0]    st_tag_q;
+    logic [INDEX_BITS-1:0]   st_set_q;
+    logic [WORD_BITS-1:0]    st_word_q;
+    logic [DATA_WIDTH-1:0]   st_data_q;
+    logic [STRB_WIDTH-1:0]   st_strb_q;
+    logic                    st_v0_q;
+    logic                    st_v1_q;
+
     // Slave B response register
     logic                    b_valid_q;
     logic [ID_WIDTH-1:0]     b_id_q;
     logic [1:0]              b_resp_q;
+
+    // Slave R response registers (clean FF outputs, zero BRAM-to-output path)
+    logic                    r_valid_q;
+    logic [ID_WIDTH-1:0]     r_id_q;
+    logic [DATA_WIDTH-1:0]   r_data_q;
+    logic [1:0]              r_resp_q;
 
     // Load Stage 1 pipeline registers
     logic                    s1_valid_q;
@@ -195,8 +212,6 @@ module core_dcache #(
     logic                    s1_is_ddr_q;
     logic                    s1_v0_q;
     logic                    s1_v1_q;
-    logic                    s1_hit_w0_q;
-    logic                    s1_hit_w1_q;
 
     // Miss / refill / bypass tracking
     logic                    refill_way_q;
@@ -219,21 +234,24 @@ module core_dcache #(
     // Non-Blocking Write Buffer (DDR Write-Through Drain Engine, narrowed addr)
     // =========================================================================
     logic [CACHE_ADDR_WIDTH-1:0] wbuf_addr [0:WBUF_DEPTH-1];
-    logic [DATA_WIDTH-1:0]   wbuf_data [0:WBUF_DEPTH-1];
-    logic [STRB_WIDTH-1:0]   wbuf_strb [0:WBUF_DEPTH-1];
-    logic [2:0]              wbuf_prot [0:WBUF_DEPTH-1];
-    logic [WBUF_PTR_W-1:0]   wbuf_wr_ptr_q;
-    logic [WBUF_PTR_W-1:0]   wbuf_rd_ptr_q;
-    logic [WBUF_CNT_W-1:0]   wbuf_count_q;
-    logic                    wbuf_aw_done_q;
-    logic                    wbuf_w_done_q;
-    logic [4:0]              m_b_out_q;
+    logic [DATA_WIDTH-1:0]       wbuf_data [0:WBUF_DEPTH-1];
+    logic [STRB_WIDTH-1:0]       wbuf_strb [0:WBUF_DEPTH-1];
+    logic [2:0]                  wbuf_prot [0:WBUF_DEPTH-1];
+    logic [WBUF_PTR_W-1:0]       wbuf_wr_ptr_q;
+    logic [WBUF_PTR_W-1:0]       wbuf_rd_ptr_q;
+    logic [WBUF_CNT_W-1:0]       wbuf_count_q;
+    logic                        wbuf_aw_done_q;
+    logic                        wbuf_w_done_q;
+    logic [4:0]                  m_b_out_q;
 
     wire wbuf_full  = (wbuf_count_q == WBUF_CNT_W'(WBUF_DEPTH));
     wire wbuf_empty = (wbuf_count_q == '0) && (m_b_out_q == 5'd0) && !wbuf_aw_done_q && !wbuf_w_done_q;
 
     // Exported busy signal for PTW / fence / fence.i / sfence.vma
-    assign wbuf_busy_o = !wbuf_empty || aw_pend_q || w_pend_q || (state_q == ST_BYPASS_W);
+    assign wbuf_busy_o = !wbuf_empty || aw_pend_q || w_pend_q || st_tag_pend_q || (state_q == ST_BYPASS_W);
+
+    // Synchronous BRAM tags -> lookahead disabled cleanly
+    assign dcache_hit_lookahead_o = 1'b0;
 
     // Effective pending store (combining latched + incoming)
     wire                    eff_aw_valid  = aw_pend_q || S_AXI_AWVALID;
@@ -255,77 +273,57 @@ module core_dcache #(
     wire store_pair_ready   = eff_aw_valid && eff_w_valid;
     wire store_is_cacheable = eff_aw_is_ddr && !eff_aw_lock;
 
-    // Stage 1 Load Hit (registered from Stage 0 tag compare -> 1 LUT RDATA mux)
+    // Stage 1 Load Hit (from synchronous BRAM tag_r0_q / tag_r1_q; feeds internal FFs only)
     wire [TAG_WIDTH-1:0]    s1_tag    = s1_addr_q[CACHE_ADDR_WIDTH-1:TAG_LSB];
     wire [INDEX_BITS-1:0]   s1_set    = s1_addr_q[TAG_LSB-1:LINE_BITS];
     wire [WORD_BITS-1:0]    s1_word   = s1_addr_q[LINE_BITS-1:BYTE_BITS];
-    wire                    s1_hit    = s1_hit_w0_q || s1_hit_w1_q;
+    wire                    s1_hit_w0 = s1_is_ddr_q && !s1_lock_q && s1_v0_q && (tag_r0_q == s1_tag);
+    wire                    s1_hit_w1 = s1_is_ddr_q && !s1_lock_q && s1_v1_q && (tag_r1_q == s1_tag);
+    wire                    s1_hit    = s1_hit_w0 || s1_hit_w1;
 
-    wire s1_hit_valid   = (state_q == ST_IDLE) && s1_valid_q && s1_hit;
-    wire s1_hit_consume = s1_hit_valid && S_AXI_RREADY;
-    wire s1_miss_active = (state_q == ST_IDLE) && s1_valid_q && !s1_hit;
+    wire b_slot_free = !b_valid_q || S_AXI_BREADY;
+    wire r_slot_free = !r_valid_q || S_AXI_RREADY;
 
-    wire b_slot_free  = !b_valid_q || S_AXI_BREADY;
-    wire s1_slot_free = !s1_valid_q || s1_hit_consume;
-
-    // Cacheable store can launch even simultaneously with a Load S0 (uses independent SDP BRAM write port)
-    wire launch_cache_store = (state_q == ST_IDLE) && !s1_miss_active &&
+    // Cacheable store launches in ST_IDLE when no Load S1 is active (supports 1 store/cycle pipelining)
+    wire launch_cache_store = (state_q == ST_IDLE) && !s1_valid_q &&
                               store_pair_ready && store_is_cacheable &&
                               !wbuf_full && b_slot_free;
 
-    // Bypass/AMO store waits until WBUF and Load S1 are completely empty
+    // Bypass/AMO store waits until WBUF, Store S1, and Load S1 are completely empty
     wire launch_bypass_store = (state_q == ST_IDLE) && store_pair_ready && !store_is_cacheable &&
-                               wbuf_empty && !s1_valid_q && b_slot_free;
+                               wbuf_empty && !st_tag_pend_q && !s1_valid_q && b_slot_free;
 
     wire store_launched = launch_cache_store || launch_bypass_store;
 
-    // Stage 0 Store tag lookup (0-cycle distributed RAM)
-    wire st_hit_w0 = launch_cache_store && valid_w0_q[eff_aw_set] && (tag_ram_w0[eff_aw_set] == eff_aw_tag);
-    wire st_hit_w1 = launch_cache_store && valid_w1_q[eff_aw_set] && (tag_ram_w1[eff_aw_set] == eff_aw_tag);
+    // Stage 1 Store tag compare (from synchronous BRAM tag_r0_q / tag_r1_q)
+    wire st_hit_w0 = st_tag_pend_q && st_v0_q && (tag_r0_q == st_tag_q);
+    wire st_hit_w1 = st_tag_pend_q && st_v1_q && (tag_r1_q == st_tag_q);
 
     // Slave AW / W ready
     assign S_AXI_AWREADY = !aw_pend_q && (state_q != ST_BYPASS_W);
     assign S_AXI_WREADY  = !w_pend_q  && (state_q != ST_BYPASS_W);
 
-    // Slave B channel
+    // Slave B channel (100% FF outputs)
     assign S_AXI_BVALID = b_valid_q;
     assign S_AXI_BID    = b_id_q;
     assign S_AXI_BRESP  = b_resp_q;
 
-    // Stage 0 Load Decode & 0-Cycle Distributed-RAM Tag Lookup
-    wire [TAG_WIDTH-1:0]  s0_tag    = S_AXI_ARADDR[CACHE_ADDR_WIDTH-1:TAG_LSB];
+    // Stage 0 Load Decode
     wire [INDEX_BITS-1:0] s0_set    = S_AXI_ARADDR[TAG_LSB-1:LINE_BITS];
     wire [WORD_BITS-1:0]  s0_word   = S_AXI_ARADDR[LINE_BITS-1:BYTE_BITS];
     wire                  s0_is_ddr = (S_AXI_ARADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
                                        CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
-    wire                  s0_v0     = valid_w0_q[s0_set];
-    wire                  s0_v1     = valid_w1_q[s0_set];
-    wire                  s0_hit_w0 = s0_is_ddr && !S_AXI_ARLOCK && s0_v0 && (tag_ram_w0[s0_set] == s0_tag);
-    wire                  s0_hit_w1 = s0_is_ddr && !S_AXI_ARLOCK && s0_v1 && (tag_ram_w1[s0_set] == s0_tag);
 
-    // Export deterministic 1-cycle hit lookahead for exu_lsu/dispatch bypass wakeup
-    assign dcache_hit_lookahead_o = s0_hit_w0 || s0_hit_w1;
-
-    // Same-cycle RAW word conflict if a cacheable store is writing the exact same 64-bit word
-    wire same_word_raw = launch_cache_store &&
-                         (S_AXI_ARADDR[TAG_LSB-1:BYTE_BITS] == eff_aw_addr[TAG_LSB-1:BYTE_BITS]);
-
-    // Block Load S0 if any older/arriving store is pending or stalled without launching this cycle
-    // (prevents a younger load from overtaking a pending store and reading stale data)
-    wire store_pending_blocked = (eff_aw_valid || eff_w_valid) && !launch_cache_store;
-
-    // Accept Load S0 when ST_IDLE, S1 free, no pending/stalled store, and no same-word RAW
-    assign S_AXI_ARREADY = (state_q == ST_IDLE) && s1_slot_free &&
-                           !launch_bypass_store && !same_word_raw &&
-                           !store_pending_blocked;
+    // Accept Load S0 when ST_IDLE, S1 empty, no pending store or store data write (zero BRAM-to-ARREADY path)
+    assign S_AXI_ARREADY = (state_q == ST_IDLE) && !s1_valid_q && !st_tag_pend_q &&
+                           !eff_aw_valid && !eff_w_valid;
     wire s0_load_accept  = S_AXI_ARVALID && S_AXI_ARREADY;
 
-    // Slave R channel
-    assign S_AXI_RVALID = s1_hit_valid || (state_q == ST_RESP);
-    assign S_AXI_RID    = s1_id_q;
-    assign S_AXI_RDATA  = (state_q == ST_RESP) ? miss_rdata_q :
-                          (s1_hit_w1_q ? data_r1_q : data_r0_q);
-    assign S_AXI_RRESP  = (state_q == ST_RESP) ? miss_rresp_q : 2'b00;
+    // Slave R channel (100% FF outputs)
+    assign S_AXI_RVALID = r_valid_q;
+    assign S_AXI_RID    = r_id_q;
+    assign S_AXI_RDATA  = r_data_q;
+    assign S_AXI_RRESP  = r_resp_q;
     assign S_AXI_RLAST  = 1'b1;
 
     // Master Read channel
@@ -369,49 +367,66 @@ module core_dcache #(
     assign M_AXI_BREADY  = (state_q == ST_BYPASS_W) ? (bpw_aw_sent_q && bpw_w_sent_q) : 1'b1;
 
     // =========================================================================
-    // Synchronous SDP BRAM Read & Write Ports + Distributed Tag Write
+    // Synchronous SDP Block RAMs (Tag & Data, single muxed write port per array)
     // =========================================================================
+    wire                            tag_rd_en   = s0_load_accept || launch_cache_store;
+    wire [INDEX_BITS-1:0]           tag_rd_addr = launch_cache_store ? eff_aw_set : s0_set;
+    wire                            refill_tag_we = (state_q == ST_MISS_R) && M_AXI_RVALID && M_AXI_RLAST;
+    wire                            tag_we_w0   = refill_tag_we && !refill_way_q;
+    wire                            tag_we_w1   = refill_tag_we &&  refill_way_q;
+
     wire [INDEX_BITS+WORD_BITS-1:0] data_rd_addr = {s0_set, s0_word};
     wire [INDEX_BITS+WORD_BITS-1:0] refill_waddr = {s1_set, beat_cnt_q};
-    wire [INDEX_BITS+WORD_BITS-1:0] st_waddr     = {eff_aw_set, eff_aw_word};
+    wire [INDEX_BITS+WORD_BITS-1:0] st_waddr     = {st_set_q, st_word_q};
+    wire                            refill_data_we = (state_q == ST_MISS_R) && M_AXI_RVALID;
 
-    wire refill_data_we = (state_q == ST_MISS_R) && M_AXI_RVALID;
-    wire refill_tag_we  = (state_q == ST_MISS_R) && M_AXI_RVALID && M_AXI_RLAST;
+    wire [INDEX_BITS+WORD_BITS-1:0] data_waddr  = refill_data_we ? refill_waddr : st_waddr;
+    wire [DATA_WIDTH-1:0]           data_wdata  = refill_data_we ? M_AXI_RDATA  : st_data_q;
+    wire [STRB_WIDTH-1:0]           data_we_w0  = (refill_data_we && !refill_way_q) ? {STRB_WIDTH{1'b1}} :
+                                                  (st_hit_w0 ? st_strb_q : '0);
+    wire [STRB_WIDTH-1:0]           data_we_w1  = (refill_data_we &&  refill_way_q) ? {STRB_WIDTH{1'b1}} :
+                                                  (st_hit_w1 ? st_strb_q : '0);
 
+    // Tag RAM Way 0 (RAMB18E1)
     always_ff @(posedge clk) begin
-        // Independent Read Port (Load S0)
+        if (tag_rd_en) begin
+            tag_r0_q <= tag_ram_w0[tag_rd_addr];
+        end
+        if (tag_we_w0) begin
+            tag_ram_w0[s1_set] <= s1_tag;
+        end
+    end
+
+    // Tag RAM Way 1 (RAMB18E1)
+    always_ff @(posedge clk) begin
+        if (tag_rd_en) begin
+            tag_r1_q <= tag_ram_w1[tag_rd_addr];
+        end
+        if (tag_we_w1) begin
+            tag_ram_w1[s1_set] <= s1_tag;
+        end
+    end
+
+    // Data RAM Way 0 (2x RAMB36E1, Xilinx byte-write-enable template)
+    always_ff @(posedge clk) begin
         if (s0_load_accept) begin
             data_r0_q <= data_ram_w0[data_rd_addr];
+        end
+        for (int b = 0; b < STRB_WIDTH; b++) begin
+            if (data_we_w0[b]) begin
+                data_ram_w0[data_waddr][b*8 +: 8] <= data_wdata[b*8 +: 8];
+            end
+        end
+    end
+
+    // Data RAM Way 1 (2x RAMB36E1, Xilinx byte-write-enable template)
+    always_ff @(posedge clk) begin
+        if (s0_load_accept) begin
             data_r1_q <= data_ram_w1[data_rd_addr];
         end
-
-        // Independent Write Port: Refill (during ST_MISS_R) or Cacheable Store S0 (in ST_IDLE)
-        if (refill_data_we) begin
-            if (!refill_way_q) begin
-                data_ram_w0[refill_waddr] <= M_AXI_RDATA;
-            end else begin
-                data_ram_w1[refill_waddr] <= M_AXI_RDATA;
-            end
-        end else if (st_hit_w0) begin
-            for (int b = 0; b < STRB_WIDTH; b++) begin
-                if (eff_w_strb[b]) begin
-                    data_ram_w0[st_waddr][b*8 +: 8] <= eff_w_data[b*8 +: 8];
-                end
-            end
-        end else if (st_hit_w1) begin
-            for (int b = 0; b < STRB_WIDTH; b++) begin
-                if (eff_w_strb[b]) begin
-                    data_ram_w1[st_waddr][b*8 +: 8] <= eff_w_data[b*8 +: 8];
-                end
-            end
-        end
-
-        // Distributed Tag RAM write port (only on refill completion)
-        if (refill_tag_we) begin
-            if (!refill_way_q) begin
-                tag_ram_w0[s1_set] <= s1_tag;
-            end else begin
-                tag_ram_w1[s1_set] <= s1_tag;
+        for (int b = 0; b < STRB_WIDTH; b++) begin
+            if (data_we_w1[b]) begin
+                data_ram_w1[data_waddr][b*8 +: 8] <= data_wdata[b*8 +: 8];
             end
         end
     end
@@ -437,9 +452,21 @@ module core_dcache #(
             w_pend_q       <= 1'b0;
             w_data_q       <= '0;
             w_strb_q       <= '0;
+            st_tag_pend_q  <= 1'b0;
+            st_tag_q       <= '0;
+            st_set_q       <= '0;
+            st_word_q      <= '0;
+            st_data_q      <= '0;
+            st_strb_q      <= '0;
+            st_v0_q        <= 1'b0;
+            st_v1_q        <= 1'b0;
             b_valid_q      <= 1'b0;
             b_id_q         <= '0;
             b_resp_q       <= 2'b00;
+            r_valid_q      <= 1'b0;
+            r_id_q         <= '0;
+            r_data_q       <= '0;
+            r_resp_q       <= 2'b00;
             s1_valid_q     <= 1'b0;
             s1_addr_q      <= '0;
             s1_id_q        <= '0;
@@ -449,8 +476,6 @@ module core_dcache #(
             s1_is_ddr_q    <= 1'b0;
             s1_v0_q        <= 1'b0;
             s1_v1_q        <= 1'b0;
-            s1_hit_w0_q    <= 1'b0;
-            s1_hit_w1_q    <= 1'b0;
             refill_way_q   <= 1'b0;
             beat_cnt_q     <= '0;
             miss_rdata_q   <= '0;
@@ -494,10 +519,29 @@ module core_dcache #(
             end
 
             // -----------------------------------------------------------------
-            // Slave B response handshake
+            // Slave B and R response handshakes
             // -----------------------------------------------------------------
             if (b_valid_q && S_AXI_BREADY) begin
                 b_valid_q <= 1'b0;
+            end
+            if (r_valid_q && S_AXI_RREADY) begin
+                r_valid_q <= 1'b0;
+            end
+
+            // -----------------------------------------------------------------
+            // Pipelined Cacheable Store Stage 1 tracking
+            // -----------------------------------------------------------------
+            if (launch_cache_store) begin
+                st_tag_pend_q <= 1'b1;
+                st_tag_q      <= eff_aw_tag;
+                st_set_q      <= eff_aw_set;
+                st_word_q     <= eff_aw_word;
+                st_data_q     <= eff_w_data;
+                st_strb_q     <= eff_w_strb;
+                st_v0_q       <= valid_w0_q[eff_aw_set];
+                st_v1_q       <= valid_w1_q[eff_aw_set];
+            end else begin
+                st_tag_pend_q <= 1'b0;
             end
 
             // -----------------------------------------------------------------
@@ -537,27 +581,33 @@ module core_dcache #(
             // -----------------------------------------------------------------
             case (state_q)
                 ST_IDLE: begin
-                    // Update LRU on load hit
-                    if (s1_hit_consume) begin
-                        lru_q[s1_set] <= s1_hit_w0_q ? 1'b1 : 1'b0;
-                    end
-
-                    if (s1_miss_active) begin
-                        // Load miss or bypass/AMO read: wait for WBUF drain first
-                        if (s1_is_ddr_q && !s1_lock_q) begin
-                            refill_way_q <= (!s1_v0_q) ? 1'b0 :
-                                            (!s1_v1_q) ? 1'b1 : lru_q[s1_set];
-                            miss_rresp_q <= 2'b00;
-                            if (wbuf_empty) begin
-                                state_q <= ST_MISS_AR;
-                            end else begin
-                                state_q <= ST_MISS_WAIT;
+                    if (s1_valid_q) begin
+                        if (s1_hit) begin
+                            if (r_slot_free) begin
+                                r_valid_q     <= 1'b1;
+                                r_id_q        <= s1_id_q;
+                                r_data_q      <= s1_hit_w1 ? data_r1_q : data_r0_q;
+                                r_resp_q      <= 2'b00;
+                                lru_q[s1_set] <= s1_hit_w0 ? 1'b1 : 1'b0;
+                                s1_valid_q    <= 1'b0;
                             end
                         end else begin
-                            if (wbuf_empty) begin
-                                state_q <= ST_BYPASS_AR;
+                            // Load miss or bypass/AMO read: wait for WBUF drain first
+                            if (s1_is_ddr_q && !s1_lock_q) begin
+                                refill_way_q <= (!s1_v0_q) ? 1'b0 :
+                                                (!s1_v1_q) ? 1'b1 : lru_q[s1_set];
+                                miss_rresp_q <= 2'b00;
+                                if (wbuf_empty) begin
+                                    state_q <= ST_MISS_AR;
+                                end else begin
+                                    state_q <= ST_MISS_WAIT;
+                                end
                             end else begin
-                                state_q <= ST_MISS_WAIT;
+                                if (wbuf_empty) begin
+                                    state_q <= ST_BYPASS_AR;
+                                end else begin
+                                    state_q <= ST_MISS_WAIT;
+                                end
                             end
                         end
                     end else if (launch_bypass_store) begin
@@ -577,14 +627,12 @@ module core_dcache #(
                         bpw_strb_q    <= eff_w_strb;
                         state_q       <= ST_BYPASS_W;
                     end else begin
-                        // Cacheable store B response (can occur simultaneously with Load S0!)
                         if (launch_cache_store) begin
                             b_valid_q <= 1'b1;
                             b_id_q    <= eff_aw_id;
                             b_resp_q  <= 2'b00;
                         end
 
-                        // Load pipeline advance (simultaneous with launch_cache_store if !same_word_raw)
                         if (s0_load_accept) begin
                             s1_valid_q  <= 1'b1;
                             s1_addr_q   <= S_AXI_ARADDR;
@@ -593,12 +641,8 @@ module core_dcache #(
                             s1_lock_q   <= S_AXI_ARLOCK;
                             s1_prot_q   <= S_AXI_ARPROT;
                             s1_is_ddr_q <= s0_is_ddr;
-                            s1_v0_q     <= s0_v0;
-                            s1_v1_q     <= s0_v1;
-                            s1_hit_w0_q <= s0_hit_w0;
-                            s1_hit_w1_q <= s0_hit_w1;
-                        end else if (s1_hit_consume) begin
-                            s1_valid_q  <= 1'b0;
+                            s1_v0_q     <= valid_w0_q[s0_set];
+                            s1_v1_q     <= valid_w1_q[s0_set];
                         end
                     end
                 end
@@ -622,14 +666,20 @@ module core_dcache #(
 
                 ST_MISS_R: begin
                     if (M_AXI_RVALID) begin
+                        logic [DATA_WIDTH-1:0] final_rdata;
+                        logic [1:0]            final_rresp;
+                        final_rdata = (beat_cnt_q == s1_word) ? M_AXI_RDATA : miss_rdata_q;
+                        final_rresp = (M_AXI_RRESP != 2'b00)  ? M_AXI_RRESP : miss_rresp_q;
+
                         if (beat_cnt_q == s1_word) begin
                             miss_rdata_q <= M_AXI_RDATA;
                         end
                         if (M_AXI_RRESP != 2'b00) begin
                             miss_rresp_q <= M_AXI_RRESP;
                         end
+
                         if (M_AXI_RLAST) begin
-                            if ((M_AXI_RRESP == 2'b00) && (miss_rresp_q == 2'b00)) begin
+                            if (final_rresp == 2'b00) begin
                                 if (!refill_way_q) begin
                                     valid_w0_q[s1_set] <= 1'b1;
                                 end else begin
@@ -637,7 +687,16 @@ module core_dcache #(
                                 end
                                 lru_q[s1_set] <= ~refill_way_q;
                             end
-                            state_q <= ST_RESP;
+                            if (r_slot_free) begin
+                                r_valid_q  <= 1'b1;
+                                r_id_q     <= s1_id_q;
+                                r_data_q   <= final_rdata;
+                                r_resp_q   <= final_rresp;
+                                s1_valid_q <= 1'b0;
+                                state_q    <= ST_IDLE;
+                            end else begin
+                                state_q <= ST_RESP;
+                            end
                         end else begin
                             beat_cnt_q <= beat_cnt_q + 1'b1;
                         end
@@ -652,14 +711,27 @@ module core_dcache #(
 
                 ST_BYPASS_R: begin
                     if (M_AXI_RVALID) begin
-                        miss_rdata_q <= M_AXI_RDATA;
-                        miss_rresp_q <= M_AXI_RRESP;
-                        state_q      <= ST_RESP;
+                        if (r_slot_free) begin
+                            r_valid_q  <= 1'b1;
+                            r_id_q     <= s1_id_q;
+                            r_data_q   <= M_AXI_RDATA;
+                            r_resp_q   <= M_AXI_RRESP;
+                            s1_valid_q <= 1'b0;
+                            state_q    <= ST_IDLE;
+                        end else begin
+                            miss_rdata_q <= M_AXI_RDATA;
+                            miss_rresp_q <= M_AXI_RRESP;
+                            state_q      <= ST_RESP;
+                        end
                     end
                 end
 
                 ST_RESP: begin
-                    if (S_AXI_RREADY) begin
+                    if (r_slot_free) begin
+                        r_valid_q  <= 1'b1;
+                        r_id_q     <= s1_id_q;
+                        r_data_q   <= miss_rdata_q;
+                        r_resp_q   <= miss_rresp_q;
                         s1_valid_q <= 1'b0;
                         state_q    <= ST_IDLE;
                     end

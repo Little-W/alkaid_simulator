@@ -2,7 +2,10 @@
  * Core-Integrated 2-Way Set-Associative L1 Instruction Cache (16 KB, 32B Line)
  *
  * - Sits directly on IFU M0 AXI4 read port inside core_top (zero ping-pong/interconnect latency on hit)
- * - Pipelined 1-cycle hit latency (ARREADY=1 -> RVALID=1 next cycle, 1 beat/cycle throughput)
+ * - 2-stage pipelined hit (S0 skid -> S1 BRAM + tag compare/way mux -> S2 registered R-channel output)
+ *   - 1 beat/cycle sustained throughput on hits
+ *   - Purely registered S_AXI_ARREADY (independent of BRAM hit, S_AXI_RREADY, S_AXI_ARVALID, invalidate_i)
+ *   - Purely registered S_AXI_R* outputs (terminates BRAM clk-to-Q + tag compare + way mux at FFs)
  * - 4-beat INCR burst refill (ARLEN=3, 32-byte line) on DDR misses
  * - 1-cycle full invalidation on fence.i (FF valid array, 0 stall cycles)
  * - Automatic single-beat bypass for non-DDR regions (BootROM, etc.)
@@ -101,6 +104,12 @@ module core_icache #(
     logic [DATA_WIDTH-1:0] data_ram_w0 [0:DATA_DEPTH-1];
     logic [DATA_WIDTH-1:0] data_ram_w1 [0:DATA_DEPTH-1];
 
+    // Stage 0 AR skid buffer (decouples S_AXI_ARREADY from BRAM hit & S_AXI_RREADY)
+    logic                  skid_valid_q;
+    logic [ADDR_WIDTH-1:0] skid_addr_q;
+    logic [ID_WIDTH-1:0]   skid_id_q;
+    logic [2:0]            skid_prot_q;
+
     // Stage 1 pipeline registers
     logic                    s1_valid_q;
     logic [ADDR_WIDTH-1:0]   s1_addr_q;
@@ -116,18 +125,18 @@ module core_icache #(
     logic [DATA_WIDTH-1:0]   data_r0_q;
     logic [DATA_WIDTH-1:0]   data_r1_q;
 
+    // Stage 2 registered AXI R-channel output slice (breaks BRAM -> IFU/SBPU critical path)
+    logic                    r_valid_q;
+    logic [ID_WIDTH-1:0]     r_id_q;
+    logic [DATA_WIDTH-1:0]   r_data_q;
+    logic [1:0]              r_resp_q;
+
     // Miss / refill tracking
     logic                    refill_way_q;
     logic [WORD_BITS-1:0]    beat_cnt_q;
     logic [DATA_WIDTH-1:0]   miss_rdata_q;
     logic [1:0]              miss_rresp_q;
     logic                    inv_during_refill_q;
-
-    // Stage 0 decode
-    wire [INDEX_BITS-1:0] s0_set    = S_AXI_ARADDR[TAG_LSB-1:LINE_BITS];
-    wire [WORD_BITS-1:0]  s0_word   = S_AXI_ARADDR[LINE_BITS-1:BYTE_BITS];
-    wire                  s0_is_ddr = (S_AXI_ARADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
-                                       CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
 
     // Stage 1 hit detection
     wire [TAG_WIDTH-1:0]  s1_tag    = s1_addr_q[CACHE_ADDR_WIDTH-1:TAG_LSB];
@@ -137,19 +146,29 @@ module core_icache #(
     wire                  s1_hit_w1 = s1_is_ddr_q && s1_v1_q && (tag_r1_q == s1_tag);
     wire                  s1_hit    = s1_hit_w0 || s1_hit_w1;
 
-    wire s1_hit_valid   = (state_q == ST_IDLE) && s1_valid_q && s1_hit;
-    wire s1_hit_consume = s1_hit_valid && S_AXI_RREADY;
+    wire s2_can_accept  = !r_valid_q || S_AXI_RREADY;
+    wire s1_hit_advance = (state_q == ST_IDLE) && s1_valid_q && s1_hit && s2_can_accept;
+    wire s1_can_accept  = (state_q == ST_IDLE) && (!s1_valid_q || s1_hit_advance);
 
-    // Accept new AR in ST_IDLE when Stage 1 is empty or being consumed on a hit
-    assign S_AXI_ARREADY = (state_q == ST_IDLE) && !invalidate_i && (!s1_valid_q || s1_hit_consume);
+    // Purely registered ARREADY: independent of BRAM hit, S_AXI_RREADY, S_AXI_ARVALID, and invalidate_i
+    assign S_AXI_ARREADY = (state_q == ST_IDLE) && !skid_valid_q;
     wire s0_accept = S_AXI_ARVALID && S_AXI_ARREADY;
 
-    // Slave R channel
-    assign S_AXI_RVALID = s1_hit_valid || (state_q == ST_RESP);
-    assign S_AXI_RID    = s1_id_q;
-    assign S_AXI_RDATA  = (state_q == ST_RESP) ? miss_rdata_q :
-                          (s1_hit_w1 ? data_r1_q : data_r0_q);
-    assign S_AXI_RRESP  = (state_q == ST_RESP) ? miss_rresp_q : 2'b00;
+    // Stage 0 -> Stage 1 launch source (skid has priority over incoming AR)
+    wire                   s0_launch      = s1_can_accept && (skid_valid_q || s0_accept);
+    wire [ADDR_WIDTH-1:0]  s0_launch_addr = skid_valid_q ? skid_addr_q : S_AXI_ARADDR;
+    wire [ID_WIDTH-1:0]    s0_launch_id   = skid_valid_q ? skid_id_q   : S_AXI_ARID;
+    wire [2:0]             s0_launch_prot = skid_valid_q ? skid_prot_q : S_AXI_ARPROT;
+    wire [INDEX_BITS-1:0]  s0_launch_set  = s0_launch_addr[TAG_LSB-1:LINE_BITS];
+    wire [WORD_BITS-1:0]   s0_launch_word = s0_launch_addr[LINE_BITS-1:BYTE_BITS];
+    wire                   s0_launch_ddr  = (s0_launch_addr[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+                                             CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
+
+    // Purely registered Slave R channel outputs
+    assign S_AXI_RVALID = r_valid_q;
+    assign S_AXI_RID    = r_id_q;
+    assign S_AXI_RDATA  = r_data_q;
+    assign S_AXI_RRESP  = r_resp_q;
     assign S_AXI_RLAST  = 1'b1;
 
     // Master AR / R channel
@@ -171,12 +190,12 @@ module core_icache #(
     wire refill_data_we    = (state_q == ST_MISS_R) && M_AXI_RVALID;
     wire refill_tag_we     = (state_q == ST_MISS_R) && M_AXI_RVALID && M_AXI_RLAST;
     wire [INDEX_BITS+WORD_BITS-1:0] refill_data_waddr = {s1_set, beat_cnt_q};
-    wire [INDEX_BITS+WORD_BITS-1:0] s0_data_raddr     = {s0_set, s0_word};
+    wire [INDEX_BITS+WORD_BITS-1:0] s0_data_raddr     = {s0_launch_set, s0_launch_word};
 
     always_ff @(posedge clk) begin
-        if (s0_accept) begin
-            tag_r0_q  <= tag_ram_w0[s0_set];
-            tag_r1_q  <= tag_ram_w1[s0_set];
+        if (s0_launch) begin
+            tag_r0_q  <= tag_ram_w0[s0_launch_set];
+            tag_r1_q  <= tag_ram_w1[s0_launch_set];
             data_r0_q <= data_ram_w0[s0_data_raddr];
             data_r1_q <= data_ram_w1[s0_data_raddr];
         end
@@ -203,6 +222,10 @@ module core_icache #(
             valid_w0_q          <= '0;
             valid_w1_q          <= '0;
             lru_q               <= '0;
+            skid_valid_q        <= 1'b0;
+            skid_addr_q         <= '0;
+            skid_id_q           <= '0;
+            skid_prot_q         <= 3'b100;
             s1_valid_q          <= 1'b0;
             s1_addr_q           <= '0;
             s1_id_q             <= '0;
@@ -210,6 +233,10 @@ module core_icache #(
             s1_is_ddr_q         <= 1'b0;
             s1_v0_q             <= 1'b0;
             s1_v1_q             <= 1'b0;
+            r_valid_q           <= 1'b0;
+            r_id_q              <= '0;
+            r_data_q            <= '0;
+            r_resp_q            <= 2'b00;
             refill_way_q        <= 1'b0;
             beat_cnt_q          <= '0;
             miss_rdata_q        <= '0;
@@ -225,11 +252,36 @@ module core_icache #(
                 end
             end
 
+            // Stage 2 R-channel output register update (independent of miss FSM)
+            if (s1_hit_advance) begin
+                r_valid_q <= 1'b1;
+                r_id_q    <= s1_id_q;
+                r_data_q  <= s1_hit_w1 ? data_r1_q : data_r0_q;
+                r_resp_q  <= 2'b00;
+            end else if ((state_q == ST_RESP) && s2_can_accept) begin
+                r_valid_q <= 1'b1;
+                r_id_q    <= s1_id_q;
+                r_data_q  <= miss_rdata_q;
+                r_resp_q  <= miss_rresp_q;
+            end else if (r_valid_q && S_AXI_RREADY) begin
+                r_valid_q <= 1'b0;
+            end
+
             case (state_q)
                 ST_IDLE: begin
                     // Update LRU on hit
-                    if (s1_hit_consume) begin
+                    if (s1_hit_advance) begin
                         lru_q[s1_set] <= s1_hit_w0 ? 1'b1 : 1'b0;
+                    end
+
+                    // Stage 0 skid capture / drain
+                    if (s0_accept && !s1_can_accept) begin
+                        skid_valid_q <= 1'b1;
+                        skid_addr_q  <= S_AXI_ARADDR;
+                        skid_id_q    <= S_AXI_ARID;
+                        skid_prot_q  <= S_AXI_ARPROT;
+                    end else if (s1_can_accept && skid_valid_q) begin
+                        skid_valid_q <= 1'b0;
                     end
 
                     // Stage 1 miss or bypass transition
@@ -244,19 +296,21 @@ module core_icache #(
                         end else begin
                             state_q             <= ST_BYPASS_AR;
                         end
-                    end else begin
-                        // Pipeline advance
-                        if (s0_accept) begin
-                            s1_valid_q  <= 1'b1;
-                            s1_addr_q   <= S_AXI_ARADDR;
-                            s1_id_q     <= S_AXI_ARID;
-                            s1_prot_q   <= S_AXI_ARPROT;
-                            s1_is_ddr_q <= s0_is_ddr;
-                            s1_v0_q     <= valid_w0_q[s0_set];
-                            s1_v1_q     <= valid_w1_q[s0_set];
-                        end else if (s1_hit_consume) begin
-                            s1_valid_q  <= 1'b0;
-                        end
+                    end else if (s0_launch) begin
+                        // Pipeline advance into Stage 1
+                        s1_valid_q  <= 1'b1;
+                        s1_addr_q   <= s0_launch_addr;
+                        s1_id_q     <= s0_launch_id;
+                        s1_prot_q   <= s0_launch_prot;
+                        s1_is_ddr_q <= s0_launch_ddr;
+                        s1_v0_q     <= invalidate_i ? 1'b0 : valid_w0_q[s0_launch_set];
+                        s1_v1_q     <= invalidate_i ? 1'b0 : valid_w1_q[s0_launch_set];
+                    end else if (s1_hit_advance) begin
+                        s1_valid_q  <= 1'b0;
+                    end else if (invalidate_i && s1_valid_q) begin
+                        // Stalled S1 hit invalidated by fence.i -> force miss/refetch
+                        s1_v0_q     <= 1'b0;
+                        s1_v1_q     <= 1'b0;
                     end
                 end
 
@@ -306,7 +360,7 @@ module core_icache #(
                 end
 
                 ST_RESP: begin
-                    if (S_AXI_RREADY) begin
+                    if (s2_can_accept) begin
                         s1_valid_q <= 1'b0;
                         state_q    <= ST_IDLE;
                     end

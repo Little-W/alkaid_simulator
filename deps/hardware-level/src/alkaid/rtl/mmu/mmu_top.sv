@@ -44,7 +44,8 @@ module mmu_top #(
     parameter int AXI_ID_WIDTH          = 4,    // AXI4 ID 位宽
     parameter int AXI_ADDR_WIDTH        = 64,   // AXI4 地址位宽
     parameter int AXI_DATA_WIDTH        = 64,   // AXI4 数据位宽
-    parameter bit REGISTER_DTLB_RESP    = 1'b1  // 1: Sv39 模式下寄存 L1 DTLB 响应切断组合长路径（M态/Bare 仍 0 周期直通）
+    parameter bit REGISTER_DTLB_RESP    = 1'b1, // 1: Sv39 模式下寄存 L1 DTLB 响应切断组合长路径（M态/Bare 仍 0 周期直通）
+    parameter bit REGISTER_ITLB_RESP    = 1'b1  // 1: Sv39 模式下启用单表项寄存 uITLB + 寄存取指故障，切断 u_l1_itlb -> IFU/ICache 组合长路径
 ) (
     input  wire                      clk,                   // 系统时钟
     input  wire                      rst_n,                 // 低有效异步复位
@@ -260,12 +261,25 @@ module mmu_top #(
     assign ifu_perm_ok = mmu_pkg::check_perm(itlb_perm, ifu_eff_priv, mmu_pkg::ACC_FETCH, mstatus_sum_i, mstatus_mxr_i);
     assign lsu_perm_ok = mmu_pkg::check_perm(dtlb_perm, lsu_eff_priv, lsu_req_acc_type_i, mstatus_sum_i, mstatus_mxr_i);
 
+    logic        itlb_cache_valid_q;
+    logic [26:0] itlb_cache_vpn_q;
+    logic [1:0]  itlb_cache_priv_q;
+    logic [43:0] itlb_cache_ppn_q;
+    logic        itlb_fault_valid_q;
+    logic [26:0] itlb_fault_vpn_q;
+    logic        itlb_fault_noncanon_q;
+    logic [1:0]  itlb_fault_priv_q;
+    logic [3:0]  itlb_fault_cause_q;
+    logic        itlb_cache_hit;
+    logic        itlb_fault_match;
+
     logic        dtlb_resp_valid_q;
     logic [43:0] dtlb_resp_ppn_q;
     logic        dtlb_resp_fault_q;
     logic [3:0]  dtlb_resp_cause_q;
 
-    assign ifu_l1_miss = ifu_req_valid_i && ifu_trans_en && ifu_va_canon && !itlb_hit;
+    assign ifu_l1_miss = ifu_req_valid_i && ifu_trans_en && ifu_va_canon && !itlb_hit &&
+                         !(REGISTER_ITLB_RESP && (itlb_cache_hit || itlb_fault_match));
     assign lsu_l1_miss = lsu_req_valid_i && lsu_trans_en && lsu_va_canon && !dtlb_hit &&
                          !(REGISTER_DTLB_RESP && dtlb_resp_valid_q);
 
@@ -495,20 +509,106 @@ module mmu_top #(
     assign ifu_trans_active    = ifu_ctrl_en && ifu_trans_en;
     assign ifu_page_fault      = ifu_trans_active && (!ifu_va_canon || (itlb_hit && !ifu_perm_ok));
     assign ifu_ptw_fault_act   = ifu_trans_active && ifu_va_canon && !itlb_hit && ptw_fault_ifu;
-    // 单级 LUT6 折叠有效/故障响应（<=5 输入），避免 ifu_page_fault || ifu_ptw_fault_act 额外叠加组合级数
-    assign ifu_resp_valid_comb = ifu_ctrl_en &&
-                                 (!ifu_trans_en || !ifu_va_canon || itlb_hit || ptw_fault_ifu);
-    // 页内偏移 [11:0] 在 Sv39 翻译下恒等直通；高位仅按 ifu_trans_en 选择，切断 sfence/hit/canon 到物理地址总线的组合关键路径
-    assign ifu_resp_pa_comb    = {
-        (ifu_trans_en ? {8'd0, itlb_pa[55:12]} : ifu_req_va_i[63:12]),
-        ifu_req_va_i[11:0]
-    };
-    assign ifu_resp_fault_comb = ifu_trans_active &&
-                                 (!ifu_va_canon || (itlb_hit ? !ifu_perm_ok : ptw_fault_ifu));
-    assign ifu_resp_cause_comb = ifu_page_fault    ? mmu_pkg::CAUSE_INST_PAGE_FAULT :
-                                 ifu_ptw_fault_act ? ptw_resp_fault_cause : 4'd0;
-    assign ifu_stall_comb      = ifu_req_valid_i &&
-                                 (sfence_block || (ifu_trans_en && ifu_va_canon && !itlb_hit && !ptw_fault_ifu));
+
+    // ------------------------------------------------------------------------
+    // Sv39 单表项寄存 uITLB + 单拍寄存取指故障（彻底切断 u_l1_itlb -> IFU/ICache 组合长路径）
+    //   - M 态或 satp.MODE==Bare (ifu_trans_en==0)：0 周期直通，对裸机 IPC 零影响
+    //   - Sv39 同页取指 (itlb_cache_hit==1)：0 额外停顿，1.0 beat/cycle 吞吐，且与 u_l1_itlb 完全解耦
+    //   - Sv39 跨页首次取指：1 拍将 u_l1_itlb 命中结果锁存入 uITLB FF，次拍起纯 FF 输出 PPN
+    //   - Sv39 取指故障（非规范 VA / 权限故障 / PTW 故障）：锁存 1 拍故障脉冲后自动清零，不跨 trap 持久缓存
+    // ------------------------------------------------------------------------
+    generate
+        if (REGISTER_ITLB_RESP) begin : gen_reg_itlb_resp
+            logic itlb_fill_ok;
+            logic itlb_fill_fault;
+
+            assign itlb_cache_hit = itlb_cache_valid_q &&
+                                    ifu_va_canon &&
+                                    (ifu_eff_priv == itlb_cache_priv_q) &&
+                                    (ifu_req_va_i[38:12] == itlb_cache_vpn_q);
+            assign itlb_fault_match = itlb_fault_valid_q &&
+                                      (ifu_eff_priv == itlb_fault_priv_q) &&
+                                      (itlb_fault_noncanon_q ? !ifu_va_canon :
+                                       (ifu_va_canon && (ifu_req_va_i[38:12] == itlb_fault_vpn_q)));
+
+            assign itlb_fill_ok    = ifu_trans_active && !itlb_cache_hit && !itlb_fault_match &&
+                                     ifu_va_canon && itlb_hit && ifu_perm_ok;
+            assign itlb_fill_fault = ifu_trans_active && !itlb_cache_hit && !itlb_fault_match &&
+                                     (ifu_page_fault || ifu_ptw_fault_act);
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    itlb_cache_valid_q    <= 1'b0;
+                    itlb_cache_vpn_q      <= 27'd0;
+                    itlb_cache_priv_q     <= mmu_pkg::PRIV_S;
+                    itlb_cache_ppn_q      <= 44'd0;
+                    itlb_fault_valid_q    <= 1'b0;
+                    itlb_fault_vpn_q      <= 27'd0;
+                    itlb_fault_noncanon_q <= 1'b0;
+                    itlb_fault_priv_q     <= mmu_pkg::PRIV_S;
+                    itlb_fault_cause_q    <= 4'd0;
+                end else if (mmu_flush_abort) begin
+                    itlb_cache_valid_q    <= 1'b0;
+                    itlb_fault_valid_q    <= 1'b0;
+                end else begin
+                    if (itlb_fill_ok) begin
+                        itlb_cache_valid_q <= 1'b1;
+                        itlb_cache_vpn_q   <= ifu_req_va_i[38:12];
+                        itlb_cache_priv_q  <= ifu_eff_priv;
+                        itlb_cache_ppn_q   <= itlb_pa[55:12];
+                    end
+
+                    if (itlb_fill_fault) begin
+                        itlb_fault_valid_q    <= 1'b1;
+                        itlb_fault_vpn_q      <= ifu_req_va_i[38:12];
+                        itlb_fault_noncanon_q <= !ifu_va_canon;
+                        itlb_fault_priv_q     <= ifu_eff_priv;
+                        itlb_fault_cause_q    <= ifu_page_fault ? mmu_pkg::CAUSE_INST_PAGE_FAULT :
+                                                                  ptw_resp_fault_cause;
+                    end else begin
+                        itlb_fault_valid_q    <= 1'b0;
+                    end
+                end
+            end
+
+            assign ifu_resp_valid_comb = ifu_ctrl_en &&
+                                         (!ifu_trans_en || itlb_cache_hit || itlb_fault_match);
+            assign ifu_resp_pa_comb    = {
+                (ifu_trans_en ? {8'd0, itlb_cache_ppn_q} : ifu_req_va_i[63:12]),
+                ifu_req_va_i[11:0]
+            };
+            assign ifu_resp_fault_comb = ifu_trans_active && itlb_fault_match;
+            assign ifu_resp_cause_comb = ifu_resp_fault_comb ? itlb_fault_cause_q : 4'd0;
+            assign ifu_stall_comb      = ifu_req_valid_i &&
+                                         (sfence_block || (ifu_trans_en && !itlb_cache_hit && !itlb_fault_match));
+        end else begin : gen_comb_itlb_resp
+            assign itlb_cache_valid_q    = 1'b0;
+            assign itlb_cache_vpn_q      = 27'd0;
+            assign itlb_cache_priv_q     = 2'd0;
+            assign itlb_cache_ppn_q      = 44'd0;
+            assign itlb_fault_valid_q    = 1'b0;
+            assign itlb_fault_vpn_q      = 27'd0;
+            assign itlb_fault_noncanon_q = 1'b0;
+            assign itlb_fault_priv_q     = 2'd0;
+            assign itlb_fault_cause_q    = 4'd0;
+            assign itlb_cache_hit        = 1'b0;
+            assign itlb_fault_match      = 1'b0;
+            // 单级 LUT6 折叠有效/故障响应（<=5 输入），避免 ifu_page_fault || ifu_ptw_fault_act 额外叠加组合级数
+            assign ifu_resp_valid_comb = ifu_ctrl_en &&
+                                         (!ifu_trans_en || !ifu_va_canon || itlb_hit || ptw_fault_ifu);
+            // 页内偏移 [11:0] 在 Sv39 翻译下恒等直通；高位仅按 ifu_trans_en 选择，切断 sfence/hit/canon 到物理地址总线的组合关键路径
+            assign ifu_resp_pa_comb    = {
+                (ifu_trans_en ? {8'd0, itlb_pa[55:12]} : ifu_req_va_i[63:12]),
+                ifu_req_va_i[11:0]
+            };
+            assign ifu_resp_fault_comb = ifu_trans_active &&
+                                         (!ifu_va_canon || (itlb_hit ? !ifu_perm_ok : ptw_fault_ifu));
+            assign ifu_resp_cause_comb = ifu_page_fault    ? mmu_pkg::CAUSE_INST_PAGE_FAULT :
+                                         ifu_ptw_fault_act ? ptw_resp_fault_cause : 4'd0;
+            assign ifu_stall_comb      = ifu_req_valid_i &&
+                                         (sfence_block || (ifu_trans_en && ifu_va_canon && !itlb_hit && !ptw_fault_ifu));
+        end
+    endgenerate
 
     logic        lsu_trans_active;
     logic        lsu_page_fault;
@@ -590,7 +690,8 @@ module mmu_top #(
     // ------------------------------------------------------------------------
     // 性能计数器脉冲生成
     // ------------------------------------------------------------------------
-    assign perf_itlb_hit_comb  = ifu_req_valid_i && ifu_trans_en && ifu_va_canon && itlb_hit &&
+    assign perf_itlb_hit_comb  = ifu_req_valid_i && ifu_trans_en && ifu_va_canon &&
+                                 (REGISTER_ITLB_RESP ? itlb_cache_hit : itlb_hit) &&
                                  !stlb_sfence_busy && !sfence_valid_i && !just_refilled_ifu_q;
     assign perf_itlb_miss_comb = accept_ifu_miss;
     assign perf_dtlb_hit_comb  = lsu_req_valid_i && lsu_trans_en && lsu_va_canon && dtlb_hit &&

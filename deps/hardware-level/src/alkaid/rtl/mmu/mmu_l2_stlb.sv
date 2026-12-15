@@ -26,10 +26,11 @@
 // 文件名: mmu_l2_stlb.sv
 // 描述  : Sv39 组相联共享 L2 STLB（默认 64 组 × 4 路 = 256 物理项，合并后最多 1024 个 4KB 页）
 //         - 虚拟地址切分: VA[38:20] 19-bit Tag | VA[19:14] 6-bit Set | VA[13:12] 2-bit Sub-Page
-//         - 同步 1 拍 SRAM 友好读出 + 3-bit 二叉树伪 LRU (Tree-PLRU) 替换策略
+//         - 同步 Block RAM 主阵列（每路独立 Simple Dual-Port BRAM，含 sub_valid，无复位）
+//         - 有效位 (256-bit) 与 Tree-PLRU (192-bit) 保留在小规模 FF 阵列中，支持全局 sfence 1 拍清零
 //         - 内置 8 项全相联大页/巨页旁路表（消除 2MB/1GB 大页在组相联阵列中的组号别名问题）
 //         - 支持同组同标签 4 路非连续物理页互斥 sub_valid 共存与回填严格去重
-//         - 支持全部 4 种 sfence.vma 模式：按 VA 1 拍精准清除；全局/按 ASID 顺序扫组并拉高 sfence_busy_o
+//         - 支持全部 4 种 sfence.vma 模式：全局 1 拍清除；按 VA 2 拍精准清除；按 ASID 流水扫组
 // ============================================================================
 
 `default_nettype none
@@ -39,20 +40,20 @@ module mmu_l2_stlb #(
     parameter int SETS                  = 64,   // 组数（须为 2 的幂）
     parameter int WAYS                  = 4,    // 路数（默认 4 路，配 3-bit Tree-PLRU）
     parameter int SUPER_ENTRIES         = 8,    // 2MB/1GB 大页/巨页全相联旁路项数
-    parameter int ENABLE_TLB_COALESCING = 1  // 1: 启用 4 页合并; 0: 退化为标准单页表项
+    parameter int ENABLE_TLB_COALESCING = 1     // 1: 启用 4 页合并; 0: 退化为标准单页表项
 ) (
     input  wire        clk,                     // 系统时钟
     input  wire        rst_n,                   // 低有效异步复位
 
     // ------------------------------------------------------------------------
-    // 同步查表请求端口（请求拍送入，下一拍出结果）
+    // 同步查表请求端口
     // ------------------------------------------------------------------------
     input  wire        req_valid_i,             // 查表请求有效
     input  wire [38:0] req_va_i,                // 39 位有效虚拟地址 VA[38:0]
     input  wire [7:0]  satp_asid_i,             // 当前 satp.ASID[7:0]
 
     // ------------------------------------------------------------------------
-    // 同步查表响应端口（延迟 1 拍，返回完整表项元数据供 L1 TLB 直接回填）
+    // 同步查表响应端口（BRAM 读 + 比对寄存输出，返回完整表项元数据供 L1 TLB 回填）
     // ------------------------------------------------------------------------
     output wire        resp_valid_o,            // 响应有效脉冲
     output wire        resp_hit_o,              // L2 STLB 命中标志
@@ -92,6 +93,8 @@ module mmu_l2_stlb #(
     localparam int SET_BITS = $clog2(SETS);
     localparam int TAG_BITS = 25 - SET_BITS; // 默认 19 bit (VA[38:20])
     localparam int SP_PTR_W = (SUPER_ENTRIES > 1) ? $clog2(SUPER_ENTRIES) : 1;
+    // 单条主阵列 BRAM 负载位宽: {tag[TAG_BITS-1:0], asid[7:0], global, is_coalesced, ppn[43:0], perm[5:0], sub_valid[3:0]}
+    localparam int ENTRY_W  = TAG_BITS + 8 + 1 + 1 + 44 + 6 + 4; // 默认 83 bit
 
     // 显式吸收页内偏移低 12 位
     logic [11:0] unused_req_va_lo;
@@ -100,70 +103,64 @@ module mmu_l2_stlb #(
     assign unused_sfence_va_lo = sfence_va_i[11:0];
 
     // ------------------------------------------------------------------------
-    // 主组相联阵列（4KB 单页与 16KB 4 页合并项，SRAM 友好结构）
+    // 小规模 FF 状态阵列（仅 256-bit valid + 192-bit Tree-PLRU）
     // ------------------------------------------------------------------------
-    logic                stlb_valid_q        [SETS][WAYS];
-    logic [TAG_BITS-1:0] stlb_tag_q          [SETS][WAYS];
-    logic [7:0]          stlb_asid_q         [SETS][WAYS];
-    logic                stlb_global_q       [SETS][WAYS];
-    logic                stlb_is_coalesced_q [SETS][WAYS];
-    logic [3:0]          stlb_sub_valid_q    [SETS][WAYS];
-    logic [43:0]         stlb_ppn_q          [SETS][WAYS];
-    logic [5:0]          stlb_perm_q         [SETS][WAYS];
-
-    // 每组 3-bit 二叉树伪 LRU 状态（适用于 4 路）
-    logic [2:0]          plru_q              [SETS];
+    logic [WAYS-1:0]     stlb_valid_q [SETS];
+    logic [2:0]          plru_q       [SETS];
 
     // ------------------------------------------------------------------------
     // 2MB / 1GB 大页与巨页全相联旁路表（避免大页跨组别名）
     // ------------------------------------------------------------------------
-    logic        sp_valid_q   [SUPER_ENTRIES];
-    logic [17:0] sp_tag_q     [SUPER_ENTRIES]; // VA[38:21]
-    logic [7:0]  sp_asid_q    [SUPER_ENTRIES];
-    logic        sp_global_q  [SUPER_ENTRIES];
-    logic [1:0]  sp_pg_size_q [SUPER_ENTRIES];
-    logic [43:0] sp_ppn_q     [SUPER_ENTRIES];
-    logic [5:0]  sp_perm_q    [SUPER_ENTRIES];
+    logic                sp_valid_q   [SUPER_ENTRIES];
+    logic [17:0]         sp_tag_q     [SUPER_ENTRIES]; // VA[38:21]
+    logic [7:0]          sp_asid_q    [SUPER_ENTRIES];
+    logic                sp_global_q  [SUPER_ENTRIES];
+    logic [1:0]          sp_pg_size_q [SUPER_ENTRIES];
+    logic [43:0]         sp_ppn_q     [SUPER_ENTRIES];
+    logic [5:0]          sp_perm_q    [SUPER_ENTRIES];
     logic [SP_PTR_W-1:0] sp_repl_ptr_q;
 
     // ------------------------------------------------------------------------
-    // 同步查表输出寄存器（1 拍流水级）
+    // 同步查表流水寄存器（Stage 0: BRAM 读 -> Stage 1: 比对 -> Stage 2: resp_*_q 输出）
     // ------------------------------------------------------------------------
-    logic        resp_valid_q;
-    logic        resp_hit_q;
-    logic [24:0] resp_tag_q;
-    logic [7:0]  resp_asid_q;
-    logic        resp_global_q;
-    logic [1:0]  resp_pg_size_q;
-    logic        resp_is_coalesced_q;
-    logic [3:0]  resp_sub_valid_q;
-    logic [43:0] resp_ppn_q;
-    logic [5:0]  resp_perm_q;
+    logic                lu_valid_q;
+    logic [26:0]         lu_vpn_q; // VA[38:12]
+    logic [7:0]          lu_asid_q;
+    logic [2:0]          lu_plru_q;
+    logic [WAYS-1:0]     lu_way_valid_q;
+
+    // 同步查表输出寄存器
+    logic                resp_valid_q;
+    logic                resp_hit_q;
+    logic [24:0]         resp_tag_q;
+    logic [7:0]          resp_asid_q;
+    logic                resp_global_q;
+    logic [1:0]          resp_pg_size_q;
+    logic                resp_is_coalesced_q;
+    logic [3:0]          resp_sub_valid_q;
+    logic [43:0]         resp_ppn_q;
+    logic [5:0]          resp_perm_q;
 
     // ------------------------------------------------------------------------
-    // sfence.vma 顺序扫组状态机寄存器
+    // sfence.vma 顺序扫组状态机寄存器（按 ASID 冲刷，1 拍 BRAM 读 + 1 拍比对清除）
     // ------------------------------------------------------------------------
+    logic                sfence_busy_q;
     logic                sfence_sweep_q;
-    logic                sfence_sweep_asid_en_q;
+    logic                sf_sweep_d1_valid_q;
+    logic [SET_BITS-1:0] sf_sweep_d1_set_q;
     logic [7:0]          sfence_sweep_asid_q;
     logic [SET_BITS-1:0] sfence_sweep_set_q;
 
-    // 按 VA 冲刷两拍流水寄存器：首拍读出目标组 4 路并锁存，次拍并行比对并写回，切断 64-to-1 读 + 19 位比较长路径
+    // 按 VA 冲刷两拍流水寄存器（首拍 BRAM 读目标组 4 路，次拍并行比对并更新 valid/BRAM sub_valid）
     logic                sfence_va_pending_q;
     logic [SET_BITS-1:0] sf_va_set_q;
     logic [TAG_BITS-1:0] sf_va_tag_q;
-    // 预寄存 sfence_busy_q，消除 sfence_sweep_q || sfence_va_pending_q 输出组合门
-    logic                sfence_busy_q;
     logic [1:0]          sf_va_sub_q;
     logic                sf_va_asid_en_q;
     logic [7:0]          sf_va_asid_q;
-    logic                sf_way_valid_q  [WAYS];
-    logic [TAG_BITS-1:0] sf_way_tag_q    [WAYS];
-    logic [7:0]          sf_way_asid_q   [WAYS];
-    logic                sf_way_global_q [WAYS];
-    logic [3:0]          sf_way_sub_q    [WAYS];
+    logic [WAYS-1:0]     sf_way_valid_q;
 
-    // 4KB 主阵列回填两拍流水寄存器：首拍锁存目标组 4 路元数据与 PLRU，次拍（与 MISS_REFILL 重叠，零额外延迟）完成去重与写回
+    // 4KB 主阵列回填两拍流水寄存器（首拍 BRAM 读目标组 4 路，次拍完成去重与 BRAM/FF 写回）
     logic                rf_pending_q;
     logic [SET_BITS-1:0] rf_set_q;
     logic [TAG_BITS-1:0] rf_tag_hi_q;
@@ -174,13 +171,9 @@ module mmu_l2_stlb #(
     logic [43:0]         rf_ppn_q;
     logic [5:0]          rf_perm_q;
     logic [2:0]          rf_plru_q;
-    logic                rf_way_valid_q  [WAYS];
-    logic [TAG_BITS-1:0] rf_way_tag_q    [WAYS];
-    logic [7:0]          rf_way_asid_q   [WAYS];
-    logic                rf_way_global_q [WAYS];
-    logic [3:0]          rf_way_sub_q    [WAYS];
+    logic [WAYS-1:0]     rf_way_valid_q;
 
-    // 命中 PLRU 更新一拍流水寄存器：切断 64-to-1 读比对 -> 64 路 plru_q 写解复用组合长路径
+    // 命中 PLRU 更新一拍流水寄存器
     logic                plru_upd_valid_q;
     logic [SET_BITS-1:0] plru_upd_set_q;
     logic [1:0]          plru_upd_way_q;
@@ -211,11 +204,97 @@ module mmu_l2_stlb #(
     endfunction
 
     // ------------------------------------------------------------------------
-    // 组合查表比对逻辑（结果在时钟上升沿打拍输出，符合同步 SRAM 读时序）
+    // 每路独立 Simple Dual-Port 同步 Block RAM（无复位，干净推断 RAMB36E1/RAMB18E1）
     // ------------------------------------------------------------------------
-    logic [SET_BITS-1:0]      req_set;
-    logic [TAG_BITS-1:0]      req_tag;
-    logic [1:0]               req_sub;
+    logic                ram_rd_en;
+    logic [SET_BITS-1:0] ram_raddr;
+    logic [WAYS-1:0]     ram_we;
+    logic [SET_BITS-1:0] ram_waddr;
+    logic [ENTRY_W-1:0]  ram_wdata   [WAYS];
+    logic [ENTRY_W-1:0]  ram_rdata_q [WAYS];
+
+    logic [SET_BITS-1:0] req_set;
+    logic [SET_BITS-1:0] refill_set;
+    logic [TAG_BITS-1:0] refill_tag_hi;
+    logic [SET_BITS-1:0] sfence_va_set;
+
+    assign req_set       = req_va_i[14 + SET_BITS - 1 : 14];
+    assign refill_set    = refill_tag_i[SET_BITS-1:0];
+    assign refill_tag_hi = refill_tag_i[24:SET_BITS];
+    assign sfence_va_set = sfence_va_i[14 + SET_BITS - 1 : 14];
+
+    // BRAM 读端口仲裁（sfence 按 VA > sfence 按 ASID 扫组 > 正常查表 / 4KB 回填）
+    always_comb begin
+        ram_rd_en = 1'b0;
+        ram_raddr = '0;
+        if (sfence_valid_i) begin
+            if (sfence_va_valid_i) begin
+                ram_rd_en = 1'b1;
+                ram_raddr = sfence_va_set;
+            end
+        end else if (sfence_va_pending_q) begin
+            ram_rd_en = 1'b0;
+            ram_raddr = '0;
+        end else if (sfence_sweep_q) begin
+            ram_rd_en = 1'b1;
+            ram_raddr = sfence_sweep_set_q;
+        end else if (!sf_sweep_d1_valid_q) begin
+            if (req_valid_i) begin
+                ram_rd_en = 1'b1;
+                ram_raddr = req_set;
+            end else if (refill_valid_i && (refill_pg_size_i == mmu_pkg::PG_4K)) begin
+                ram_rd_en = 1'b1;
+                ram_raddr = refill_set;
+            end
+        end
+    end
+
+    genvar gw;
+    generate
+        for (gw = 0; gw < WAYS; gw++) begin : gen_stlb_way_ram
+            (* ram_style = "block" *) logic [ENTRY_W-1:0] way_ram [0:SETS-1];
+            logic [ENTRY_W-1:0] way_rdata_q;
+
+            always_ff @(posedge clk) begin
+                if (ram_rd_en) begin
+                    way_rdata_q <= way_ram[ram_raddr];
+                end
+                if (ram_we[gw]) begin
+                    way_ram[ram_waddr] <= ram_wdata[gw];
+                end
+            end
+
+            assign ram_rdata_q[gw] = way_rdata_q;
+        end
+    endgenerate
+
+    // 解包各路 BRAM 同步读出数据
+    logic [3:0]          rd_sub    [WAYS];
+    logic [5:0]          rd_perm   [WAYS];
+    logic [43:0]         rd_ppn    [WAYS];
+    logic                rd_coal   [WAYS];
+    logic                rd_global [WAYS];
+    logic [7:0]          rd_asid   [WAYS];
+    logic [TAG_BITS-1:0] rd_tag    [WAYS];
+
+    always_comb begin
+        for (int w = 0; w < WAYS; w++) begin
+            rd_sub[w]    = ram_rdata_q[w][3:0];
+            rd_perm[w]   = ram_rdata_q[w][9:4];
+            rd_ppn[w]    = ram_rdata_q[w][53:10];
+            rd_coal[w]   = ram_rdata_q[w][54];
+            rd_global[w] = ram_rdata_q[w][55];
+            rd_asid[w]   = ram_rdata_q[w][63:56];
+            rd_tag[w]    = ram_rdata_q[w][63 + TAG_BITS : 64];
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Stage 1 查表比对逻辑（基于 BRAM 读出寄存器与锁存的 lu_*_q）
+    // ------------------------------------------------------------------------
+    logic [SET_BITS-1:0]      lu_set;
+    logic [TAG_BITS-1:0]      lu_tag;
+    logic [1:0]               lu_sub;
     logic [WAYS-1:0]          way_hit;
     logic [SUPER_ENTRIES-1:0] sp_hit;
     logic                     comb_main_hit;
@@ -244,60 +323,35 @@ module mmu_l2_stlb #(
     logic [43:0]              sp_ppn_or;
     logic [5:0]               sp_perm_or;
 
-    assign req_set = req_va_i[14 + SET_BITS - 1 : 14];
-    assign req_tag = req_va_i[38 : 14 + SET_BITS];
-    assign req_sub = req_va_i[13:12];
+    assign lu_sub = lu_vpn_q[1:0];
+    assign lu_set = lu_vpn_q[2 + SET_BITS - 1 : 2];
+    assign lu_tag = lu_vpn_q[26 : 2 + SET_BITS];
 
     always_comb begin
-        // 1. 主阵列目标组 4 路并行比对（3 位分段平衡树，缩短比较级数）
+        // 1. 主阵列 4 路并行比对（BRAM 读出仅 4 路，零 64-to-1 复用）
         for (int w = 0; w < WAYS; w++) begin
-            logic [2:0] a_eq;
-            logic [6:0] t_eq;
-            logic       asid_ok;
-            logic       tag_ok;
-            logic       sub_ok;
-            a_eq[0]    = (stlb_asid_q[req_set][w][2:0] == satp_asid_i[2:0]);
-            a_eq[1]    = (stlb_asid_q[req_set][w][5:3] == satp_asid_i[5:3]);
-            a_eq[2]    = (stlb_asid_q[req_set][w][7:6] == satp_asid_i[7:6]);
-            asid_ok    = stlb_global_q[req_set][w] || (a_eq[0] && a_eq[1] && a_eq[2]);
-            t_eq[0]    = (stlb_tag_q[req_set][w][2:0]   == req_tag[2:0]);
-            t_eq[1]    = (stlb_tag_q[req_set][w][5:3]   == req_tag[5:3]);
-            t_eq[2]    = (stlb_tag_q[req_set][w][8:6]   == req_tag[8:6]);
-            t_eq[3]    = (stlb_tag_q[req_set][w][11:9]  == req_tag[11:9]);
-            t_eq[4]    = (stlb_tag_q[req_set][w][14:12] == req_tag[14:12]);
-            t_eq[5]    = (stlb_tag_q[req_set][w][17:15] == req_tag[17:15]);
-            t_eq[6]    = (TAG_BITS > 18) ? (stlb_tag_q[req_set][w][TAG_BITS-1:18] == req_tag[TAG_BITS-1:18]) : 1'b1;
-            tag_ok     = ((t_eq[0] && t_eq[1]) && (t_eq[2] && t_eq[3])) &&
-                         ((t_eq[4] && t_eq[5]) && t_eq[6]);
-            sub_ok     = stlb_sub_valid_q[req_set][w][req_sub];
-            way_hit[w] = (stlb_valid_q[req_set][w] && sub_ok) && (asid_ok && tag_ok);
+            logic asid_ok;
+            logic tag_ok;
+            logic sub_ok;
+            asid_ok    = rd_global[w] || (rd_asid[w] == lu_asid_q);
+            tag_ok     = (rd_tag[w] == lu_tag);
+            sub_ok     = rd_sub[w][lu_sub];
+            way_hit[w] = lu_way_valid_q[w] && sub_ok && asid_ok && tag_ok;
         end
 
-        // 2. 大页/巨页旁路表并行比对（3 位分段平衡树）
+        // 2. 大页/巨页旁路表并行比对
         for (int s = 0; s < SUPER_ENTRIES; s++) begin
-            logic [2:0] a_eq;
-            logic [5:0] t_eq;
-            logic       hi_ok;
-            logic       lo_ok;
-            logic       asid_ok;
-            logic       tag_ok;
-            a_eq[0]   = (sp_asid_q[s][2:0] == satp_asid_i[2:0]);
-            a_eq[1]   = (sp_asid_q[s][5:3] == satp_asid_i[5:3]);
-            a_eq[2]   = (sp_asid_q[s][7:6] == satp_asid_i[7:6]);
-            asid_ok   = sp_global_q[s] || (a_eq[0] && a_eq[1] && a_eq[2]);
-            t_eq[0]   = (sp_tag_q[s][2:0]   == req_va_i[23:21]);
-            t_eq[1]   = (sp_tag_q[s][5:3]   == req_va_i[26:24]);
-            t_eq[2]   = (sp_tag_q[s][8:6]   == req_va_i[29:27]);
-            t_eq[3]   = (sp_tag_q[s][11:9]  == req_va_i[32:30]);
-            t_eq[4]   = (sp_tag_q[s][14:12] == req_va_i[35:33]);
-            t_eq[5]   = (sp_tag_q[s][17:15] == req_va_i[38:36]);
-            hi_ok     = t_eq[3] && t_eq[4] && t_eq[5];
-            lo_ok     = (sp_pg_size_q[s] == mmu_pkg::PG_1G) || (t_eq[0] && t_eq[1] && t_eq[2]);
+            logic asid_ok;
+            logic hi_ok;
+            logic lo_ok;
+            logic tag_ok;
+            asid_ok   = sp_global_q[s] || (sp_asid_q[s] == lu_asid_q);
+            hi_ok     = (sp_tag_q[s][17:9] == lu_vpn_q[26:18]);
+            lo_ok     = (sp_pg_size_q[s] == mmu_pkg::PG_1G) || (sp_tag_q[s][8:0] == lu_vpn_q[17:9]);
             tag_ok    = hi_ok && lo_ok;
             sp_hit[s] = sp_valid_q[s] && asid_ok && tag_ok;
         end
 
-        // 主阵列 4 路与大页旁路表 8 项均采用独热平衡或树归约，避免 8 级串行优先级多路器链
         comb_main_hit  = |way_hit;
         comb_sp_hit    = |sp_hit;
         comb_hit_way   = {way_hit[3] | way_hit[2], way_hit[3] | way_hit[1]};
@@ -311,13 +365,13 @@ module mmu_l2_stlb #(
         main_perm_or   = 6'd0;
         for (int w = 0; w < WAYS; w++) begin
             if (way_hit[w]) begin
-                main_tag_or    = main_tag_or    | stlb_tag_q[req_set][w];
-                main_asid_or   = main_asid_or   | stlb_asid_q[req_set][w];
-                main_global_or = main_global_or | stlb_global_q[req_set][w];
-                main_coal_or   = main_coal_or   | stlb_is_coalesced_q[req_set][w];
-                main_sub_or    = main_sub_or    | stlb_sub_valid_q[req_set][w];
-                main_ppn_or    = main_ppn_or    | stlb_ppn_q[req_set][w];
-                main_perm_or   = main_perm_or   | stlb_perm_q[req_set][w];
+                main_tag_or    = main_tag_or    | rd_tag[w];
+                main_asid_or   = main_asid_or   | rd_asid[w];
+                main_global_or = main_global_or | rd_global[w];
+                main_coal_or   = main_coal_or   | rd_coal[w];
+                main_sub_or    = main_sub_or    | rd_sub[w];
+                main_ppn_or    = main_ppn_or    | rd_ppn[w];
+                main_perm_or   = main_perm_or   | rd_perm[w];
             end
         end
 
@@ -339,7 +393,7 @@ module mmu_l2_stlb #(
         end
 
         if (comb_main_hit) begin
-            comb_tag          = {main_tag_or, req_set};
+            comb_tag          = {main_tag_or, lu_set};
             comb_asid         = main_asid_or;
             comb_global       = main_global_or;
             comb_pg_size      = mmu_pkg::PG_4K;
@@ -357,7 +411,7 @@ module mmu_l2_stlb #(
             comb_ppn          = sp_ppn_or;
             comb_perm         = sp_perm_or;
         end else begin
-            comb_tag          = req_va_i[38:14];
+            comb_tag          = lu_vpn_q[26:2];
             comb_asid         = 8'd0;
             comb_global       = 1'b0;
             comb_pg_size      = mmu_pkg::PG_4K;
@@ -369,85 +423,83 @@ module mmu_l2_stlb #(
     end
 
     // ------------------------------------------------------------------------
-    // 回填去重与替换路选择逻辑
+    // 回填去重、按 VA 冲刷子页更新与 BRAM 写端口控制
     // ------------------------------------------------------------------------
-    logic [SET_BITS-1:0]      refill_set;
-    logic [TAG_BITS-1:0]      refill_tag_hi;
     logic                     eff_refill_coalesced;
     logic [3:0]               eff_refill_sub_valid;
     logic [WAYS-1:0]          refill_way_kill;
+    logic [WAYS-1:0]          refill_way_sub_upd;
     logic [3:0]               refill_way_next_sub [WAYS];
     logic [1:0]               refill_victim_way;
     logic [3:0]               way_inv_vec;
+    logic [WAYS-1:0]          sf_va_way_kill;
+    logic [WAYS-1:0]          sf_va_way_sub_upd;
+    logic [3:0]               sf_va_way_next_sub [WAYS];
     logic [SUPER_ENTRIES-1:0] sp_dedup_kill;
     logic                     sp_found_free;
     logic [SP_PTR_W-1:0]      sp_victim_idx;
-    logic [WAYS-1:0]          sweep_kill_mat [SETS];
 
-    // 预计算顺序扫组冲刷的本地掩码（常量组号并行比对，避免 64-to-1 读复用与 Verilator BLKLOOPINIT）
-    always_comb begin
-        for (int st = 0; st < SETS; st++) begin
-            logic set_match;
-            set_match = (sfence_sweep_set_q == SET_BITS'(st));
-            for (int w = 0; w < WAYS; w++) begin
-                logic asid_eq0, asid_eq1, asid_eq2, sweep_kill;
-                asid_eq0   = (stlb_asid_q[st][w][2:0] == sfence_sweep_asid_q[2:0]);
-                asid_eq1   = (stlb_asid_q[st][w][5:3] == sfence_sweep_asid_q[5:3]);
-                asid_eq2   = (stlb_asid_q[st][w][7:6] == sfence_sweep_asid_q[7:6]);
-                sweep_kill = (!sfence_sweep_asid_en_q) ||
-                             (!stlb_global_q[st][w] && asid_eq0 && asid_eq1 && asid_eq2);
-                sweep_kill_mat[st][w] = set_match && stlb_valid_q[st][w] && sweep_kill;
-            end
-        end
-    end
-
-    assign refill_set           = refill_tag_i[SET_BITS-1:0];
-    assign refill_tag_hi        = refill_tag_i[24:SET_BITS];
     assign eff_refill_coalesced = (ENABLE_TLB_COALESCING != 0) ? refill_is_coalesced_i : 1'b0;
     assign eff_refill_sub_valid = (refill_pg_size_i == mmu_pkg::PG_4K) ? refill_sub_valid_i : 4'b1111;
 
     always_comb begin
-        // 1. 主阵列回填第 2 拍：基于已锁存的 4 路元数据并行去重与选路（彻底消除 64-to-1 读复用串联）
+        // 1. 主阵列回填第 2 拍：基于 BRAM 读出的 4 路元数据并行去重与选路
         for (int w = 0; w < WAYS; w++) begin
             logic       asid_ov;
             logic       tag_ov;
             logic [3:0] rem_sub;
-            logic [6:0] t_eq;
-            logic [2:0] a_eq;
 
             asid_ov                = 1'b0;
             tag_ov                 = 1'b0;
-            rem_sub                = rf_way_sub_q[w];
-            t_eq                   = 7'd0;
-            a_eq                   = 3'd0;
+            rem_sub                = rd_sub[w];
             refill_way_kill[w]     = 1'b0;
-            refill_way_next_sub[w] = rf_way_sub_q[w];
+            refill_way_sub_upd[w]  = 1'b0;
+            refill_way_next_sub[w] = rd_sub[w];
 
             if (rf_way_valid_q[w]) begin
-                a_eq[0] = (rf_way_asid_q[w][2:0] == rf_asid_q[2:0]);
-                a_eq[1] = (rf_way_asid_q[w][5:3] == rf_asid_q[5:3]);
-                a_eq[2] = (rf_way_asid_q[w][7:6] == rf_asid_q[7:6]);
-                asid_ov = rf_way_global_q[w] || rf_global_q || (a_eq[0] && a_eq[1] && a_eq[2]);
-                t_eq[0] = (rf_way_tag_q[w][2:0]   == rf_tag_hi_q[2:0]);
-                t_eq[1] = (rf_way_tag_q[w][5:3]   == rf_tag_hi_q[5:3]);
-                t_eq[2] = (rf_way_tag_q[w][8:6]   == rf_tag_hi_q[8:6]);
-                t_eq[3] = (rf_way_tag_q[w][11:9]  == rf_tag_hi_q[11:9]);
-                t_eq[4] = (rf_way_tag_q[w][14:12] == rf_tag_hi_q[14:12]);
-                t_eq[5] = (rf_way_tag_q[w][17:15] == rf_tag_hi_q[17:15]);
-                t_eq[6] = (TAG_BITS > 18) ? (rf_way_tag_q[w][TAG_BITS-1:18] == rf_tag_hi_q[TAG_BITS-1:18]) : 1'b1;
-                tag_ov  = ((t_eq[0] && t_eq[1]) && (t_eq[2] && t_eq[3])) &&
-                          ((t_eq[4] && t_eq[5]) && t_eq[6]);
+                asid_ov = rd_global[w] || rf_global_q || (rd_asid[w] == rf_asid_q);
+                tag_ov  = (rd_tag[w] == rf_tag_hi_q);
                 if (asid_ov && tag_ov) begin
-                    rem_sub = rf_way_sub_q[w] & (~rf_sub_q);
+                    rem_sub                = rd_sub[w] & (~rf_sub_q);
                     refill_way_next_sub[w] = rem_sub;
                     if (rem_sub == 4'b0000) begin
                         refill_way_kill[w] = 1'b1;
+                    end else begin
+                        refill_way_sub_upd[w] = 1'b1;
                     end
                 end
             end
         end
 
-        // 牺牲路选择仅依赖已锁存的 4 路有效位与 PLRU
+        // 2. 按 VA 冲刷第 2 拍：基于 BRAM 读出的 4 路元数据计算有效位清除或子页位图回写
+        for (int w = 0; w < WAYS; w++) begin
+            logic       asid_match;
+            logic       tag_match;
+            logic [3:0] masked_sub;
+
+            asid_match            = 1'b0;
+            tag_match             = 1'b0;
+            masked_sub            = rd_sub[w];
+            sf_va_way_kill[w]     = 1'b0;
+            sf_va_way_sub_upd[w]  = 1'b0;
+            sf_va_way_next_sub[w] = rd_sub[w];
+
+            if (sf_way_valid_q[w]) begin
+                asid_match = (!sf_va_asid_en_q) || (!rd_global[w] && (rd_asid[w] == sf_va_asid_q));
+                tag_match  = (rd_tag[w] == sf_va_tag_q);
+                if (asid_match && tag_match) begin
+                    masked_sub            = rd_sub[w] & ~(4'b0001 << sf_va_sub_q);
+                    sf_va_way_next_sub[w] = masked_sub;
+                    if (masked_sub == 4'b0000) begin
+                        sf_va_way_kill[w] = 1'b1;
+                    end else begin
+                        sf_va_way_sub_upd[w] = 1'b1;
+                    end
+                end
+            end
+        end
+
+        // 牺牲路选择
         way_inv_vec = {
             !rf_way_valid_q[3],
             !rf_way_valid_q[2],
@@ -462,7 +514,7 @@ module mmu_l2_stlb #(
             default: refill_victim_way = plru_pick_victim(rf_plru_q);
         endcase
 
-        // 2. 大页/巨页旁路表去重与槽位选择
+        // 3. 大页/巨页旁路表去重与槽位选择
         for (int s = 0; s < SUPER_ENTRIES; s++) begin
             logic asid_ov;
             logic va_ov;
@@ -484,7 +536,6 @@ module mmu_l2_stlb #(
             end
         end
 
-        // 大页表牺牲槽位选择与 sp_dedup_kill 解耦，仅依据 sp_valid_q 做浅层编码
         sp_found_free = 1'b0;
         sp_victim_idx = sp_repl_ptr_q;
         for (int s = SUPER_ENTRIES - 1; s >= 0; s--) begin
@@ -495,69 +546,96 @@ module mmu_l2_stlb #(
         end
     end
 
+    // BRAM 写端口控制（按 VA 局部子页清除 或 4KB 回填第 2 拍）
+    logic               sf_va_wr_active;
+    logic               rf_wr_active;
+    logic [ENTRY_W-1:0] rf_new_entry;
+
+    assign sf_va_wr_active = !sfence_valid_i && sfence_va_pending_q;
+    assign rf_wr_active    = !sfence_valid_i && !sfence_va_pending_q &&
+                             !sfence_sweep_q && !sf_sweep_d1_valid_q && rf_pending_q;
+    assign rf_new_entry    = {rf_tag_hi_q, rf_asid_q, rf_global_q, rf_coal_q, rf_ppn_q, rf_perm_q, rf_sub_q};
+    assign ram_waddr       = sf_va_wr_active ? sf_va_set_q : rf_set_q;
+
+    always_comb begin
+        for (int w = 0; w < WAYS; w++) begin
+            ram_we[w]    = 1'b0;
+            ram_wdata[w] = rf_new_entry;
+            if (sf_va_wr_active) begin
+                if (sf_va_way_sub_upd[w]) begin
+                    ram_we[w]    = 1'b1;
+                    ram_wdata[w] = {ram_rdata_q[w][ENTRY_W-1:4], sf_va_way_next_sub[w]};
+                end
+            end else if (rf_wr_active) begin
+                if (refill_victim_way == 2'(w)) begin
+                    ram_we[w]    = 1'b1;
+                    ram_wdata[w] = rf_new_entry;
+                end else if (refill_way_sub_upd[w]) begin
+                    ram_we[w]    = 1'b1;
+                    ram_wdata[w] = {ram_rdata_q[w][ENTRY_W-1:4], refill_way_next_sub[w]};
+                end
+            end
+        end
+    end
+
     // ------------------------------------------------------------------------
-    // 时序主逻辑：同步查表响应、PLRU 更新、回填与 sfence.vma 冲刷
+    // 时序主逻辑：同步查表流水、PLRU 更新、回填与 sfence.vma 冲刷
     // ------------------------------------------------------------------------
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            resp_valid_q           <= 1'b0;
-            resp_hit_q             <= 1'b0;
-            resp_tag_q             <= 25'd0;
-            resp_asid_q            <= 8'd0;
-            resp_global_q          <= 1'b0;
-            resp_pg_size_q         <= mmu_pkg::PG_4K;
-            resp_is_coalesced_q    <= 1'b0;
-            resp_sub_valid_q       <= 4'b0000;
-            resp_ppn_q             <= 44'd0;
-            resp_perm_q            <= 6'd0;
+            lu_valid_q          <= 1'b0;
+            lu_vpn_q            <= 27'd0;
+            lu_asid_q           <= 8'd0;
+            lu_plru_q           <= 3'b000;
+            lu_way_valid_q      <= '0;
 
-            sfence_busy_q          <= 1'b0;
-            sfence_sweep_q         <= 1'b0;
-            sfence_sweep_asid_en_q <= 1'b0;
-            sfence_sweep_asid_q    <= 8'd0;
-            sfence_sweep_set_q     <= '0;
-            sfence_va_pending_q    <= 1'b0;
-            sf_va_set_q            <= '0;
-            sf_va_tag_q            <= '0;
-            sf_va_sub_q            <= 2'd0;
-            sf_va_asid_en_q        <= 1'b0;
-            sf_va_asid_q           <= 8'd0;
-            for (int w = 0; w < WAYS; w++) begin
-                sf_way_valid_q[w]  <= 1'b0;
-                sf_way_tag_q[w]    <= '0;
-                sf_way_asid_q[w]   <= 8'd0;
-                sf_way_global_q[w] <= 1'b0;
-                sf_way_sub_q[w]    <= 4'b0000;
-            end
-            rf_pending_q           <= 1'b0;
-            rf_set_q               <= '0;
-            rf_tag_hi_q            <= '0;
-            rf_asid_q              <= 8'd0;
-            rf_global_q            <= 1'b0;
-            rf_coal_q              <= 1'b0;
-            rf_sub_q               <= 4'b0000;
-            rf_ppn_q               <= 44'd0;
-            rf_perm_q              <= 6'd0;
-            rf_plru_q              <= 3'b000;
-            for (int w = 0; w < WAYS; w++) begin
-                rf_way_valid_q[w]  <= 1'b0;
-                rf_way_tag_q[w]    <= '0;
-                rf_way_asid_q[w]   <= 8'd0;
-                rf_way_global_q[w] <= 1'b0;
-                rf_way_sub_q[w]    <= 4'b0000;
-            end
-            plru_upd_valid_q       <= 1'b0;
-            plru_upd_set_q         <= '0;
-            plru_upd_way_q         <= 2'd0;
-            plru_upd_old_q         <= 3'b000;
-            sp_repl_ptr_q          <= '0;
+            resp_valid_q        <= 1'b0;
+            resp_hit_q          <= 1'b0;
+            resp_tag_q          <= 25'd0;
+            resp_asid_q         <= 8'd0;
+            resp_global_q       <= 1'b0;
+            resp_pg_size_q      <= mmu_pkg::PG_4K;
+            resp_is_coalesced_q <= 1'b0;
+            resp_sub_valid_q    <= 4'b0000;
+            resp_ppn_q          <= 44'd0;
+            resp_perm_q         <= 6'd0;
+
+            sfence_busy_q       <= 1'b0;
+            sfence_sweep_q      <= 1'b0;
+            sf_sweep_d1_valid_q <= 1'b0;
+            sf_sweep_d1_set_q   <= '0;
+            sfence_sweep_asid_q <= 8'd0;
+            sfence_sweep_set_q  <= '0;
+
+            sfence_va_pending_q <= 1'b0;
+            sf_va_set_q         <= '0;
+            sf_va_tag_q         <= '0;
+            sf_va_sub_q         <= 2'd0;
+            sf_va_asid_en_q     <= 1'b0;
+            sf_va_asid_q        <= 8'd0;
+            sf_way_valid_q      <= '0;
+
+            rf_pending_q        <= 1'b0;
+            rf_set_q            <= '0;
+            rf_tag_hi_q         <= '0;
+            rf_asid_q           <= 8'd0;
+            rf_global_q         <= 1'b0;
+            rf_coal_q           <= 1'b0;
+            rf_sub_q            <= 4'b0000;
+            rf_ppn_q            <= 44'd0;
+            rf_perm_q           <= 6'd0;
+            rf_plru_q           <= 3'b000;
+            rf_way_valid_q      <= '0;
+
+            plru_upd_valid_q    <= 1'b0;
+            plru_upd_set_q      <= '0;
+            plru_upd_way_q      <= 2'd0;
+            plru_upd_old_q      <= 3'b000;
+            sp_repl_ptr_q       <= '0;
 
             for (int st = 0; st < SETS; st++) begin
-                plru_q[st] <= 3'b000;
-                for (int w = 0; w < WAYS; w++) begin
-                    stlb_valid_q[st][w]     <= 1'b0;
-                    stlb_sub_valid_q[st][w] <= 4'b0000;
-                end
+                plru_q[st]       <= 3'b000;
+                stlb_valid_q[st] <= '0;
             end
 
             for (int s = 0; s < SUPER_ENTRIES; s++) begin
@@ -574,27 +652,24 @@ module mmu_l2_stlb #(
             resp_valid_q     <= 1'b0;
             plru_upd_valid_q <= 1'b0;
 
-            // 1. 优先处理新的 sfence.vma 请求（同步取消待写入的回填流水级）
+            // 1. 优先处理新的 sfence.vma 请求（取消在途查表与回填流水级）
             if (sfence_valid_i) begin
-                rf_pending_q <= 1'b0;
+                lu_valid_q          <= 1'b0;
+                rf_pending_q        <= 1'b0;
+                sfence_sweep_q      <= 1'b0;
+                sf_sweep_d1_valid_q <= 1'b0;
+                sfence_va_pending_q <= 1'b0;
+
                 if (sfence_va_valid_i) begin
-                    // 按 VA 冲刷第 1 拍：锁存目标组 4 路元数据 + 立即清除大页旁路表，下拍完成 4 路比对与写回
-                    logic [SET_BITS-1:0] sf_set;
-                    sf_set                 = sfence_va_i[14 + SET_BITS - 1 : 14];
-                    sfence_busy_q         <= 1'b1;
-                    sfence_va_pending_q   <= 1'b1;
-                    sf_va_set_q           <= sf_set;
-                    sf_va_tag_q           <= sfence_va_i[38 : 14 + SET_BITS];
-                    sf_va_sub_q           <= sfence_va_i[13:12];
-                    sf_va_asid_en_q       <= sfence_asid_valid_i;
-                    sf_va_asid_q          <= sfence_asid_i;
-                    for (int w = 0; w < WAYS; w++) begin
-                        sf_way_valid_q[w]  <= stlb_valid_q[sf_set][w];
-                        sf_way_tag_q[w]    <= stlb_tag_q[sf_set][w];
-                        sf_way_asid_q[w]   <= stlb_asid_q[sf_set][w];
-                        sf_way_global_q[w] <= stlb_global_q[sf_set][w];
-                        sf_way_sub_q[w]    <= stlb_sub_valid_q[sf_set][w];
-                    end
+                    // 按 VA 冲刷第 1 拍：BRAM 同步读目标组 4 路 + 立即清除大页旁路表
+                    sfence_busy_q       <= 1'b1;
+                    sfence_va_pending_q <= 1'b1;
+                    sf_va_set_q         <= sfence_va_set;
+                    sf_va_tag_q         <= sfence_va_i[38 : 14 + SET_BITS];
+                    sf_va_sub_q         <= sfence_va_i[13:12];
+                    sf_va_asid_en_q     <= sfence_asid_valid_i;
+                    sf_va_asid_q        <= sfence_asid_i;
+                    sf_way_valid_q      <= stlb_valid_q[sfence_va_set];
 
                     for (int s = 0; s < SUPER_ENTRIES; s++) begin
                         if (sp_valid_q[s]) begin
@@ -612,60 +687,65 @@ module mmu_l2_stlb #(
                             end
                         end
                     end
-                end else begin
-                    // 全局或按 ASID 冲刷：立即清除大页旁路表，并启动主阵列顺序扫组
+                end else if (!sfence_asid_valid_i) begin
+                    // 全局冲刷：直接 1 拍清零 256-bit FF 有效位（零 BRAM 扫组开销）
+                    sfence_busy_q <= 1'b0;
+                    for (int st = 0; st < SETS; st++) begin
+                        stlb_valid_q[st] <= '0;
+                    end
                     for (int s = 0; s < SUPER_ENTRIES; s++) begin
-                        if (sp_valid_q[s]) begin
-                            if (!sfence_asid_valid_i || (!sp_global_q[s] && (sp_asid_q[s] == sfence_asid_i))) begin
-                                sp_valid_q[s] <= 1'b0;
-                            end
+                        sp_valid_q[s] <= 1'b0;
+                    end
+                end else begin
+                    // 按 ASID 冲刷：立即清除大页旁路表，并启动主阵列流水扫组（BRAM 读 1 组/拍）
+                    for (int s = 0; s < SUPER_ENTRIES; s++) begin
+                        if (sp_valid_q[s] && !sp_global_q[s] && (sp_asid_q[s] == sfence_asid_i)) begin
+                            sp_valid_q[s] <= 1'b0;
                         end
                     end
-                    sfence_busy_q          <= 1'b1;
-                    sfence_sweep_q         <= 1'b1;
-                    sfence_sweep_asid_en_q <= sfence_asid_valid_i;
-                    sfence_sweep_asid_q    <= sfence_asid_i;
-                    sfence_sweep_set_q     <= '0;
+                    sfence_busy_q       <= 1'b1;
+                    sfence_sweep_q      <= 1'b1;
+                    sf_sweep_d1_valid_q <= 1'b0;
+                    sfence_sweep_asid_q <= sfence_asid_i;
+                    sfence_sweep_set_q  <= '0;
                 end
             end else if (sfence_va_pending_q) begin
-                // 按 VA 冲刷第 2 拍：对锁存的 4 路并行比对标签/ASID 并写回目标组
+                // 按 VA 冲刷第 2 拍：清除子页全部失效的路，局部子页更新由 ram_we 同步写回 BRAM
                 sfence_va_pending_q <= 1'b0;
-                sfence_busy_q       <= sfence_sweep_q;
+                sfence_busy_q       <= 1'b0;
                 for (int w = 0; w < WAYS; w++) begin
-                    if (sf_way_valid_q[w]) begin
-                        logic asid_match;
-                        logic tag_match;
-                        logic [3:0] masked_sub;
-                        asid_match = (!sf_va_asid_en_q) ||
-                                     (!sf_way_global_q[w] && (sf_way_asid_q[w] == sf_va_asid_q));
-                        tag_match  = (sf_way_tag_q[w] == sf_va_tag_q);
-                        if (asid_match && tag_match) begin
-                            masked_sub = sf_way_sub_q[w] & ~(4'b0001 << sf_va_sub_q);
-                            stlb_sub_valid_q[sf_va_set_q][w] <= masked_sub;
-                            if (masked_sub == 4'b0000) begin
-                                stlb_valid_q[sf_va_set_q][w] <= 1'b0;
-                            end
-                        end
+                    if (sf_va_way_kill[w]) begin
+                        stlb_valid_q[sf_va_set_q][w] <= 1'b0;
                     end
                 end
-            end else if (sfence_sweep_q) begin
-                // 2. 顺序扫组冲刷：按预计算本地掩码无条件更新（零 64-to-1 读复用，且符合 Verilator 循环规范）
-                for (int st = 0; st < SETS; st++) begin
+            end else if (sfence_sweep_q || sf_sweep_d1_valid_q) begin
+                // 2. 按 ASID 流水扫组冲刷：Stage 1 对上一拍 BRAM 读出的 4 路比对清除
+                if (sf_sweep_d1_valid_q) begin
                     for (int w = 0; w < WAYS; w++) begin
-                        stlb_valid_q[st][w]     <= sweep_kill_mat[st][w] ? 1'b0 : stlb_valid_q[st][w];
-                        stlb_sub_valid_q[st][w] <= sweep_kill_mat[st][w] ? 4'b0000 : stlb_sub_valid_q[st][w];
+                        if (stlb_valid_q[sf_sweep_d1_set_q][w] &&
+                            !rd_global[w] && (rd_asid[w] == sfence_sweep_asid_q)) begin
+                            stlb_valid_q[sf_sweep_d1_set_q][w] <= 1'b0;
+                        end
                     end
                 end
 
-                if (sfence_sweep_set_q == SET_BITS'(SETS - 1)) begin
-                    sfence_sweep_q <= 1'b0;
-                    sfence_busy_q  <= 1'b0;
+                // Stage 0 推进下一组 BRAM 读地址
+                if (sfence_sweep_q) begin
+                    sf_sweep_d1_valid_q <= 1'b1;
+                    sf_sweep_d1_set_q   <= sfence_sweep_set_q;
+                    if (sfence_sweep_set_q == SET_BITS'(SETS - 1)) begin
+                        sfence_sweep_q <= 1'b0;
+                    end else begin
+                        sfence_sweep_set_q <= sfence_sweep_set_q + SET_BITS'(1);
+                    end
                 end else begin
-                    sfence_sweep_set_q <= sfence_sweep_set_q + SET_BITS'(1);
+                    sf_sweep_d1_valid_q <= 1'b0;
+                    sfence_busy_q       <= 1'b0;
                 end
             end else begin
-                // 3. 正常运行态：处理查表与回填
-                if (req_valid_i) begin
+                // 3. 正常运行态：查表流水、PLRU 更新与回填
+                // Stage 1: 处理上一拍 BRAM 读出的查表比对并寄存输出
+                if (lu_valid_q) begin
                     resp_valid_q        <= 1'b1;
                     resp_hit_q          <= comb_main_hit || comb_sp_hit;
                     resp_tag_q          <= comb_tag;
@@ -679,54 +759,56 @@ module mmu_l2_stlb #(
 
                     if (comb_main_hit) begin
                         plru_upd_valid_q <= 1'b1;
-                        plru_upd_set_q   <= req_set;
+                        plru_upd_set_q   <= lu_set;
                         plru_upd_way_q   <= comb_hit_way;
-                        plru_upd_old_q   <= plru_q[req_set];
+                        plru_upd_old_q   <= lu_plru_q;
                     end
                 end
 
-                // 延迟 1 拍回写命中组的 PLRU，避免与 64-to-1 查表路径串联
+                // Stage 0: 接收新查表请求（同步触发 BRAM 读）
+                if (req_valid_i) begin
+                    lu_valid_q     <= 1'b1;
+                    lu_vpn_q       <= req_va_i[38:12];
+                    lu_asid_q      <= satp_asid_i;
+                    lu_plru_q      <= plru_q[req_set];
+                    lu_way_valid_q <= stlb_valid_q[req_set];
+                end else begin
+                    lu_valid_q <= 1'b0;
+                end
+
+                // 延迟 1 拍回写命中组的 PLRU
                 if (plru_upd_valid_q) begin
                     plru_q[plru_upd_set_q] <= plru_update_mru(plru_upd_old_q, plru_upd_way_q);
                 end
 
-                // 主阵列回填第 2 拍：写入去重结果与新表项（与 MISS_REFILL 周期完全重叠）
+                // 主阵列回填第 2 拍：更新 valid 与 PLRU（BRAM 负载与去重子页由 ram_we 同步写入）
                 if (rf_pending_q) begin
                     rf_pending_q <= 1'b0;
                     for (int w = 0; w < WAYS; w++) begin
                         if (refill_way_kill[w]) begin
-                            stlb_valid_q[rf_set_q][w]     <= 1'b0;
-                            stlb_sub_valid_q[rf_set_q][w] <= 4'b0000;
-                        end else begin
-                            stlb_sub_valid_q[rf_set_q][w] <= refill_way_next_sub[w];
+                            stlb_valid_q[rf_set_q][w] <= 1'b0;
                         end
                     end
 
-                    stlb_valid_q[rf_set_q][refill_victim_way]     <= 1'b1;
-                    stlb_sub_valid_q[rf_set_q][refill_victim_way] <= rf_sub_q;
+                    stlb_valid_q[rf_set_q][refill_victim_way] <= 1'b1;
                     plru_q[rf_set_q] <= plru_update_mru(rf_plru_q, refill_victim_way);
                 end
 
+                // 接收回填请求
                 if (refill_valid_i) begin
                     if (refill_pg_size_i == mmu_pkg::PG_4K) begin
-                        // 主阵列回填第 1 拍：锁存目标组 4 路元数据与新表项参数
-                        rf_pending_q <= 1'b1;
-                        rf_set_q     <= refill_set;
-                        rf_tag_hi_q  <= refill_tag_hi;
-                        rf_asid_q    <= refill_asid_i;
-                        rf_global_q  <= refill_global_i;
-                        rf_coal_q    <= eff_refill_coalesced;
-                        rf_sub_q     <= eff_refill_sub_valid;
-                        rf_ppn_q     <= refill_ppn_i;
-                        rf_perm_q    <= refill_perm_i;
-                        rf_plru_q    <= plru_q[refill_set];
-                        for (int w = 0; w < WAYS; w++) begin
-                            rf_way_valid_q[w]  <= stlb_valid_q[refill_set][w];
-                            rf_way_tag_q[w]    <= stlb_tag_q[refill_set][w];
-                            rf_way_asid_q[w]   <= stlb_asid_q[refill_set][w];
-                            rf_way_global_q[w] <= stlb_global_q[refill_set][w];
-                            rf_way_sub_q[w]    <= stlb_sub_valid_q[refill_set][w];
-                        end
+                        // 主阵列回填第 1 拍：BRAM 同步读目标组 4 路，锁存新表项参数与 valid
+                        rf_pending_q   <= 1'b1;
+                        rf_set_q       <= refill_set;
+                        rf_tag_hi_q    <= refill_tag_hi;
+                        rf_asid_q      <= refill_asid_i;
+                        rf_global_q    <= refill_global_i;
+                        rf_coal_q      <= eff_refill_coalesced;
+                        rf_sub_q       <= eff_refill_sub_valid;
+                        rf_ppn_q       <= refill_ppn_i;
+                        rf_perm_q      <= refill_perm_i;
+                        rf_plru_q      <= plru_q[refill_set];
+                        rf_way_valid_q <= stlb_valid_q[refill_set];
                     end else begin
                         // 大页/巨页旁路表去重并写入
                         for (int s = 0; s < SUPER_ENTRIES; s++) begin
@@ -757,22 +839,7 @@ module mmu_l2_stlb #(
     end
 
     // ------------------------------------------------------------------------
-    // 主阵列负载存储（无异步复位，便于综合为分布式 LUTRAM 并消除 19K-bit 复位扇出）
-    // 有效位 stlb_valid_q 复位清零，确保未写入表项永不命中
-    // ------------------------------------------------------------------------
-    always_ff @(posedge clk) begin
-        if (!sfence_valid_i && !sfence_va_pending_q && !sfence_sweep_q && rf_pending_q) begin
-            stlb_tag_q[rf_set_q][refill_victim_way]          <= rf_tag_hi_q;
-            stlb_asid_q[rf_set_q][refill_victim_way]         <= rf_asid_q;
-            stlb_global_q[rf_set_q][refill_victim_way]       <= rf_global_q;
-            stlb_is_coalesced_q[rf_set_q][refill_victim_way] <= rf_coal_q;
-            stlb_ppn_q[rf_set_q][refill_victim_way]          <= rf_ppn_q;
-            stlb_perm_q[rf_set_q][refill_victim_way]         <= rf_perm_q;
-        end
-    end
-
-    // ------------------------------------------------------------------------
-    // 输出端口连续赋值
+    // 输出端口连续赋值（全部直接来自 FF）
     // ------------------------------------------------------------------------
     assign resp_valid_o        = resp_valid_q;
     assign resp_hit_o          = resp_hit_q;

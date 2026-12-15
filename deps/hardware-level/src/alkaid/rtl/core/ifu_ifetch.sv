@@ -205,18 +205,15 @@ module ifu_ifetch #(
                 interrupt_jump_flag_i || bru_recovery_fire;
         end
 
-        // 将晚到 axi_arready_i 推迟至末级单 LUT6 选择，避免串联穿过预测/恢复多层 PC 多路器
-        logic hold_on_arready;
-        logic [`INST_ADDR_WIDTH-1:0] pc_nxt_no_arready;
+        // 将晚到 stall_pc_i 与 axi_arready_i 合并至末级单 LUT6 保持选择，彻底移出预测/恢复多层 PC 多路器
+        logic pc_hold_sel;
+        logic [`INST_ADDR_WIDTH-1:0] pc_update_val;
 
         if (ENABLE_BPU) begin : gen_bpu_predict_mux
             assign predict_or_hold_pc =
-                predict_jump_flag_i ? predict_jump_addr_i :
-                stall_pc_i          ? pc_o :
-                                      pc_next_seq;
+                predict_jump_flag_i ? predict_jump_addr_i : pc_next_seq;
         end else begin : gen_no_bpu_predict_mux
-            assign predict_or_hold_pc =
-                stall_pc_i ? pc_o : pc_next_seq;
+            assign predict_or_hold_pc = pc_next_seq;
         end
 
         if (ENABLE_DIRECT_PREDICT) begin : gen_direct_predict_mux
@@ -226,18 +223,19 @@ module ifu_ifetch #(
                 (!bru_recovery_fire);
             assign normal_pc_nxt =
                 recovery_pc_select ? recovery_pc : predict_or_hold_pc;
-            assign pc_nxt_no_arready =
+            assign pc_update_val =
                 direct_predict_accept ? direct_predict_addr_i : normal_pc_nxt;
         end else begin : gen_no_direct_predict_mux
             assign direct_predict_accept = 1'b0;
             assign normal_pc_nxt =
                 recovery_pc_select ? recovery_pc : predict_or_hold_pc;
-            assign pc_nxt_no_arready = normal_pc_nxt;
+            assign pc_update_val = normal_pc_nxt;
         end
 
-        assign hold_on_arready = !recovery_pc_select && !direct_predict_accept &&
-                                 !(ENABLE_BPU && predict_jump_flag_i) && !stall_pc_i;
-        assign pc_nxt = (!axi_arready_i && hold_on_arready) ? pc_o : pc_nxt_no_arready;
+        assign pc_hold_sel = !recovery_pc_select && !direct_predict_accept &&
+                             !(ENABLE_BPU && predict_jump_flag_i) &&
+                             (stall_pc_i || !axi_arready_i);
+        assign pc_nxt = pc_hold_sel ? pc_o : pc_update_val;
     endgenerate
 
     assign pc_next_o       = pc_nxt;
