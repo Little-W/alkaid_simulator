@@ -26,9 +26,47 @@
 `define IS_RV64 ((`HAS_LINUX) || (`XLEN == 64))
 `define IS_RV32 (!(`IS_RV64))
 
-// 处理器流水配置默认保持既有五级实现，支持三级、四级和五级
+// 处理器流水配置默认保持既有五级实现，支持三级、四级、五级和八级（A520 轻量三发射超标量）
 `ifndef PIPELINE_STAGES
 `define PIPELINE_STAGES 5
+`endif
+
+// ============================================================================
+// 8 级三发射轻量超标量核配置（A520/A510 架构，仅 PIPELINE_STAGES == 8 生效）
+// 3/4/5 级及裸机 RV32/RV64 配置完全不受以下宏影响，总线保持 BUS_DATA_WIDTH=XLEN 与 BUS_ID_WIDTH=2
+// ============================================================================
+`ifndef P8_NUM_ALU
+`define P8_NUM_ALU 2
+`endif
+`ifndef P8_NUM_AGU
+`define P8_NUM_AGU 2
+`endif
+`ifndef P8_ICQ_DEPTH
+`define P8_ICQ_DEPTH 12
+`endif
+`ifndef P8_ROB_DEPTH
+`define P8_ROB_DEPTH 12
+`endif
+`ifndef P8_L1I_SETS
+`define P8_L1I_SETS 64
+`endif
+`ifndef P8_L1I_WAYS
+`define P8_L1I_WAYS 4
+`endif
+`ifndef P8_L1D_SETS
+`define P8_L1D_SETS 64
+`endif
+`ifndef P8_L1D_WAYS
+`define P8_L1D_WAYS 4
+`endif
+`ifndef P8_L1D_BANKS
+`define P8_L1D_BANKS 4
+`endif
+`ifndef P8_SBUF_DEPTH
+`define P8_SBUF_DEPTH 6
+`endif
+`ifndef P8_MSHR_DEPTH
+`define P8_MSHR_DEPTH 4
 `endif
 
 `ifndef ENABLE_ZBA
@@ -67,6 +105,15 @@
 `define HAS_ZBC 1
 `else
 `define HAS_ZBC (`ENABLE_ZBC)
+`endif
+
+`ifndef ENABLE_ZICOND
+`define ENABLE_ZICOND 0
+`endif
+`ifdef ALKAID_ENABLE_ZICOND
+`define HAS_ZICOND 1
+`else
+`define HAS_ZICOND (`ENABLE_ZICOND)
 `endif
 
 `ifndef ENABLE_C
@@ -447,7 +494,13 @@
 `endif
 
 // 总线宽度定义
-`define BUS_DATA_WIDTH `XLEN
+`ifndef BUS_DATA_WIDTH
+  `ifdef AXI_DATA_WIDTH
+    `define BUS_DATA_WIDTH `AXI_DATA_WIDTH
+  `else
+    `define BUS_DATA_WIDTH `XLEN
+  `endif
+`endif
 `define BUS_ADDR_WIDTH `ALKAID_ADDR_WIDTH
 `define BUS_ID_WIDTH 2
 

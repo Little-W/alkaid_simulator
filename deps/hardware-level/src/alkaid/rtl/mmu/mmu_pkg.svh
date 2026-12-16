@@ -24,14 +24,28 @@
 
 // ============================================================================
 // 文件名: mmu_pkg.svh
-// 描述  : Alkaid RISC-V Sv39 多页并行合并 MMU 公共常量、位域定义与权限检查函数包
-//         支持 4KB 单页、16KB 4页合并簇、2MB 大页与 1GB 巨页
+// 描述  : Alkaid RISC-V Sv39 / Sv32 多页并行合并 MMU 公共常量、位域定义与权限检查函数包
+//         - Sv39 (XLEN=64 默认): 支持 4KB 单页、16KB 4页合并簇、2MB 大页与 1GB 巨页
+//         - Sv32 (XLEN=32 / ALKAID_ENABLE_MMU_SV32): 支持 4KB 单页、16KB 4页合并簇与 4MB 大页
 // ============================================================================
 
 `ifndef ALKAID_MMU_PKG_SVH
 `define ALKAID_MMU_PKG_SVH
 
 package mmu_pkg;
+
+    // ------------------------------------------------------------------------
+    // 编译期默认分页模式选择（支持通过模块参数 SV32_MODE 覆盖）
+    //   - 定义 ALKAID_ENABLE_MMU_SV32 或 XLEN==32 时默认启用 Sv32
+    //   - 默认（含 XLEN==64 / ALKAID_ENABLE_MMU_SV39）保持 Sv39
+    // ------------------------------------------------------------------------
+`ifdef ALKAID_ENABLE_MMU_SV32
+    localparam bit MMU_DEFAULT_SV32 = 1'b1;
+`elsif XLEN
+    localparam bit MMU_DEFAULT_SV32 = (`XLEN == 32) ? 1'b1 : 1'b0;
+`else
+    localparam bit MMU_DEFAULT_SV32 = 1'b0;
+`endif
 
     // ------------------------------------------------------------------------
     // 特权级编码（与 RISC-V 特权规范一致）
@@ -52,16 +66,18 @@ package mmu_pkg;
     // TLB 页大小编码
     // ------------------------------------------------------------------------
     localparam logic [1:0] PG_4K = 2'b00; // 4KB 单页 或 16KB 4页合并簇
-    localparam logic [1:0] PG_2M = 2'b01; // 2MB 大页 (Megapage, L1 叶表项)
-    localparam logic [1:0] PG_1G = 2'b10; // 1GB 巨页 (Gigapage, L2 叶表项)
+    localparam logic [1:0] PG_2M = 2'b01; // Sv39: 2MB 大页 (Megapage, L1 叶表项)
+    localparam logic [1:0] PG_4M = 2'b01; // Sv32: 4MB 大页 (Megapage, L1 叶表项)
+    localparam logic [1:0] PG_1G = 2'b10; // Sv39: 1GB 巨页 (Gigapage, L2 叶表项)
 
     // ------------------------------------------------------------------------
-    // SATP 寄存器常量 (RV64 Sv39)
+    // SATP 寄存器常量 (RV64 Sv39 / RV32 Sv32)
     // ------------------------------------------------------------------------
-    localparam logic [3:0] SATP_MODE_SV39 = 4'd8; // Sv39 三级页表分页模式
+    localparam logic [3:0] SATP_MODE_SV39 = 4'd8; // RV64 Sv39 三级页表分页模式 (satp[63:60])
+    localparam logic       SATP_MODE_SV32 = 1'b1; // RV32 Sv32 二级页表分页模式 (satp[31])
 
     // ------------------------------------------------------------------------
-    // Sv39 PTE 标志位索引
+    // PTE 标志位索引（Sv32 与 Sv39 低 8 位完全一致）
     // ------------------------------------------------------------------------
     localparam int PTE_V = 0; // Valid: 表项有效
     localparam int PTE_R = 1; // Read: 可读
@@ -93,7 +109,7 @@ package mmu_pkg;
     localparam logic [3:0] CAUSE_STORE_PAGE_FAULT   = 4'd15; // 写/AMO 页故障
 
     // ------------------------------------------------------------------------
-    // 规范虚拟地址检查: VA[63:39] 必须等于 VA[38] 的符号扩展
+    // Sv39 规范虚拟地址检查: VA[63:39] 必须等于 VA[38] 的符号扩展
     // 输入为 va_hi = VA[63:38]（26 位）
     // ------------------------------------------------------------------------
     function automatic logic is_canonical_va(input logic [25:0] va_hi);
@@ -104,6 +120,13 @@ package mmu_pkg;
     // 从 64 位 Sv39 PTE 提取 6 位权限向量 {D, A, U, X, W, R}
     // ------------------------------------------------------------------------
     function automatic logic [5:0] pte_to_perm(input logic [63:0] pte);
+        return {pte[PTE_D], pte[PTE_A], pte[PTE_U], pte[PTE_X], pte[PTE_W], pte[PTE_R]};
+    endfunction
+
+    // ------------------------------------------------------------------------
+    // 从 32 位 Sv32 PTE 提取 6 位权限向量 {D, A, U, X, W, R}
+    // ------------------------------------------------------------------------
+    function automatic logic [5:0] pte32_to_perm(input logic [31:0] pte);
         return {pte[PTE_D], pte[PTE_A], pte[PTE_U], pte[PTE_X], pte[PTE_W], pte[PTE_R]};
     endfunction
 
@@ -122,10 +145,28 @@ package mmu_pkg;
     endfunction
 
     // ------------------------------------------------------------------------
+    // Sv32 PTE 基本格式合法性检查:
+    //   1) V == 1
+    //   2) 不允许 R == 0 && W == 1 (Sv32 无高位保留位)
+    // ------------------------------------------------------------------------
+    function automatic logic is_pte32_valid_format(input logic [31:0] pte);
+        logic rw_legal;
+        rw_legal = !(pte[PTE_R] == 1'b0 && pte[PTE_W] == 1'b1);
+        return pte[PTE_V] && rw_legal;
+    endfunction
+
+    // ------------------------------------------------------------------------
     // 判断是否为合法 Sv39 叶表项 (R == 1 || X == 1)
     // ------------------------------------------------------------------------
     function automatic logic is_pte_leaf(input logic [63:0] pte);
         return is_pte_valid_format(pte) && (pte[PTE_R] || pte[PTE_X]);
+    endfunction
+
+    // ------------------------------------------------------------------------
+    // 判断是否为合法 Sv32 叶表项 (R == 1 || X == 1)
+    // ------------------------------------------------------------------------
+    function automatic logic is_pte32_leaf(input logic [31:0] pte);
+        return is_pte32_valid_format(pte) && (pte[PTE_R] || pte[PTE_X]);
     endfunction
 
     // ------------------------------------------------------------------------
@@ -136,7 +177,14 @@ package mmu_pkg;
     endfunction
 
     // ------------------------------------------------------------------------
-    // Sv39 权限与 A/D 位检查
+    // 判断是否为合法 Sv32 指针表项 (非叶表项: R == 0 && W == 0 && X == 0)
+    // ------------------------------------------------------------------------
+    function automatic logic is_pte32_pointer(input logic [31:0] pte);
+        return is_pte32_valid_format(pte) && !pte[PTE_R] && !pte[PTE_W] && !pte[PTE_X];
+    endfunction
+
+    // ------------------------------------------------------------------------
+    // Sv39 / Sv32 权限与 A/D 位检查
     // 返回 1'b1 表示允许访问，1'b0 表示触发对应类型的页故障
     // ------------------------------------------------------------------------
     function automatic logic check_perm(
@@ -217,7 +265,7 @@ package mmu_pkg;
     endfunction
 
     // ------------------------------------------------------------------------
-    // 56 位物理地址拼接（支持 4KB 合并页、4KB 非对齐单页、2MB 大页、1GB 巨页）
+    // Sv39: 56 位物理地址拼接（支持 4KB 合并页、4KB 非对齐单页、2MB 大页、1GB 巨页）
     // 输入 va_lo = VA[29:0]（30 位，覆盖 1GB 巨页偏移）
     // ------------------------------------------------------------------------
     function automatic logic [55:0] assemble_pa(
@@ -237,6 +285,29 @@ package mmu_pkg;
             PG_2M:   return {ppn[43:9],  va_lo[20:12], va_lo[11:0]};
             PG_1G:   return {ppn[43:18], va_lo[29:12], va_lo[11:0]};
             default: return {ppn[43:0],  va_lo[11:0]};
+        endcase
+    endfunction
+
+    // ------------------------------------------------------------------------
+    // Sv32: 34 位物理地址拼接（支持 4KB 合并页、4KB 非对齐单页、4MB 大页）
+    // 输入 ppn = 22 位 {PPN[1] (12b), PPN[0] (10b)}，va_lo = VA[21:0]（22 位）
+    // ------------------------------------------------------------------------
+    function automatic logic [33:0] assemble_pa_sv32(
+        input logic [21:0] ppn,
+        input logic [21:0] va_lo,
+        input logic [1:0]  pg_size,
+        input logic        is_coalesced
+    );
+        case (pg_size)
+            PG_4K: begin
+                if (is_coalesced) begin
+                    return {ppn[21:2], va_lo[13:12], va_lo[11:0]};
+                end else begin
+                    return {ppn[21:0], va_lo[11:0]};
+                end
+            end
+            PG_4M:   return {ppn[21:10], va_lo[21:12], va_lo[11:0]};
+            default: return {ppn[21:0],  va_lo[11:0]};
         endcase
     endfunction
 

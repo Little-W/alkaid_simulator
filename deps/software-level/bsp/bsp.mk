@@ -33,7 +33,16 @@ TARGET ?= ${BUILD_DIR}/main.elf
 
 CLEAN_OBJS += $(TARGET) $(LINK_OBJS) ${BUILD_DIR}/main.dump ${BUILD_DIR}/main.bin ${BUILD_DIR}/main.hex ${BUILD_DIR}/main.mem
 
+ifneq ($(strip $(RISCV_SYSROOT)),)
 CFLAGS += --sysroot=$(RISCV_SYSROOT)
+endif
+ifneq ($(wildcard /usr/lib/picolibc/riscv64-unknown-elf/include/stdint.h),)
+CFLAGS += -isystem /usr/lib/picolibc/riscv64-unknown-elf/include
+PICOLIBC_ARCH := $(firstword $(subst _, ,$(DEFAULT_RISCV_ARCH)))
+LDFLAGS += -L/usr/lib/picolibc/riscv64-unknown-elf/lib/$(PICOLIBC_ARCH)/$(DEFAULT_RISCV_ABI)
+GCC_LIB_DIR := $(dir $(shell $(CC) -march=$(PICOLIBC_ARCH) -mabi=$(DEFAULT_RISCV_ABI) -print-libgcc-file-name))
+LDFLAGS += -L$(GCC_LIB_DIR)
+endif
 CFLAGS += -march=$(DEFAULT_RISCV_ARCH)
 CFLAGS += -mabi=$(DEFAULT_RISCV_ABI)
 CFLAGS += -mcmodel=$(DEFAULT_RISCV_MCMODEL) 
