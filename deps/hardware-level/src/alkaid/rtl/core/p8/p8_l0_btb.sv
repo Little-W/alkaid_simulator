@@ -19,25 +19,25 @@ module p8_l0_btb #(
     parameter int P_NUM_WAYS    = 2,
     parameter int P_TAG_BITS    = 16
 ) (
-    input  logic                clk,
-    input  logic                rst_n,
+    input  wire logic                clk,
+    input  wire logic                rst_n,
 
     // Global flush / invalidate (e.g. fence.i / sfence.vma)
-    input  logic                i_flush,
+    input  wire logic                i_flush,
 
     // IF1 zero-bubble lookup port (combinational read)
-    input  logic                i_req_valid,
-    input  logic [P_XLEN-1:0]   i_req_pc,
+    input  wire logic                i_req_valid,
+    input  wire logic [P_XLEN-1:0]   i_req_pc,
     output logic                o_pred_hit,
     output logic                o_pred_taken,
     output logic [P_XLEN-1:0]   o_pred_target,
 
     // EX1 / IF2 branch resolution update port (registered write)
-    input  logic                i_upd_valid,
-    input  logic [P_XLEN-1:0]   i_upd_pc,
-    input  logic                i_upd_taken,
-    input  logic                i_upd_is_uncond,
-    input  logic [P_XLEN-1:0]   i_upd_target
+    input  wire logic                i_upd_valid,
+    input  wire logic [P_XLEN-1:0]   i_upd_pc,
+    input  wire logic                i_upd_taken,
+    input  wire logic                i_upd_is_uncond,
+    input  wire logic [P_XLEN-1:0]   i_upd_target
 );
 
     // ------------------------------------------------------------------------

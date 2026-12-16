@@ -29,7 +29,7 @@ module p8_zext_dec #(
     parameter int P_ENABLE_ZBC    = 1,
     parameter int P_ENABLE_ZICOND = 1
 ) (
-    input  logic [31:0] i_inst,
+    input  wire logic [31:0] i_inst,
 
     output logic        o_z_valid,
     output logic        o_z_is_clmul,
@@ -609,3 +609,5 @@ module p8_zext_dec #(
     end
 
 endmodule
+
+`default_nettype wire

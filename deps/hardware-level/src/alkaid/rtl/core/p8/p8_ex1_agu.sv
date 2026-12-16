@@ -13,17 +13,17 @@
 module p8_ex1_agu #(
     parameter int P_XLEN = p8_pkg::p_xlen
 ) (
-    input  logic              i_agu0_valid,
-    input  logic              i_agu0_is_store,
-    input  logic [2:0]        i_agu0_mem_size,
-    input  logic [P_XLEN-1:0] i_agu0_base,
-    input  logic [P_XLEN-1:0] i_agu0_imm,
+    input  wire logic              i_agu0_valid,
+    input  wire logic              i_agu0_is_store,
+    input  wire logic [2:0]        i_agu0_mem_size,
+    input  wire logic [P_XLEN-1:0] i_agu0_base,
+    input  wire logic [P_XLEN-1:0] i_agu0_imm,
 
-    input  logic              i_agu1_valid,
-    input  logic              i_agu1_is_store,
-    input  logic [2:0]        i_agu1_mem_size,
-    input  logic [P_XLEN-1:0] i_agu1_base,
-    input  logic [P_XLEN-1:0] i_agu1_imm,
+    input  wire logic              i_agu1_valid,
+    input  wire logic              i_agu1_is_store,
+    input  wire logic [2:0]        i_agu1_mem_size,
+    input  wire logic [P_XLEN-1:0] i_agu1_base,
+    input  wire logic [P_XLEN-1:0] i_agu1_imm,
 
     output logic              o_agu0_valid,
     output logic [P_XLEN-1:0] o_agu0_va,

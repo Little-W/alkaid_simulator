@@ -15,53 +15,53 @@
 module p8_scoreboard #(
     parameter int P_XLEN = p8_pkg::p_xlen
 ) (
-    input  logic                        clk,
-    input  logic                        rst_n,
+    input  wire logic                        clk,
+    input  wire logic                        rst_n,
 
     // Flush / branch-mispredict rollback
-    input  logic                        i_flush_all,
-    input  logic                        i_br_mispred,
-    input  logic [p8_pkg::p_rob_depth-1:0] i_kill_tag_mask,
-    input  logic [31:1]                 i_surv_busy,
-    input  logic [32*p8_pkg::p_tag_w-1:p8_pkg::p_tag_w] i_surv_tag,
+    input  wire logic                        i_flush_all,
+    input  wire logic                        i_br_mispred,
+    input  wire logic [p8_pkg::p_rob_depth-1:0] i_kill_tag_mask,
+    input  wire logic [31:1]                 i_surv_busy,
+    input  wire logic [32*p8_pkg::p_tag_w-1:p8_pkg::p_tag_w] i_surv_tag,
 
     // 6-port source register query (fixed rs1/rs2 positions from IF/ID inst)
-    input  logic [4:0]                  i_rs1_0,
-    input  logic [4:0]                  i_rs2_0,
-    input  logic [4:0]                  i_rs1_1,
-    input  logic [4:0]                  i_rs2_1,
-    input  logic [4:0]                  i_rs1_2,
-    input  logic [4:0]                  i_rs2_2,
+    input  wire logic [4:0]                  i_rs1_0,
+    input  wire logic [4:0]                  i_rs2_0,
+    input  wire logic [4:0]                  i_rs1_1,
+    input  wire logic [4:0]                  i_rs2_1,
+    input  wire logic [4:0]                  i_rs1_2,
+    input  wire logic [4:0]                  i_rs2_2,
 
     // 3-wide allocation inputs (ID -> ICQ dispatch)
-    input  logic                        i_alloc_en,
-    input  logic                        i_alloc_valid0,
-    input  logic                        i_alloc_rd_we0,
-    input  logic [4:0]                  i_alloc_rd0,
-    input  logic [p8_pkg::p_tag_w-1:0]  i_alloc_tag0,
+    input  wire logic                        i_alloc_en,
+    input  wire logic                        i_alloc_valid0,
+    input  wire logic                        i_alloc_rd_we0,
+    input  wire logic [4:0]                  i_alloc_rd0,
+    input  wire logic [p8_pkg::p_tag_w-1:0]  i_alloc_tag0,
 
-    input  logic                        i_alloc_valid1,
-    input  logic                        i_alloc_rd_we1,
-    input  logic [4:0]                  i_alloc_rd1,
-    input  logic [p8_pkg::p_tag_w-1:0]  i_alloc_tag1,
+    input  wire logic                        i_alloc_valid1,
+    input  wire logic                        i_alloc_rd_we1,
+    input  wire logic [4:0]                  i_alloc_rd1,
+    input  wire logic [p8_pkg::p_tag_w-1:0]  i_alloc_tag1,
 
-    input  logic                        i_alloc_valid2,
-    input  logic                        i_alloc_rd_we2,
-    input  logic [4:0]                  i_alloc_rd2,
-    input  logic [p8_pkg::p_tag_w-1:0]  i_alloc_tag2,
+    input  wire logic                        i_alloc_valid2,
+    input  wire logic                        i_alloc_rd_we2,
+    input  wire logic [4:0]                  i_alloc_rd2,
+    input  wire logic [p8_pkg::p_tag_w-1:0]  i_alloc_tag2,
 
     // 3-wide WB release inputs
-    input  logic                        i_wb_valid0,
-    input  logic [4:0]                  i_wb_rd0,
-    input  logic [p8_pkg::p_tag_w-1:0]  i_wb_tag0,
+    input  wire logic                        i_wb_valid0,
+    input  wire logic [4:0]                  i_wb_rd0,
+    input  wire logic [p8_pkg::p_tag_w-1:0]  i_wb_tag0,
 
-    input  logic                        i_wb_valid1,
-    input  logic [4:0]                  i_wb_rd1,
-    input  logic [p8_pkg::p_tag_w-1:0]  i_wb_tag1,
+    input  wire logic                        i_wb_valid1,
+    input  wire logic [4:0]                  i_wb_rd1,
+    input  wire logic [p8_pkg::p_tag_w-1:0]  i_wb_tag1,
 
-    input  logic                        i_wb_valid2,
-    input  logic [4:0]                  i_wb_rd2,
-    input  logic [p8_pkg::p_tag_w-1:0]  i_wb_tag2,
+    input  wire logic                        i_wb_valid2,
+    input  wire logic [4:0]                  i_wb_rd2,
+    input  wire logic [p8_pkg::p_tag_w-1:0]  i_wb_tag2,
 
     // 6-port query outputs (incorporating WB release bypass & intra-group RAW)
     output logic                        o_rs1_busy0,

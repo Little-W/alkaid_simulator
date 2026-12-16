@@ -20,11 +20,11 @@ module p8_ex1_alu #(
     parameter int P_ENABLE_ZBS    = p8_pkg::p_enable_zbs,
     parameter int P_ENABLE_ZICOND = p8_pkg::p_enable_zicond
 ) (
-    input  logic [3:0]        i_alu_op,
-    input  logic [4:0]        i_z_op,
-    input  logic              i_is_word_op,
-    input  logic [P_XLEN-1:0] i_op_a,
-    input  logic [P_XLEN-1:0] i_op_b,
+    input  wire logic [3:0]        i_alu_op,
+    input  wire logic [4:0]        i_z_op,
+    input  wire logic              i_is_word_op,
+    input  wire logic [P_XLEN-1:0] i_op_a,
+    input  wire logic [P_XLEN-1:0] i_op_b,
     output logic [P_XLEN-1:0] o_result
 );
 

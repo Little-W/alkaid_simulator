@@ -19,55 +19,55 @@ module p8_store_buffer #(
     parameter int P_TAG_W      = 4,
     parameter int P_ROB_DEPTH  = 12
 ) (
-    input  logic                 clk,
-    input  logic                 rst_n,
+    input  wire logic                 clk,
+    input  wire logic                 rst_n,
 
     // Global pipeline flush (squashes uncommitted speculative entries only)
-    input  logic                 i_flush,
+    input  wire logic                 i_flush,
 
     // Store allocation port (MEM1)
-    input  logic                 i_alloc_valid,
+    input  wire logic                 i_alloc_valid,
     output logic                 o_alloc_ready,
-    input  logic [P_PA_W-1:0]    i_alloc_pa,
-    input  logic [63:0]          i_alloc_data,
-    input  logic [7:0]           i_alloc_mask,
-    input  logic [P_TAG_W-1:0]   i_alloc_commit_id,
-    input  logic                 i_alloc_is_mmio,
+    input  wire logic [P_PA_W-1:0]    i_alloc_pa,
+    input  wire logic [63:0]          i_alloc_data,
+    input  wire logic [7:0]           i_alloc_mask,
+    input  wire logic [P_TAG_W-1:0]   i_alloc_commit_id,
+    input  wire logic                 i_alloc_is_mmio,
 
     // ROB head ID for age-ordered store-to-load disambiguation
-    input  logic [P_TAG_W-1:0]   i_rob_head_id,
+    input  wire logic [P_TAG_W-1:0]   i_rob_head_id,
 
     // Load lookup port 0 (MEM1 inputs -> registered MEM2 outputs)
-    input  logic                 i_ld0_valid,
-    input  logic [P_PA_W-1:0]    i_ld0_pa,
-    input  logic [7:0]           i_ld0_mask,
-    input  logic [P_TAG_W-1:0]   i_ld0_commit_id,
+    input  wire logic                 i_ld0_valid,
+    input  wire logic [P_PA_W-1:0]    i_ld0_pa,
+    input  wire logic [7:0]           i_ld0_mask,
+    input  wire logic [P_TAG_W-1:0]   i_ld0_commit_id,
     output logic                 o_ld0_fwd_valid,
     output logic [7:0]           o_ld0_fwd_mask,
     output logic [63:0]          o_ld0_fwd_data,
     output logic                 o_ld0_partial_replay,
 
     // Load lookup port 1 (MEM1 inputs -> registered MEM2 outputs)
-    input  logic                 i_ld1_valid,
-    input  logic [P_PA_W-1:0]    i_ld1_pa,
-    input  logic [7:0]           i_ld1_mask,
-    input  logic [P_TAG_W-1:0]   i_ld1_commit_id,
+    input  wire logic                 i_ld1_valid,
+    input  wire logic [P_PA_W-1:0]    i_ld1_pa,
+    input  wire logic [7:0]           i_ld1_mask,
+    input  wire logic [P_TAG_W-1:0]   i_ld1_commit_id,
     output logic                 o_ld1_fwd_valid,
     output logic [7:0]           o_ld1_fwd_mask,
     output logic [63:0]          o_ld1_fwd_data,
     output logic                 o_ld1_partial_replay,
 
     // In-order commit marking from WB (up to 3-wide)
-    input  logic                 i_commit0_valid,
-    input  logic [P_TAG_W-1:0]   i_commit0_id,
-    input  logic                 i_commit1_valid,
-    input  logic [P_TAG_W-1:0]   i_commit1_id,
-    input  logic                 i_commit2_valid,
-    input  logic [P_TAG_W-1:0]   i_commit2_id,
+    input  wire logic                 i_commit0_valid,
+    input  wire logic [P_TAG_W-1:0]   i_commit0_id,
+    input  wire logic                 i_commit1_valid,
+    input  wire logic [P_TAG_W-1:0]   i_commit1_id,
+    input  wire logic                 i_commit2_valid,
+    input  wire logic [P_TAG_W-1:0]   i_commit2_id,
 
     // Retired drain port (oldest committed entry -> L1D / AXI)
     output logic                 o_drain_valid,
-    input  logic                 i_drain_ready,
+    input  wire logic                 i_drain_ready,
     output logic [P_PA_W-1:0]    o_drain_pa,
     output logic [63:0]          o_drain_data,
     output logic [7:0]           o_drain_mask,

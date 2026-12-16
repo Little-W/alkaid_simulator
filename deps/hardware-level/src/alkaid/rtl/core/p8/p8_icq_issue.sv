@@ -42,21 +42,21 @@ module p8_icq_issue #(
     parameter int P_NUM_WAKEUP = 7,
     parameter int P_CNT_W      = $clog2(P_ICQ_DEPTH + 1)
 ) (
-    input  logic                              clk,
-    input  logic                              rst_n,
-    input  logic                              i_flush,
-    input  logic                              i_backend_empty,
+    input  wire logic                              clk,
+    input  wire logic                              rst_n,
+    input  wire logic                              i_flush,
+    input  wire logic                              i_backend_empty,
 
     // Enqueue interface (up to P_ISSUE_W = 3 uops/cycle from Rename/Dispatch)
-    input  logic [P_ISSUE_W-1:0]              i_enq_valid,
-    input  logic [P_ISSUE_W*P_UOP_W-1:0]      i_enq_uop,
-    input  logic [P_ISSUE_W*P_TAG_W-1:0]      i_enq_tag,
-    input  logic [P_ISSUE_W-1:0]              i_enq_rs1_rdy,
-    input  logic [P_ISSUE_W*P_TAG_W-1:0]      i_enq_rs1_tag,
-    input  logic [P_ISSUE_W*P_XLEN-1:0]       i_enq_rs1_data,
-    input  logic [P_ISSUE_W-1:0]              i_enq_rs2_rdy,
-    input  logic [P_ISSUE_W*P_TAG_W-1:0]      i_enq_rs2_tag,
-    input  logic [P_ISSUE_W*P_XLEN-1:0]       i_enq_rs2_data,
+    input  wire logic [P_ISSUE_W-1:0]              i_enq_valid,
+    input  wire logic [P_ISSUE_W*P_UOP_W-1:0]      i_enq_uop,
+    input  wire logic [P_ISSUE_W*P_TAG_W-1:0]      i_enq_tag,
+    input  wire logic [P_ISSUE_W-1:0]              i_enq_rs1_rdy,
+    input  wire logic [P_ISSUE_W*P_TAG_W-1:0]      i_enq_rs1_tag,
+    input  wire logic [P_ISSUE_W*P_XLEN-1:0]       i_enq_rs1_data,
+    input  wire logic [P_ISSUE_W-1:0]              i_enq_rs2_rdy,
+    input  wire logic [P_ISSUE_W*P_TAG_W-1:0]      i_enq_rs2_tag,
+    input  wire logic [P_ISSUE_W*P_XLEN-1:0]       i_enq_rs2_data,
     output logic [P_ISSUE_W-1:0]              o_enq_ready,
     output logic [P_CNT_W-1:0]                o_free_slots,
     output logic [P_CNT_W-1:0]                o_count,
@@ -64,17 +64,17 @@ module p8_icq_issue #(
     output logic                              o_full,
 
     // Wakeup / Capture bus (registered EX1/MEM2/WB outputs; SCC = 0)
-    input  logic [P_NUM_WAKEUP-1:0]           i_wk_valid,
-    input  logic [P_NUM_WAKEUP*P_TAG_W-1:0]   i_wk_tag,
-    input  logic [P_NUM_WAKEUP*P_XLEN-1:0]    i_wk_data,
+    input  wire logic [P_NUM_WAKEUP-1:0]           i_wk_valid,
+    input  wire logic [P_NUM_WAKEUP*P_TAG_W-1:0]   i_wk_tag,
+    input  wire logic [P_NUM_WAKEUP*P_XLEN-1:0]    i_wk_data,
 
     // Execution port ready flags
-    input  logic [P_NUM_ALU-1:0]              i_alu_ready,
-    input  logic                              i_bru_ready,
-    input  logic [P_NUM_AGU-1:0]              i_agu_ready,
-    input  logic                              i_sbuf_ready,
-    input  logic                              i_muldiv_ready,
-    input  logic                              i_csrsys_ready,
+    input  wire logic [P_NUM_ALU-1:0]              i_alu_ready,
+    input  wire logic                              i_bru_ready,
+    input  wire logic [P_NUM_AGU-1:0]              i_agu_ready,
+    input  wire logic                              i_sbuf_ready,
+    input  wire logic                              i_muldiv_ready,
+    input  wire logic                              i_csrsys_ready,
 
     // Issued uop outputs (up to P_ISSUE_W = 3 age-ordered lanes)
     output logic [P_ISSUE_W-1:0]              o_iss_valid,
@@ -96,12 +96,12 @@ module p8_icq_issue #(
     output logic                              o_csrsys_valid,
 
     // Early-wakeup & Late-ALU/Late-BRU speculative issue interface
-    input  logic                              i_early_wk0_valid,
-    input  logic [P_TAG_W-1:0]                i_early_wk0_tag,
-    input  logic                              i_early_wk1_valid,
-    input  logic [P_TAG_W-1:0]                i_early_wk1_tag,
-    input  logic                              i_late_alu_ready,
-    input  logic                              i_late_bru_ready,
+    input  wire logic                              i_early_wk0_valid,
+    input  wire logic [P_TAG_W-1:0]                i_early_wk0_tag,
+    input  wire logic                              i_early_wk1_valid,
+    input  wire logic [P_TAG_W-1:0]                i_early_wk1_tag,
+    input  wire logic                              i_late_alu_ready,
+    input  wire logic                              i_late_bru_ready,
     output logic                              o_late_valid,
     output logic [1:0]                        o_late_slot,
     output logic                              o_late_use_ld0_a,
@@ -109,9 +109,17 @@ module p8_icq_issue #(
     output logic                              o_late_use_ld1_a,
     output logic                              o_late_use_ld1_b,
 
+    // Early-EX1 ALU0/ALU1 tag wakeup (0-bubble back-to-back across IS->EX1 reg)
+    input  wire logic                              i_ex1_wk0_valid,
+    input  wire logic [P_TAG_W-1:0]                i_ex1_wk0_tag,
+    input  wire logic                              i_ex1_wk1_valid,
+    input  wire logic [P_TAG_W-1:0]                i_ex1_wk1_tag,
+    output logic [P_ISSUE_W*2-1:0]                 o_iss_rs1_ex1_byp,
+    output logic [P_ISSUE_W*2-1:0]                 o_iss_rs2_ex1_byp,
+
     // Optional partial rollback interface (safe defaults for backward compat)
-    input  logic                              i_kill_valid,
-    input  logic [P_ICQ_DEPTH-1:0]            i_kill_tag_mask
+    input  wire logic                              i_kill_valid,
+    input  wire logic [P_ICQ_DEPTH-1:0]            i_kill_tag_mask
 );
 
     localparam int p_win_w       = 4;
@@ -171,6 +179,7 @@ module p8_icq_issue #(
     logic [P_ICQ_DEPTH-1:0]            tail_oh_uop_hi_w [0:P_ISSUE_W-1];
     logic [P_ICQ_DEPTH-1:0]            tail_oh_r1_w     [0:P_ISSUE_W-1];
     logic [P_ICQ_DEPTH-1:0]            tail_oh_r2_w     [0:P_ISSUE_W-1];
+    logic [p_idx_w-1:0]                tail_bin_w       [0:P_ISSUE_W-1];
 
     // Binary window / head / tail / occ / live counters
     // Replicated (* keep *) head0_bin_q copies break the 24-bit barrel-rotator fanout wall
@@ -293,6 +302,15 @@ module p8_icq_issue #(
     logic [p_win_w-1:0]      win_r1_ewk1;
     logic [p_win_w-1:0]      win_r2_ewk0;
     logic [p_win_w-1:0]      win_r2_ewk1;
+    logic [p_win_w-1:0]      win_is_ex1_byp_ok;
+    logic [p_win_w-1:0]      win_r1_ex1_wk0;
+    logic [p_win_w-1:0]      win_r1_ex1_wk1;
+    logic [p_win_w-1:0]      win_r2_ex1_wk0;
+    logic [p_win_w-1:0]      win_r2_ex1_wk1;
+    logic [p_win_w-1:0]      win_r1_rdy_ex1;
+    logic [p_win_w-1:0]      win_r2_rdy_ex1;
+    logic [1:0]              win_r1_ex1_byp [0:p_win_w-1];
+    logic [1:0]              win_r2_ex1_byp [0:p_win_w-1];
     logic [p_win_w-1:0]      win_norm_rdy;
     logic [p_win_w-1:0]      win_late_rdy;
     logic [p_win_w-1:0]      win_use_late;
@@ -405,6 +423,9 @@ module p8_icq_issue #(
     logic [P_ICQ_DEPTH-1:0] win_oh_final    [0:p_win_w-1];
     logic [p_idx_w-1:0]     win_bin_mux     [0:p_win_w-1];
     logic [p_idx_w-1:0]     win_bin_final   [0:p_win_w-1];
+    logic [2:0]             enq_raw_v;
+    logic [P_ICQ_DEPTH-1:0] enq_or_next_oh  [0:2];
+    logic [p_idx_w-1:0]     enq_or_next_bin [0:2];
 
     logic [3:0]             enq_oh;
     logic [P_ICQ_DEPTH-1:0] tail_oh_norm_nxt;
@@ -623,6 +644,7 @@ module p8_icq_issue #(
             assign tail_oh_uop_hi_w[g_rot] = f_rotl(tail_oh_uop_hi_q, g_rot);
             assign tail_oh_r1_w[g_rot]     = f_rotl(tail_oh_r1_q,     g_rot);
             assign tail_oh_r2_w[g_rot]     = f_rotl(tail_oh_r2_q,     g_rot);
+            assign tail_bin_w[g_rot]       = f_add_mod(tail_bin_q, P_CNT_W'(g_rot));
         end
     endgenerate
 
@@ -974,12 +996,30 @@ module p8_icq_issue #(
             assign win_r1_rdy_eff[g_i] = win_rs1_rdy[g_i] || (|win_w_hit_r1[g_i]);
             assign win_r2_rdy_eff[g_i] = win_rs2_rdy[g_i] || (|win_w_hit_r2[g_i]);
 
+            // Early-EX1 ALU0/ALU1 wakeup tag match (EX1-input bypass for ALU/BRU/AGU)
+            assign win_is_ex1_byp_ok[g_i] = (!win_is_serial[g_i])
+                                         && (win_is_alu[g_i] || win_is_bru[g_i] || win_is_agu[g_i]);
+            assign win_r1_ex1_wk0[g_i]    = (!win_r1_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
+                                         && i_ex1_wk0_valid && (win_rs1_tag[g_i] == i_ex1_wk0_tag);
+            assign win_r1_ex1_wk1[g_i]    = (!win_r1_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
+                                         && i_ex1_wk1_valid && (win_rs1_tag[g_i] == i_ex1_wk1_tag)
+                                         && (!win_r1_ex1_wk0[g_i]);
+            assign win_r2_ex1_wk0[g_i]    = (!win_r2_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
+                                         && i_ex1_wk0_valid && (win_rs2_tag[g_i] == i_ex1_wk0_tag);
+            assign win_r2_ex1_wk1[g_i]    = (!win_r2_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
+                                         && i_ex1_wk1_valid && (win_rs2_tag[g_i] == i_ex1_wk1_tag)
+                                         && (!win_r2_ex1_wk0[g_i]);
+            assign win_r1_rdy_ex1[g_i]    = win_r1_rdy_eff[g_i] || win_r1_ex1_wk0[g_i] || win_r1_ex1_wk1[g_i];
+            assign win_r2_rdy_ex1[g_i]    = win_r2_rdy_eff[g_i] || win_r2_ex1_wk0[g_i] || win_r2_ex1_wk1[g_i];
+            assign win_r1_ex1_byp[g_i]    = {win_r1_ex1_wk1[g_i], win_r1_ex1_wk0[g_i]};
+            assign win_r2_ex1_byp[g_i]    = {win_r2_ex1_wk1[g_i], win_r2_ex1_wk0[g_i]};
+
             // Early wakeup tag match (MEM1 load -> Late-ALU / Late-BRU)
             assign win_r1_ewk0[g_i]    = (!win_r1_rdy_eff[g_i]) && i_early_wk0_valid && (win_rs1_tag[g_i] == i_early_wk0_tag);
             assign win_r1_ewk1[g_i]    = (!win_r1_rdy_eff[g_i]) && i_early_wk1_valid && (win_rs1_tag[g_i] == i_early_wk1_tag) && (!win_r1_ewk0[g_i]);
             assign win_r2_ewk0[g_i]    = (!win_r2_rdy_eff[g_i]) && i_early_wk0_valid && (win_rs2_tag[g_i] == i_early_wk0_tag);
             assign win_r2_ewk1[g_i]    = (!win_r2_rdy_eff[g_i]) && i_early_wk1_valid && (win_rs2_tag[g_i] == i_early_wk1_tag) && (!win_r2_ewk0[g_i]);
-            assign win_norm_rdy[g_i]   = win_r1_rdy_eff[g_i] && win_r2_rdy_eff[g_i];
+            assign win_norm_rdy[g_i]   = win_r1_rdy_ex1[g_i] && win_r2_rdy_ex1[g_i];
             assign win_late_rdy[g_i]   = (!win_norm_rdy[g_i])
                                       && (win_r1_rdy_eff[g_i] || win_r1_ewk0[g_i] || win_r1_ewk1[g_i])
                                       && (win_r2_rdy_eff[g_i] || win_r2_ewk0[g_i] || win_r2_ewk1[g_i]);
@@ -1205,6 +1245,18 @@ module p8_icq_issue #(
                 | ({P_TAG_W{pick_meta_tag[g_i][1]}} & win_tag[1])
                 | ({P_TAG_W{pick_meta_tag[g_i][2]}} & win_tag[2])
                 | ({P_TAG_W{pick_meta_tag[g_i][3]}} & win_tag[3]);
+
+            assign o_iss_rs1_ex1_byp[g_i*2 +: 2] =
+                  ({2{pick_meta_tag[g_i][0]}} & win_r1_ex1_byp[0])
+                | ({2{pick_meta_tag[g_i][1]}} & win_r1_ex1_byp[1])
+                | ({2{pick_meta_tag[g_i][2]}} & win_r1_ex1_byp[2])
+                | ({2{pick_meta_tag[g_i][3]}} & win_r1_ex1_byp[3]);
+
+            assign o_iss_rs2_ex1_byp[g_i*2 +: 2] =
+                  ({2{pick_meta_tag[g_i][0]}} & win_r2_ex1_byp[0])
+                | ({2{pick_meta_tag[g_i][1]}} & win_r2_ex1_byp[1])
+                | ({2{pick_meta_tag[g_i][2]}} & win_r2_ex1_byp[2])
+                | ({2{pick_meta_tag[g_i][3]}} & win_r2_ex1_byp[3]);
         end
     endgenerate
 
@@ -1547,7 +1599,7 @@ module p8_icq_issue #(
         end
     endgenerate
 
-    assign rem_live_vec = (valid_q & (~in_win_vec)) | enq_take_raw;
+    assign rem_live_vec = valid_q & (~in_win_vec);
     assign scan_vec     = rem_live_vec;
     assign scan_off     = f_rotr_var_split(scan_vec, head0_bin_scan_lo_q, head0_bin_scan_hi_q);
 
@@ -1682,7 +1734,7 @@ module p8_icq_issue #(
     assign occ_cand[3] = occ_plus_enq - win_off[3];
     assign occ_cand[4] = next_live_v0
                          ? (occ_plus_enq - {{(P_CNT_W - p_idx_w){1'b0}}, next_live_off[0]})
-                         : p_cnt_zero;
+                         : {{(P_CNT_W - 2){1'b0}}, enq_cnt_raw};
 
     // Fanout-shielded issue buffers (isolated from critical pick_oh / payload path)
     assign iss_clr_buf = iss_vec & active_clr_q;
@@ -1730,44 +1782,58 @@ module p8_icq_issue #(
     assign sel_w2_hi = {sel_w2[4] || (!active_win_hi_q[2]), sel_w2[3:0] & {4{active_win_hi_q[2]}}};
     assign sel_w3_hi = {sel_w3[4] || (!active_win_hi_q[3]), sel_w3[3:0] & {4{active_win_hi_q[3]}}};
 
+    // Empty-window direct enqueue bypass pre-muxed into sel_w*[4] (pc0_4) term:
+    // zero extra fanout on iss_vec/pc0_4 and severs i_enq_valid from 24-bit scan/rotate.
+    assign enq_raw_v = {enq_raw_2, enq_raw_1, enq_raw_0};
+    generate
+        for (g_i = 0; g_i < 3; g_i = g_i + 1) begin : g_enq_direct_refill
+            assign enq_or_next_oh[g_i]  = next_live_v0
+                                        ? next_live_oh[g_i]
+                                        : (enq_raw_v[g_i] ? tail_oh_w[g_i] : {P_ICQ_DEPTH{1'b0}});
+            assign enq_or_next_bin[g_i] = next_live_v0
+                                        ? next_live_bin[g_i]
+                                        : (enq_raw_v[g_i] ? tail_bin_w[g_i] : p_idx_zero);
+        end
+    endgenerate
+
     assign win_oh_mux[0][p_oh_lo-1:0] =
           ({p_oh_lo{sel_w0_lo[0]}} & win_oh_q[0][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w0_lo[1]}} & win_oh_q[1][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w0_lo[2]}} & win_oh_q[2][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w0_lo[3]}} & win_oh_q[3][p_oh_lo-1:0])
-        | ({p_oh_lo{sel_w0_lo[4]}} & next_live_oh[0][p_oh_lo-1:0]);
+        | ({p_oh_lo{sel_w0_lo[4]}} & enq_or_next_oh[0][p_oh_lo-1:0]);
     assign win_oh_mux[0][P_ICQ_DEPTH-1:p_oh_lo] =
           ({p_oh_hi{sel_w0_hi[0]}} & win_oh_q[0][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w0_hi[1]}} & win_oh_q[1][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w0_hi[2]}} & win_oh_q[2][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w0_hi[3]}} & win_oh_q[3][P_ICQ_DEPTH-1:p_oh_lo])
-        | ({p_oh_hi{sel_w0_hi[4]}} & next_live_oh[0][P_ICQ_DEPTH-1:p_oh_lo]);
+        | ({p_oh_hi{sel_w0_hi[4]}} & enq_or_next_oh[0][P_ICQ_DEPTH-1:p_oh_lo]);
 
     assign win_oh_mux[1][p_oh_lo-1:0] =
           ({p_oh_lo{sel_w1_lo[0]}} & win_oh_q[1][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w1_lo[1]}} & win_oh_q[2][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w1_lo[2]}} & win_oh_q[3][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w1_lo[3]}} & next_live_oh[0][p_oh_lo-1:0])
-        | ({p_oh_lo{sel_w1_lo[4]}} & next_live_oh[1][p_oh_lo-1:0]);
+        | ({p_oh_lo{sel_w1_lo[4]}} & enq_or_next_oh[1][p_oh_lo-1:0]);
     assign win_oh_mux[1][P_ICQ_DEPTH-1:p_oh_lo] =
           ({p_oh_hi{sel_w1_hi[0]}} & win_oh_q[1][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w1_hi[1]}} & win_oh_q[2][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w1_hi[2]}} & win_oh_q[3][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w1_hi[3]}} & next_live_oh[0][P_ICQ_DEPTH-1:p_oh_lo])
-        | ({p_oh_hi{sel_w1_hi[4]}} & next_live_oh[1][P_ICQ_DEPTH-1:p_oh_lo]);
+        | ({p_oh_hi{sel_w1_hi[4]}} & enq_or_next_oh[1][P_ICQ_DEPTH-1:p_oh_lo]);
 
     assign win_oh_mux[2][p_oh_lo-1:0] =
           ({p_oh_lo{sel_w2_lo[0]}} & win_oh_q[2][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w2_lo[1]}} & win_oh_q[3][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w2_lo[2]}} & next_live_oh[0][p_oh_lo-1:0])
         | ({p_oh_lo{sel_w2_lo[3]}} & next_live_oh[1][p_oh_lo-1:0])
-        | ({p_oh_lo{sel_w2_lo[4]}} & next_live_oh[2][p_oh_lo-1:0]);
+        | ({p_oh_lo{sel_w2_lo[4]}} & enq_or_next_oh[2][p_oh_lo-1:0]);
     assign win_oh_mux[2][P_ICQ_DEPTH-1:p_oh_lo] =
           ({p_oh_hi{sel_w2_hi[0]}} & win_oh_q[2][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w2_hi[1]}} & win_oh_q[3][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w2_hi[2]}} & next_live_oh[0][P_ICQ_DEPTH-1:p_oh_lo])
         | ({p_oh_hi{sel_w2_hi[3]}} & next_live_oh[1][P_ICQ_DEPTH-1:p_oh_lo])
-        | ({p_oh_hi{sel_w2_hi[4]}} & next_live_oh[2][P_ICQ_DEPTH-1:p_oh_lo]);
+        | ({p_oh_hi{sel_w2_hi[4]}} & enq_or_next_oh[2][P_ICQ_DEPTH-1:p_oh_lo]);
 
     assign win_oh_mux[3][p_oh_lo-1:0] =
           ({p_oh_lo{sel_w3_lo[0]}} & win_oh_q[3][p_oh_lo-1:0])
@@ -1787,28 +1853,28 @@ module p8_icq_issue #(
         | ({p_idx_w{sel_w0_lo[1]}} & win_bin_q[1])
         | ({p_idx_w{sel_w0_lo[2]}} & win_bin_q[2])
         | ({p_idx_w{sel_w0_lo[3]}} & win_bin_q[3])
-        | ({p_idx_w{sel_w0_lo[4]}} & next_live_bin[0]);
+        | ({p_idx_w{sel_w0_lo[4]}} & enq_or_next_bin[0]);
 
     assign win_bin_mux[1] =
           ({p_idx_w{sel_w1_lo[0]}} & win_bin_q[1])
         | ({p_idx_w{sel_w1_lo[1]}} & win_bin_q[2])
         | ({p_idx_w{sel_w1_lo[2]}} & win_bin_q[3])
         | ({p_idx_w{sel_w1_lo[3]}} & next_live_bin[0])
-        | ({p_idx_w{sel_w1_lo[4]}} & next_live_bin[1]);
+        | ({p_idx_w{sel_w1_lo[4]}} & enq_or_next_bin[1]);
 
     assign win_bin_mux[2] =
           ({p_idx_w{sel_w2_lo[0]}} & win_bin_q[2])
         | ({p_idx_w{sel_w2_lo[1]}} & win_bin_q[3])
         | ({p_idx_w{sel_w2_lo[2]}} & next_live_bin[0])
         | ({p_idx_w{sel_w2_lo[3]}} & next_live_bin[1])
-        | ({p_idx_w{sel_w2_lo[4]}} & next_live_bin[2]);
+        | ({p_idx_w{sel_w2_lo[4]}} & enq_or_next_bin[2]);
 
     assign win_bin_mux[3] =
           ({p_idx_w{sel_w3_lo[0]}} & win_bin_q[3])
         | ({p_idx_w{sel_w3_lo[1]}} & next_live_bin[0])
         | ({p_idx_w{sel_w3_lo[2]}} & next_live_bin[1])
         | ({p_idx_w{sel_w3_lo[3]}} & next_live_bin[2])
-        | ({p_idx_w{sel_w3_lo[4]}} & next_live_bin[3]);
+        | ({p_idx_w{sel_w3_lo[4]}} & (next_live_v0 ? next_live_bin[3] : p_idx_zero));
 
     generate
         for (g_i = 0; g_i < p_win_w; g_i = g_i + 1) begin : g_win_final
@@ -1842,7 +1908,7 @@ module p8_icq_issue #(
         | ({p_idx_w{sel_w0[1]}} & win_bin_q[1])
         | ({p_idx_w{sel_w0[2]}} & win_bin_q[2])
         | ({p_idx_w{sel_w0[3]}} & win_bin_q[3])
-        | ({p_idx_w{sel_w0[4]}} & (next_live_v0 ? next_live_bin[0] : tail_bin_norm_nxt));
+        | ({p_idx_w{sel_w0[4]}} & (next_live_v0 ? next_live_bin[0] : tail_bin_q));
 
     assign head0_bin_nxt = i_kill_valid ? (surv_none ? p_idx_zero : head0_bin_q) : head0_bin_norm_nxt;
 

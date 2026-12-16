@@ -21,17 +21,17 @@ module p8_l1_dcache_4bank #(
     parameter int P_TAG_W      = 4,
     parameter int P_AXI_ID_W   = 4
 ) (
-    input  logic                   clk,
-    input  logic                   rst_n,
+    input  wire logic                   clk,
+    input  wire logic                   rst_n,
 
     // Global control
-    input  logic                   i_flush,
-    input  logic                   i_invalidate_all,
+    input  wire logic                   i_flush,
+    input  wire logic                   i_invalidate_all,
 
     // Load Port 0 (MEM1 VIPT request -> MEM2 hit/miss/data)
-    input  logic                   i_ld0_valid,
-    input  logic [8:0]             i_ld0_va_idx,      // VA[11:3]: set[11:6], half[5], bank[4:3]
-    input  logic [P_PA_W-1:0]      i_ld0_pa,          // Translated PA (for MEM2 tag compare)
+    input  wire logic                   i_ld0_valid,
+    input  wire logic [8:0]             i_ld0_va_idx,      // VA[11:3]: set[11:6], half[5], bank[4:3]
+    input  wire logic [P_PA_W-1:0]      i_ld0_pa,          // Translated PA (for MEM2 tag compare)
     output logic                   o_ld0_s2_valid,
     output logic                   o_ld0_s2_hit,
     output logic                   o_ld0_s2_miss,
@@ -40,9 +40,9 @@ module p8_l1_dcache_4bank #(
     output logic [63:0]            o_ld0_s2_data,
 
     // Load Port 1 (MEM1 VIPT request -> MEM2 hit/miss/data)
-    input  logic                   i_ld1_valid,
-    input  logic [8:0]             i_ld1_va_idx,      // VA[11:3]: set[11:6], half[5], bank[4:3]
-    input  logic [P_PA_W-1:0]      i_ld1_pa,          // Translated PA (for MEM2 tag compare)
+    input  wire logic                   i_ld1_valid,
+    input  wire logic [8:0]             i_ld1_va_idx,      // VA[11:3]: set[11:6], half[5], bank[4:3]
+    input  wire logic [P_PA_W-1:0]      i_ld1_pa,          // Translated PA (for MEM2 tag compare)
     output logic                   o_ld1_s2_valid,
     output logic                   o_ld1_s2_hit,
     output logic                   o_ld1_s2_miss,
@@ -51,30 +51,30 @@ module p8_l1_dcache_4bank #(
     output logic [63:0]            o_ld1_s2_data,
 
     // Retired Store Drain Port (from Store Buffer -> L1D write-update + AXI write-through / MMIO)
-    input  logic                   i_st_valid,
+    input  wire logic                   i_st_valid,
     output logic                   o_st_ready,
-    input  logic [P_PA_W-1:0]      i_st_pa,
-    input  logic [63:0]            i_st_data,
-    input  logic [7:0]             i_st_mask,
-    input  logic                   i_st_is_mmio,
+    input  wire logic [P_PA_W-1:0]      i_st_pa,
+    input  wire logic [63:0]            i_st_data,
+    input  wire logic [7:0]             i_st_mask,
+    input  wire logic                   i_st_is_mmio,
 
     // Cache Line Refill Port (from MSHR, 8x 64-bit beats)
-    input  logic                   i_refill_valid,
+    input  wire logic                   i_refill_valid,
     output logic                   o_refill_ready,
-    input  logic [P_PA_W-1:0]      i_refill_pa,
-    input  logic [2:0]             i_refill_beat,
-    input  logic [63:0]            i_refill_data,
-    input  logic                   i_refill_last,
+    input  wire logic [P_PA_W-1:0]      i_refill_pa,
+    input  wire logic [2:0]             i_refill_beat,
+    input  wire logic [63:0]            i_refill_data,
+    input  wire logic                   i_refill_last,
 
     // Strictly In-Order MMIO Non-Cacheable Load Bypass Interface
-    input  logic                   i_mmio_ld_valid,
+    input  wire logic                   i_mmio_ld_valid,
     output logic                   o_mmio_ld_ready,
-    input  logic [P_PA_W-1:0]      i_mmio_ld_pa,
-    input  logic [2:0]             i_mmio_ld_mem_size,
-    input  logic                   i_mmio_ld_mem_unsigned,
-    input  logic [P_TAG_W-1:0]     i_mmio_ld_tag,
-    input  logic [4:0]             i_mmio_ld_rd,
-    input  logic                   i_mmio_ld_rd_we,
+    input  wire logic [P_PA_W-1:0]      i_mmio_ld_pa,
+    input  wire logic [2:0]             i_mmio_ld_mem_size,
+    input  wire logic                   i_mmio_ld_mem_unsigned,
+    input  wire logic [P_TAG_W-1:0]     i_mmio_ld_tag,
+    input  wire logic [4:0]             i_mmio_ld_rd,
+    input  wire logic                   i_mmio_ld_rd_we,
 
     output logic                   o_mmio_ld_resp_valid,
     output logic [63:0]            o_mmio_ld_resp_data,
@@ -88,23 +88,23 @@ module p8_l1_dcache_4bank #(
 
     // AXI4-Full Master Read Channel (MMIO non-cacheable single-beat loads)
     output logic                   o_mmio_axi_arvalid,
-    input  logic                   i_mmio_axi_arready,
+    input  wire logic                   i_mmio_axi_arready,
     output logic [P_AXI_ID_W-1:0]  o_mmio_axi_arid,
     output logic [P_PA_W-1:0]      o_mmio_axi_araddr,
     output logic [7:0]             o_mmio_axi_arlen,
     output logic [2:0]             o_mmio_axi_arsize,
     output logic [1:0]             o_mmio_axi_arburst,
 
-    input  logic                   i_mmio_axi_rvalid,
+    input  wire logic                   i_mmio_axi_rvalid,
     output logic                   o_mmio_axi_rready,
-    input  logic [P_AXI_ID_W-1:0]  i_mmio_axi_rid,
-    input  logic [63:0]            i_mmio_axi_rdata,
-    input  logic [1:0]             i_mmio_axi_rresp,
-    input  logic                   i_mmio_axi_rlast,
+    input  wire logic [P_AXI_ID_W-1:0]  i_mmio_axi_rid,
+    input  wire logic [63:0]            i_mmio_axi_rdata,
+    input  wire logic [1:0]             i_mmio_axi_rresp,
+    input  wire logic                   i_mmio_axi_rlast,
 
     // AXI4-Full Master Write Channel (Write-Through & MMIO single-beat stores)
     output logic                   o_axi_awvalid,
-    input  logic                   i_axi_awready,
+    input  wire logic                   i_axi_awready,
     output logic [P_AXI_ID_W-1:0]  o_axi_awid,
     output logic [P_PA_W-1:0]      o_axi_awaddr,
     output logic [7:0]             o_axi_awlen,
@@ -112,15 +112,15 @@ module p8_l1_dcache_4bank #(
     output logic [1:0]             o_axi_awburst,
 
     output logic                   o_axi_wvalid,
-    input  logic                   i_axi_wready,
+    input  wire logic                   i_axi_wready,
     output logic [63:0]            o_axi_wdata,
     output logic [7:0]             o_axi_wstrb,
     output logic                   o_axi_wlast,
 
-    input  logic                   i_axi_bvalid,
+    input  wire logic                   i_axi_bvalid,
     output logic                   o_axi_bready,
-    input  logic [P_AXI_ID_W-1:0]  i_axi_bid,
-    input  logic [1:0]             i_axi_bresp,
+    input  wire logic [P_AXI_ID_W-1:0]  i_axi_bid,
+    input  wire logic [1:0]             i_axi_bresp,
 
     // Status
     output logic                   o_mmio_busy

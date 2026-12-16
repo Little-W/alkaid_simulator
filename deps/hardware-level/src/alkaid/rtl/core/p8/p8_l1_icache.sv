@@ -17,23 +17,23 @@ module p8_l1_icache #(
     parameter int P_NUM_WAYS   = 4,
     parameter int P_AXI_ID_W   = 4
 ) (
-    input  logic                    clk,
-    input  logic                    rst_n,
+    input  wire logic                    clk,
+    input  wire logic                    rst_n,
 
     // Cache invalidation (1-cycle valid array clear for FENCE.I)
-    input  logic                    i_invalidate,
+    input  wire logic                    i_invalidate,
 
     // IF1 stage request port (VIPT virtual index & chunk offset)
-    input  logic                    i_if1_valid,
-    input  logic [P_XLEN-1:0]       i_if1_vaddr,
+    input  wire logic                    i_if1_valid,
+    input  wire logic [P_XLEN-1:0]       i_if1_vaddr,
     output logic                    o_if1_ready,
 
     // IF2 stage physical tag check & 128-bit response port
-    input  logic                    i_if2_kill,
-    input  logic                    i_if2_stall,
-    input  logic                    i_if2_ptag_valid,
-    input  logic [P_PA_W-13:0]      i_if2_ptag,
-    input  logic                    i_if2_tlb_exc,
+    input  wire logic                    i_if2_kill,
+    input  wire logic                    i_if2_stall,
+    input  wire logic                    i_if2_ptag_valid,
+    input  wire logic [P_PA_W-13:0]      i_if2_ptag,
+    input  wire logic                    i_if2_tlb_exc,
     output logic                    o_if2_valid,
     output logic                    o_if2_hit,
     output logic                    o_if2_miss,
@@ -47,13 +47,13 @@ module p8_l1_icache #(
     output logic [2:0]              o_axi_arsize,
     output logic [1:0]              o_axi_arburst,
     output logic                    o_axi_arvalid,
-    input  logic                    i_axi_arready,
+    input  wire logic                    i_axi_arready,
 
-    input  logic [P_AXI_ID_W-1:0]   i_axi_rid,
-    input  logic [63:0]             i_axi_rdata,
-    input  logic [1:0]              i_axi_rresp,
-    input  logic                    i_axi_rlast,
-    input  logic                    i_axi_rvalid,
+    input  wire logic [P_AXI_ID_W-1:0]   i_axi_rid,
+    input  wire logic [63:0]             i_axi_rdata,
+    input  wire logic [1:0]              i_axi_rresp,
+    input  wire logic                    i_axi_rlast,
+    input  wire logic                    i_axi_rvalid,
     output logic                    o_axi_rready
 );
 

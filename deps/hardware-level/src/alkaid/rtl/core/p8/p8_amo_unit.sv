@@ -33,30 +33,30 @@ module p8_amo_unit #(
     parameter int P_TAG_W    = p8_pkg::p_tag_w,
     parameter int P_AXI_ID_W = 4
 ) (
-    input  logic                   clk,
-    input  logic                   rst_n,
+    input  wire logic                   clk,
+    input  wire logic                   rst_n,
 
     // ------------------------------------------------------------------------
     // Pipeline Flush & Reservation Invalidation
     // ------------------------------------------------------------------------
-    input  logic                   i_flush,
-    input  logic                   i_trap_valid,
-    input  logic                   i_xret_valid,
-    input  logic                   i_snoop_st_valid,
-    input  logic [P_PA_W-1:0]      i_snoop_st_paddr,
+    input  wire logic                   i_flush,
+    input  wire logic                   i_trap_valid,
+    input  wire logic                   i_xret_valid,
+    input  wire logic                   i_snoop_st_valid,
+    input  wire logic [P_PA_W-1:0]      i_snoop_st_paddr,
 
     // ------------------------------------------------------------------------
     // Issue Interface (matches dec_uop_t AMO decode fields)
     // ------------------------------------------------------------------------
-    input  logic                   i_valid,
-    input  logic [2:0]             i_funct3,      // 3'b010: .W, 3'b011: .D (RV64)
-    input  logic [4:0]             i_amo_op,      // funct7[6:2] / raw_inst[31:27]
-    input  logic [P_TAG_W-1:0]     i_tag,
-    input  logic [4:0]             i_rd,
-    input  logic                   i_rd_we,
-    input  logic [P_XLEN-1:0]      i_vaddr,       // Virtual address (for tval)
-    input  logic [P_PA_W-1:0]      i_paddr,       // Translated physical address
-    input  logic [P_XLEN-1:0]      i_rs2_data,
+    input  wire logic                   i_valid,
+    input  wire logic [2:0]             i_funct3,      // 3'b010: .W, 3'b011: .D (RV64)
+    input  wire logic [4:0]             i_amo_op,      // funct7[6:2] / raw_inst[31:27]
+    input  wire logic [P_TAG_W-1:0]     i_tag,
+    input  wire logic [4:0]             i_rd,
+    input  wire logic                   i_rd_we,
+    input  wire logic [P_XLEN-1:0]      i_vaddr,       // Virtual address (for tval)
+    input  wire logic [P_PA_W-1:0]      i_paddr,       // Translated physical address
+    input  wire logic [P_XLEN-1:0]      i_rs2_data,
     output logic                   o_ready,
     output logic                   o_busy,
     output logic                   o_res_valid,
@@ -64,32 +64,32 @@ module p8_amo_unit #(
     // ------------------------------------------------------------------------
     // Completion Interface (WB Commit Ring)
     // ------------------------------------------------------------------------
-    input  logic                   i_wb_ready,
+    input  wire logic                   i_wb_ready,
     output p8_pkg::wb_pkt_t        o_wb_pkt,
 
     // ------------------------------------------------------------------------
     // AXI4-Full Master Read Channel (single-beat 64-bit)
     // ------------------------------------------------------------------------
     output logic                   o_axi_arvalid,
-    input  logic                   i_axi_arready,
+    input  wire logic                   i_axi_arready,
     output logic [P_AXI_ID_W-1:0]  o_axi_arid,
     output logic [P_PA_W-1:0]      o_axi_araddr,
     output logic [7:0]             o_axi_arlen,
     output logic [2:0]             o_axi_arsize,
     output logic [1:0]             o_axi_arburst,
 
-    input  logic                   i_axi_rvalid,
+    input  wire logic                   i_axi_rvalid,
     output logic                   o_axi_rready,
-    input  logic [P_AXI_ID_W-1:0]  i_axi_rid,
-    input  logic [63:0]            i_axi_rdata,
-    input  logic [1:0]             i_axi_rresp,
-    input  logic                   i_axi_rlast,
+    input  wire logic [P_AXI_ID_W-1:0]  i_axi_rid,
+    input  wire logic [63:0]            i_axi_rdata,
+    input  wire logic [1:0]             i_axi_rresp,
+    input  wire logic                   i_axi_rlast,
 
     // ------------------------------------------------------------------------
     // AXI4-Full Master Write Channel (single-beat 64-bit)
     // ------------------------------------------------------------------------
     output logic                   o_axi_awvalid,
-    input  logic                   i_axi_awready,
+    input  wire logic                   i_axi_awready,
     output logic [P_AXI_ID_W-1:0]  o_axi_awid,
     output logic [P_PA_W-1:0]      o_axi_awaddr,
     output logic [7:0]             o_axi_awlen,
@@ -97,15 +97,15 @@ module p8_amo_unit #(
     output logic [1:0]             o_axi_awburst,
 
     output logic                   o_axi_wvalid,
-    input  logic                   i_axi_wready,
+    input  wire logic                   i_axi_wready,
     output logic [63:0]            o_axi_wdata,
     output logic [7:0]             o_axi_wstrb,
     output logic                   o_axi_wlast,
 
-    input  logic                   i_axi_bvalid,
+    input  wire logic                   i_axi_bvalid,
     output logic                   o_axi_bready,
-    input  logic [P_AXI_ID_W-1:0]  i_axi_bid,
-    input  logic [1:0]             i_axi_bresp
+    input  wire logic [P_AXI_ID_W-1:0]  i_axi_bid,
+    input  wire logic [1:0]             i_axi_bresp
 );
 
     // ------------------------------------------------------------------------

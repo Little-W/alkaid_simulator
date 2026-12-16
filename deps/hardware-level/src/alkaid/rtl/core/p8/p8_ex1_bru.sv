@@ -14,15 +14,15 @@
 module p8_ex1_bru #(
     parameter int P_XLEN = p8_pkg::p_xlen
 ) (
-    input  logic              i_valid,
-    input  logic [3:0]        i_bru_op,
-    input  logic              i_is_rvc,
-    input  logic [P_XLEN-1:0] i_pc,
-    input  logic [P_XLEN-1:0] i_rs1_data,
-    input  logic [P_XLEN-1:0] i_rs2_data,
-    input  logic [P_XLEN-1:0] i_imm,
-    input  logic              i_pred_taken,
-    input  logic [P_XLEN-1:0] i_pred_target,
+    input  wire logic              i_valid,
+    input  wire logic [3:0]        i_bru_op,
+    input  wire logic              i_is_rvc,
+    input  wire logic [P_XLEN-1:0] i_pc,
+    input  wire logic [P_XLEN-1:0] i_rs1_data,
+    input  wire logic [P_XLEN-1:0] i_rs2_data,
+    input  wire logic [P_XLEN-1:0] i_imm,
+    input  wire logic              i_pred_taken,
+    input  wire logic [P_XLEN-1:0] i_pred_target,
 
     output logic              o_taken,
     output logic [P_XLEN-1:0] o_target_pc,

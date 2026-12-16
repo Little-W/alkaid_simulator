@@ -36,30 +36,30 @@ module p8_mem_bridge #(
     parameter bit P_ENABLE_MMU_SV39  = 1'b1,
     parameter bit P_ENABLE_LINUX_SOC = 1'b1
 ) (
-    input  logic                         clk,
-    input  logic                         rst_n,
+    input  wire logic                         clk,
+    input  wire logic                         rst_n,
 
     // ------------------------------------------------------------------------
     // Core Privilege / CSR / Flush Control
     // ------------------------------------------------------------------------
-    input  logic                         i_if_redirect_valid,
-    input  logic                         i_if_fb_busy,
+    input  wire logic                         i_if_redirect_valid,
+    input  wire logic                         i_if_fb_busy,
     output logic                         o_itlb_miss_replay_valid,
     output logic [P_XLEN-1:0]            o_itlb_miss_replay_pc,
-    input  logic                         i_mem_flush,
-    input  logic                         i_lsu_write_busy,
+    input  wire logic                         i_mem_flush,
+    input  wire logic                         i_lsu_write_busy,
     output logic                         o_wr_busy,
-    input  logic [1:0]                   i_cur_priv,
-    input  logic [63:0]                  i_satp,
-    input  logic                         i_mstatus_mprv,
-    input  logic [1:0]                   i_mstatus_mpp,
-    input  logic                         i_mmu_sfence_busy,
+    input  wire logic [1:0]                   i_cur_priv,
+    input  wire logic [63:0]                  i_satp,
+    input  wire logic                         i_mstatus_mprv,
+    input  wire logic [1:0]                   i_mstatus_mpp,
+    input  wire logic                         i_mmu_sfence_busy,
 
     // ------------------------------------------------------------------------
     // p8_if1_if2 I-TLB Interface (IF1 request -> IF2 response)
     // ------------------------------------------------------------------------
-    input  logic                         i_if_itlb_req_valid,
-    input  logic [P_XLEN-1:0]            i_if_itlb_req_vaddr,
+    input  wire logic                         i_if_itlb_req_valid,
+    input  wire logic [P_XLEN-1:0]            i_if_itlb_req_vaddr,
     output logic                         o_if_itlb_req_ready,
     output logic                         o_if_itlb_resp_valid,
     output logic [P_PA_W-1:0]            o_if_itlb_resp_paddr,
@@ -69,12 +69,12 @@ module p8_mem_bridge #(
     // ------------------------------------------------------------------------
     // p8_if1_if2 64-bit AXI4 Read Master (L1I refill, ARLEN=7)
     // ------------------------------------------------------------------------
-    input  logic [P_CORE_ID_W-1:0]       i_if_axi_arid,
-    input  logic [P_PA_W-1:0]            i_if_axi_araddr,
-    input  logic [7:0]                   i_if_axi_arlen,
-    input  logic [2:0]                   i_if_axi_arsize,
-    input  logic [1:0]                   i_if_axi_arburst,
-    input  logic                         i_if_axi_arvalid,
+    input  wire logic [P_CORE_ID_W-1:0]       i_if_axi_arid,
+    input  wire logic [P_PA_W-1:0]            i_if_axi_araddr,
+    input  wire logic [7:0]                   i_if_axi_arlen,
+    input  wire logic [2:0]                   i_if_axi_arsize,
+    input  wire logic [1:0]                   i_if_axi_arburst,
+    input  wire logic                         i_if_axi_arvalid,
     output logic                         o_if_axi_arready,
 
     output logic [P_CORE_ID_W-1:0]       o_if_axi_rid,
@@ -82,22 +82,22 @@ module p8_mem_bridge #(
     output logic [1:0]                   o_if_axi_rresp,
     output logic                         o_if_axi_rlast,
     output logic                         o_if_axi_rvalid,
-    input  logic                         i_if_axi_rready,
+    input  wire logic                         i_if_axi_rready,
 
     // ------------------------------------------------------------------------
     // p8_mem1_mem2 2-Port D-TLB Interface (MEM1 same-cycle lookup)
     // ------------------------------------------------------------------------
-    input  logic                         i_dtlb0_valid,
-    input  logic [P_XLEN-1:0]            i_dtlb0_va,
-    input  logic                         i_dtlb0_is_store,
+    input  wire logic                         i_dtlb0_valid,
+    input  wire logic [P_XLEN-1:0]            i_dtlb0_va,
+    input  wire logic                         i_dtlb0_is_store,
     output logic                         o_dtlb0_hit,
     output logic [P_PA_W-1:0]            o_dtlb0_pa,
     output logic                         o_dtlb0_fault,
     output logic [3:0]                   o_dtlb0_exc_cause,
 
-    input  logic                         i_dtlb1_valid,
-    input  logic [P_XLEN-1:0]            i_dtlb1_va,
-    input  logic                         i_dtlb1_is_store,
+    input  wire logic                         i_dtlb1_valid,
+    input  wire logic [P_XLEN-1:0]            i_dtlb1_va,
+    input  wire logic                         i_dtlb1_is_store,
     output logic                         o_dtlb1_hit,
     output logic [P_PA_W-1:0]            o_dtlb1_pa,
     output logic                         o_dtlb1_fault,
@@ -106,16 +106,16 @@ module p8_mem_bridge #(
     // ------------------------------------------------------------------------
     // p8_mem1_mem2 MSHR 64-bit AXI4 Read Master (8-beat INCR refill)
     // ------------------------------------------------------------------------
-    input  logic                         i_mshr_axi_arvalid,
+    input  wire logic                         i_mshr_axi_arvalid,
     output logic                         o_mshr_axi_arready,
-    input  logic [P_CORE_ID_W-1:0]       i_mshr_axi_arid,
-    input  logic [P_PA_W-1:0]            i_mshr_axi_araddr,
-    input  logic [7:0]                   i_mshr_axi_arlen,
-    input  logic [2:0]                   i_mshr_axi_arsize,
-    input  logic [1:0]                   i_mshr_axi_arburst,
+    input  wire logic [P_CORE_ID_W-1:0]       i_mshr_axi_arid,
+    input  wire logic [P_PA_W-1:0]            i_mshr_axi_araddr,
+    input  wire logic [7:0]                   i_mshr_axi_arlen,
+    input  wire logic [2:0]                   i_mshr_axi_arsize,
+    input  wire logic [1:0]                   i_mshr_axi_arburst,
 
     output logic                         o_mshr_axi_rvalid,
-    input  logic                         i_mshr_axi_rready,
+    input  wire logic                         i_mshr_axi_rready,
     output logic [P_CORE_ID_W-1:0]       o_mshr_axi_rid,
     output logic [63:0]                  o_mshr_axi_rdata,
     output logic [1:0]                   o_mshr_axi_rresp,
@@ -124,16 +124,16 @@ module p8_mem_bridge #(
     // ------------------------------------------------------------------------
     // p8_mem1_mem2 MMIO 64-bit AXI4 Read Master (single-beat strong-order)
     // ------------------------------------------------------------------------
-    input  logic                         i_mmio_axi_arvalid,
+    input  wire logic                         i_mmio_axi_arvalid,
     output logic                         o_mmio_axi_arready,
-    input  logic [P_CORE_ID_W-1:0]       i_mmio_axi_arid,
-    input  logic [P_PA_W-1:0]            i_mmio_axi_araddr,
-    input  logic [7:0]                   i_mmio_axi_arlen,
-    input  logic [2:0]                   i_mmio_axi_arsize,
-    input  logic [1:0]                   i_mmio_axi_arburst,
+    input  wire logic [P_CORE_ID_W-1:0]       i_mmio_axi_arid,
+    input  wire logic [P_PA_W-1:0]            i_mmio_axi_araddr,
+    input  wire logic [7:0]                   i_mmio_axi_arlen,
+    input  wire logic [2:0]                   i_mmio_axi_arsize,
+    input  wire logic [1:0]                   i_mmio_axi_arburst,
 
     output logic                         o_mmio_axi_rvalid,
-    input  logic                         i_mmio_axi_rready,
+    input  wire logic                         i_mmio_axi_rready,
     output logic [P_CORE_ID_W-1:0]       o_mmio_axi_rid,
     output logic [63:0]                  o_mmio_axi_rdata,
     output logic [1:0]                   o_mmio_axi_rresp,
@@ -142,59 +142,59 @@ module p8_mem_bridge #(
     // ------------------------------------------------------------------------
     // p8_mem1_mem2 Store Buffer / MMIO 64-bit AXI4 Write Master
     // ------------------------------------------------------------------------
-    input  logic                         i_st_axi_awvalid,
+    input  wire logic                         i_st_axi_awvalid,
     output logic                         o_st_axi_awready,
-    input  logic [P_CORE_ID_W-1:0]       i_st_axi_awid,
-    input  logic [P_PA_W-1:0]            i_st_axi_awaddr,
-    input  logic [7:0]                   i_st_axi_awlen,
-    input  logic [2:0]                   i_st_axi_awsize,
-    input  logic [1:0]                   i_st_axi_awburst,
+    input  wire logic [P_CORE_ID_W-1:0]       i_st_axi_awid,
+    input  wire logic [P_PA_W-1:0]            i_st_axi_awaddr,
+    input  wire logic [7:0]                   i_st_axi_awlen,
+    input  wire logic [2:0]                   i_st_axi_awsize,
+    input  wire logic [1:0]                   i_st_axi_awburst,
 
-    input  logic                         i_st_axi_wvalid,
+    input  wire logic                         i_st_axi_wvalid,
     output logic                         o_st_axi_wready,
-    input  logic [63:0]                  i_st_axi_wdata,
-    input  logic [7:0]                   i_st_axi_wstrb,
-    input  logic                         i_st_axi_wlast,
+    input  wire logic [63:0]                  i_st_axi_wdata,
+    input  wire logic [7:0]                   i_st_axi_wstrb,
+    input  wire logic                         i_st_axi_wlast,
 
     output logic                         o_st_axi_bvalid,
-    input  logic                         i_st_axi_bready,
+    input  wire logic                         i_st_axi_bready,
     output logic [P_CORE_ID_W-1:0]       o_st_axi_bid,
     output logic [1:0]                   o_st_axi_bresp,
 
     // ------------------------------------------------------------------------
     // p8_amo_unit 64-bit AXI4 Read/Write Master (single-beat)
     // ------------------------------------------------------------------------
-    input  logic                         i_amo_axi_arvalid,
+    input  wire logic                         i_amo_axi_arvalid,
     output logic                         o_amo_axi_arready,
-    input  logic [P_CORE_ID_W-1:0]       i_amo_axi_arid,
-    input  logic [P_PA_W-1:0]            i_amo_axi_araddr,
-    input  logic [7:0]                   i_amo_axi_arlen,
-    input  logic [2:0]                   i_amo_axi_arsize,
-    input  logic [1:0]                   i_amo_axi_arburst,
+    input  wire logic [P_CORE_ID_W-1:0]       i_amo_axi_arid,
+    input  wire logic [P_PA_W-1:0]            i_amo_axi_araddr,
+    input  wire logic [7:0]                   i_amo_axi_arlen,
+    input  wire logic [2:0]                   i_amo_axi_arsize,
+    input  wire logic [1:0]                   i_amo_axi_arburst,
 
     output logic                         o_amo_axi_rvalid,
-    input  logic                         i_amo_axi_rready,
+    input  wire logic                         i_amo_axi_rready,
     output logic [P_CORE_ID_W-1:0]       o_amo_axi_rid,
     output logic [63:0]                  o_amo_axi_rdata,
     output logic [1:0]                   o_amo_axi_rresp,
     output logic                         o_amo_axi_rlast,
 
-    input  logic                         i_amo_axi_awvalid,
+    input  wire logic                         i_amo_axi_awvalid,
     output logic                         o_amo_axi_awready,
-    input  logic [P_CORE_ID_W-1:0]       i_amo_axi_awid,
-    input  logic [P_PA_W-1:0]            i_amo_axi_awaddr,
-    input  logic [7:0]                   i_amo_axi_awlen,
-    input  logic [2:0]                   i_amo_axi_awsize,
-    input  logic [1:0]                   i_amo_axi_awburst,
+    input  wire logic [P_CORE_ID_W-1:0]       i_amo_axi_awid,
+    input  wire logic [P_PA_W-1:0]            i_amo_axi_awaddr,
+    input  wire logic [7:0]                   i_amo_axi_awlen,
+    input  wire logic [2:0]                   i_amo_axi_awsize,
+    input  wire logic [1:0]                   i_amo_axi_awburst,
 
-    input  logic                         i_amo_axi_wvalid,
+    input  wire logic                         i_amo_axi_wvalid,
     output logic                         o_amo_axi_wready,
-    input  logic [63:0]                  i_amo_axi_wdata,
-    input  logic [7:0]                   i_amo_axi_wstrb,
-    input  logic                         i_amo_axi_wlast,
+    input  wire logic [63:0]                  i_amo_axi_wdata,
+    input  wire logic [7:0]                   i_amo_axi_wstrb,
+    input  wire logic                         i_amo_axi_wlast,
 
     output logic                         o_amo_axi_bvalid,
-    input  logic                         i_amo_axi_bready,
+    input  wire logic                         i_amo_axi_bready,
     output logic [P_CORE_ID_W-1:0]       o_amo_axi_bid,
     output logic [1:0]                   o_amo_axi_bresp,
 
@@ -203,31 +203,31 @@ module p8_mem_bridge #(
     // ------------------------------------------------------------------------
     output logic                         o_mmu_ifu_req_valid,
     output logic [63:0]                  o_mmu_ifu_req_va,
-    input  logic                         i_mmu_ifu_resp_valid,
-    input  logic [63:0]                  i_mmu_ifu_resp_pa,
-    input  logic                         i_mmu_ifu_resp_fault,
-    input  logic [3:0]                   i_mmu_ifu_resp_fault_cause,
-    input  logic                         i_mmu_ifu_stall,
+    input  wire logic                         i_mmu_ifu_resp_valid,
+    input  wire logic [63:0]                  i_mmu_ifu_resp_pa,
+    input  wire logic                         i_mmu_ifu_resp_fault,
+    input  wire logic [3:0]                   i_mmu_ifu_resp_fault_cause,
+    input  wire logic                         i_mmu_ifu_stall,
 
     output logic                         o_mmu_lsu_req_valid,
     output logic [63:0]                  o_mmu_lsu_req_va,
     output logic [1:0]                   o_mmu_lsu_req_acc_type,
     output logic                         o_mmu_lsu_ex_hold,
-    input  logic                         i_mmu_lsu_resp_valid,
-    input  logic [63:0]                  i_mmu_lsu_resp_pa,
-    input  logic                         i_mmu_lsu_resp_fault,
-    input  logic [3:0]                   i_mmu_lsu_resp_fault_cause,
-    input  logic                         i_mmu_lsu_stall,
+    input  wire logic                         i_mmu_lsu_resp_valid,
+    input  wire logic [63:0]                  i_mmu_lsu_resp_pa,
+    input  wire logic                         i_mmu_lsu_resp_fault,
+    input  wire logic [3:0]                   i_mmu_lsu_resp_fault_cause,
+    input  wire logic                         i_mmu_lsu_stall,
 
-    input  logic [P_BUS_ID_W-1:0]        i_ptw_axi_arid,
-    input  logic [P_AXI_ADDR_W-1:0]      i_ptw_axi_araddr,
-    input  logic [7:0]                   i_ptw_axi_arlen,
-    input  logic [2:0]                   i_ptw_axi_arsize,
-    input  logic [1:0]                   i_ptw_axi_arburst,
-    input  logic                         i_ptw_axi_arlock,
-    input  logic [3:0]                   i_ptw_axi_arcache,
-    input  logic [2:0]                   i_ptw_axi_arprot,
-    input  logic                         i_ptw_axi_arvalid,
+    input  wire logic [P_BUS_ID_W-1:0]        i_ptw_axi_arid,
+    input  wire logic [P_AXI_ADDR_W-1:0]      i_ptw_axi_araddr,
+    input  wire logic [7:0]                   i_ptw_axi_arlen,
+    input  wire logic [2:0]                   i_ptw_axi_arsize,
+    input  wire logic [1:0]                   i_ptw_axi_arburst,
+    input  wire logic                         i_ptw_axi_arlock,
+    input  wire logic [3:0]                   i_ptw_axi_arcache,
+    input  wire logic [2:0]                   i_ptw_axi_arprot,
+    input  wire logic                         i_ptw_axi_arvalid,
     output logic                         o_ptw_axi_arready,
 
     output logic [P_BUS_ID_W-1:0]        o_ptw_axi_rid,
@@ -235,7 +235,7 @@ module p8_mem_bridge #(
     output logic [1:0]                   o_ptw_axi_rresp,
     output logic                         o_ptw_axi_rlast,
     output logic                         o_ptw_axi_rvalid,
-    input  logic                         i_ptw_axi_rready,
+    input  wire logic                         i_ptw_axi_rready,
 
     // ------------------------------------------------------------------------
     // SoC M0_AXI4-Full Instruction Read Master
@@ -250,13 +250,13 @@ module p8_mem_bridge #(
     output logic [2:0]                   o_m0_axi_arprot,
     output logic [3:0]                   o_m0_axi_arqos,
     output logic                         o_m0_axi_arvalid,
-    input  logic                         i_m0_axi_arready,
+    input  wire logic                         i_m0_axi_arready,
 
-    input  logic [P_BUS_ID_W-1:0]        i_m0_axi_rid,
-    input  logic [P_AXI_DATA_W-1:0]      i_m0_axi_rdata,
-    input  logic [1:0]                   i_m0_axi_rresp,
-    input  logic                         i_m0_axi_rlast,
-    input  logic                         i_m0_axi_rvalid,
+    input  wire logic [P_BUS_ID_W-1:0]        i_m0_axi_rid,
+    input  wire logic [P_AXI_DATA_W-1:0]      i_m0_axi_rdata,
+    input  wire logic [1:0]                   i_m0_axi_rresp,
+    input  wire logic                         i_m0_axi_rlast,
+    input  wire logic                         i_m0_axi_rvalid,
     output logic                         o_m0_axi_rready,
 
     // ------------------------------------------------------------------------
@@ -272,17 +272,17 @@ module p8_mem_bridge #(
     output logic [2:0]                   o_m1_axi_awprot,
     output logic [3:0]                   o_m1_axi_awqos,
     output logic                         o_m1_axi_awvalid,
-    input  logic                         i_m1_axi_awready,
+    input  wire logic                         i_m1_axi_awready,
 
     output logic [P_AXI_DATA_W-1:0]      o_m1_axi_wdata,
     output logic [(P_AXI_DATA_W/8)-1:0]  o_m1_axi_wstrb,
     output logic                         o_m1_axi_wlast,
     output logic                         o_m1_axi_wvalid,
-    input  logic                         i_m1_axi_wready,
+    input  wire logic                         i_m1_axi_wready,
 
-    input  logic [P_BUS_ID_W-1:0]        i_m1_axi_bid,
-    input  logic [1:0]                   i_m1_axi_bresp,
-    input  logic                         i_m1_axi_bvalid,
+    input  wire logic [P_BUS_ID_W-1:0]        i_m1_axi_bid,
+    input  wire logic [1:0]                   i_m1_axi_bresp,
+    input  wire logic                         i_m1_axi_bvalid,
     output logic                         o_m1_axi_bready,
 
     output logic [P_BUS_ID_W-1:0]        o_m1_axi_arid,
@@ -295,13 +295,13 @@ module p8_mem_bridge #(
     output logic [2:0]                   o_m1_axi_arprot,
     output logic [3:0]                   o_m1_axi_arqos,
     output logic                         o_m1_axi_arvalid,
-    input  logic                         i_m1_axi_arready,
+    input  wire logic                         i_m1_axi_arready,
 
-    input  logic [P_BUS_ID_W-1:0]        i_m1_axi_rid,
-    input  logic [P_AXI_DATA_W-1:0]      i_m1_axi_rdata,
-    input  logic [1:0]                   i_m1_axi_rresp,
-    input  logic                         i_m1_axi_rlast,
-    input  logic                         i_m1_axi_rvalid,
+    input  wire logic [P_BUS_ID_W-1:0]        i_m1_axi_rid,
+    input  wire logic [P_AXI_DATA_W-1:0]      i_m1_axi_rdata,
+    input  wire logic [1:0]                   i_m1_axi_rresp,
+    input  wire logic                         i_m1_axi_rlast,
+    input  wire logic                         i_m1_axi_rvalid,
     output logic                         o_m1_axi_rready,
 
     // ------------------------------------------------------------------------
@@ -309,20 +309,20 @@ module p8_mem_bridge #(
     // ------------------------------------------------------------------------
     output logic                         o_itcm_req,
     output logic [P_ITCM_ADDR_W-1:0]     o_itcm_addr,
-    input  logic                         i_itcm_gnt,
-    input  logic [P_AXI_DATA_W-1:0]      i_itcm_rdata,
-    input  logic                         i_itcm_rvalid,
+    input  wire logic                         i_itcm_gnt,
+    input  wire logic [P_AXI_DATA_W-1:0]      i_itcm_rdata,
+    input  wire logic                         i_itcm_rvalid,
 
     output logic                         o_dtcm_re,
     output logic [P_DTCM_ADDR_W-1:0]     o_dtcm_raddr,
-    input  logic [P_AXI_DATA_W-1:0]      i_dtcm_rdata,
-    input  logic                         i_dtcm_rvalid,
+    input  wire logic [P_AXI_DATA_W-1:0]      i_dtcm_rdata,
+    input  wire logic                         i_dtcm_rvalid,
     output logic                         o_dtcm_we,
     output logic [(P_AXI_DATA_W/8)-1:0]  o_dtcm_wstrb,
     output logic [P_DTCM_ADDR_W-1:0]     o_dtcm_waddr,
     output logic [P_AXI_DATA_W-1:0]      o_dtcm_wdata,
-    input  logic                         i_dtcm_gnt,
-    input  logic                         i_dtcm_axi_rd_busy
+    input  wire logic                         i_dtcm_gnt,
+    input  wire logic                         i_dtcm_axi_rd_busy
 );
 
     // ------------------------------------------------------------------------

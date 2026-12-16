@@ -23,67 +23,67 @@ module p8_mem1_mem2 #(
     parameter int P_AXI_ID_W     = 4,
     parameter int P_ROB_DEPTH    = 12
 ) (
-    input  logic                   clk,
-    input  logic                   rst_n,
+    input  wire logic                   clk,
+    input  wire logic                   rst_n,
 
     // Pipeline control
-    input  logic                   i_flush,
-    input  logic                   i_kill_valid,
-    input  logic [P_ROB_DEPTH-1:0] i_kill_tag_mask,
-    input  logic                   i_invalidate_all,
+    input  wire logic                   i_flush,
+    input  wire logic                   i_kill_valid,
+    input  wire logic [P_ROB_DEPTH-1:0] i_kill_tag_mask,
+    input  wire logic                   i_invalidate_all,
 
     // MEM1 Port 0 Request (from AGU0: Load or Store)
-    input  logic                   i_m1_p0_valid,
-    input  logic                   i_m1_p0_is_load,
-    input  logic                   i_m1_p0_is_store,
-    input  logic [P_XLEN-1:0]      i_m1_p0_va,
-    input  logic [P_XLEN-1:0]      i_m1_p0_st_data,
-    input  logic [2:0]             i_m1_p0_mem_size,
-    input  logic                   i_m1_p0_mem_unsigned,
-    input  logic [4:0]             i_m1_p0_rd,
-    input  logic                   i_m1_p0_rd_we,
-    input  logic [P_TAG_W-1:0]     i_m1_p0_tag,
+    input  wire logic                   i_m1_p0_valid,
+    input  wire logic                   i_m1_p0_is_load,
+    input  wire logic                   i_m1_p0_is_store,
+    input  wire logic [P_XLEN-1:0]      i_m1_p0_va,
+    input  wire logic [P_XLEN-1:0]      i_m1_p0_st_data,
+    input  wire logic [2:0]             i_m1_p0_mem_size,
+    input  wire logic                   i_m1_p0_mem_unsigned,
+    input  wire logic [4:0]             i_m1_p0_rd,
+    input  wire logic                   i_m1_p0_rd_we,
+    input  wire logic [P_TAG_W-1:0]     i_m1_p0_tag,
 
     // MEM1 Port 1 Request (from AGU1: Load or Store)
-    input  logic                   i_m1_p1_valid,
-    input  logic                   i_m1_p1_is_load,
-    input  logic                   i_m1_p1_is_store,
-    input  logic [P_XLEN-1:0]      i_m1_p1_va,
-    input  logic [P_XLEN-1:0]      i_m1_p1_st_data,
-    input  logic [2:0]             i_m1_p1_mem_size,
-    input  logic                   i_m1_p1_mem_unsigned,
-    input  logic [4:0]             i_m1_p1_rd,
-    input  logic                   i_m1_p1_rd_we,
-    input  logic [P_TAG_W-1:0]     i_m1_p1_tag,
+    input  wire logic                   i_m1_p1_valid,
+    input  wire logic                   i_m1_p1_is_load,
+    input  wire logic                   i_m1_p1_is_store,
+    input  wire logic [P_XLEN-1:0]      i_m1_p1_va,
+    input  wire logic [P_XLEN-1:0]      i_m1_p1_st_data,
+    input  wire logic [2:0]             i_m1_p1_mem_size,
+    input  wire logic                   i_m1_p1_mem_unsigned,
+    input  wire logic [4:0]             i_m1_p1_rd,
+    input  wire logic                   i_m1_p1_rd_we,
+    input  wire logic [P_TAG_W-1:0]     i_m1_p1_tag,
 
     // D-TLB Translation Port 0 (MEM1)
     output logic                   o_dtlb0_valid,
     output logic [P_XLEN-1:0]      o_dtlb0_va,
     output logic                   o_dtlb0_is_store,
-    input  logic                   i_dtlb0_hit,
-    input  logic [P_PA_W-1:0]      i_dtlb0_pa,
-    input  logic                   i_dtlb0_fault,
-    input  logic [3:0]             i_dtlb0_exc_cause,
+    input  wire logic                   i_dtlb0_hit,
+    input  wire logic [P_PA_W-1:0]      i_dtlb0_pa,
+    input  wire logic                   i_dtlb0_fault,
+    input  wire logic [3:0]             i_dtlb0_exc_cause,
 
     // D-TLB Translation Port 1 (MEM1)
     output logic                   o_dtlb1_valid,
     output logic [P_XLEN-1:0]      o_dtlb1_va,
     output logic                   o_dtlb1_is_store,
-    input  logic                   i_dtlb1_hit,
-    input  logic [P_PA_W-1:0]      i_dtlb1_pa,
-    input  logic                   i_dtlb1_fault,
-    input  logic [3:0]             i_dtlb1_exc_cause,
+    input  wire logic                   i_dtlb1_hit,
+    input  wire logic [P_PA_W-1:0]      i_dtlb1_pa,
+    input  wire logic                   i_dtlb1_fault,
+    input  wire logic [3:0]             i_dtlb1_exc_cause,
 
     // ROB head ID for age-ordered store-to-load disambiguation
-    input  logic [P_TAG_W-1:0]     i_rob_head_id,
+    input  wire logic [P_TAG_W-1:0]     i_rob_head_id,
 
     // In-order WB Store Commit Marking (up to 3-wide)
-    input  logic                   i_commit0_valid,
-    input  logic [P_TAG_W-1:0]     i_commit0_id,
-    input  logic                   i_commit1_valid,
-    input  logic [P_TAG_W-1:0]     i_commit1_id,
-    input  logic                   i_commit2_valid,
-    input  logic [P_TAG_W-1:0]     i_commit2_id,
+    input  wire logic                   i_commit0_valid,
+    input  wire logic [P_TAG_W-1:0]     i_commit0_id,
+    input  wire logic                   i_commit1_valid,
+    input  wire logic [P_TAG_W-1:0]     i_commit1_id,
+    input  wire logic                   i_commit2_valid,
+    input  wire logic [P_TAG_W-1:0]     i_commit2_id,
 
     // Registered MEM2 Wakeup / WB / Replay Outputs - Port 0
     output logic                   o_wakeup0_valid,
@@ -137,39 +137,39 @@ module p8_mem1_mem2 #(
 
     // AXI4-Full Master Read Channel (MSHR 8-beat INCR Refill)
     output logic                   o_mshr_axi_arvalid,
-    input  logic                   i_mshr_axi_arready,
+    input  wire logic                   i_mshr_axi_arready,
     output logic [P_AXI_ID_W-1:0]  o_mshr_axi_arid,
     output logic [P_PA_W-1:0]      o_mshr_axi_araddr,
     output logic [7:0]             o_mshr_axi_arlen,
     output logic [2:0]             o_mshr_axi_arsize,
     output logic [1:0]             o_mshr_axi_arburst,
 
-    input  logic                   i_mshr_axi_rvalid,
+    input  wire logic                   i_mshr_axi_rvalid,
     output logic                   o_mshr_axi_rready,
-    input  logic [P_AXI_ID_W-1:0]  i_mshr_axi_rid,
-    input  logic [63:0]            i_mshr_axi_rdata,
-    input  logic [1:0]             i_mshr_axi_rresp,
-    input  logic                   i_mshr_axi_rlast,
+    input  wire logic [P_AXI_ID_W-1:0]  i_mshr_axi_rid,
+    input  wire logic [63:0]            i_mshr_axi_rdata,
+    input  wire logic [1:0]             i_mshr_axi_rresp,
+    input  wire logic                   i_mshr_axi_rlast,
 
     // AXI4-Full Master Read Channel (MMIO Non-Cacheable Single-Beat)
     output logic                   o_mmio_axi_arvalid,
-    input  logic                   i_mmio_axi_arready,
+    input  wire logic                   i_mmio_axi_arready,
     output logic [P_AXI_ID_W-1:0]  o_mmio_axi_arid,
     output logic [P_PA_W-1:0]      o_mmio_axi_araddr,
     output logic [7:0]             o_mmio_axi_arlen,
     output logic [2:0]             o_mmio_axi_arsize,
     output logic [1:0]             o_mmio_axi_arburst,
 
-    input  logic                   i_mmio_axi_rvalid,
+    input  wire logic                   i_mmio_axi_rvalid,
     output logic                   o_mmio_axi_rready,
-    input  logic [P_AXI_ID_W-1:0]  i_mmio_axi_rid,
-    input  logic [63:0]            i_mmio_axi_rdata,
-    input  logic [1:0]             i_mmio_axi_rresp,
-    input  logic                   i_mmio_axi_rlast,
+    input  wire logic [P_AXI_ID_W-1:0]  i_mmio_axi_rid,
+    input  wire logic [63:0]            i_mmio_axi_rdata,
+    input  wire logic [1:0]             i_mmio_axi_rresp,
+    input  wire logic                   i_mmio_axi_rlast,
 
     // AXI4-Full Master Write Channel (Write-Through & MMIO Single-Beat)
     output logic                   o_axi_awvalid,
-    input  logic                   i_axi_awready,
+    input  wire logic                   i_axi_awready,
     output logic [P_AXI_ID_W-1:0]  o_axi_awid,
     output logic [P_PA_W-1:0]      o_axi_awaddr,
     output logic [7:0]             o_axi_awlen,
@@ -177,15 +177,15 @@ module p8_mem1_mem2 #(
     output logic [1:0]             o_axi_awburst,
 
     output logic                   o_axi_wvalid,
-    input  logic                   i_axi_wready,
+    input  wire logic                   i_axi_wready,
     output logic [63:0]            o_axi_wdata,
     output logic [7:0]             o_axi_wstrb,
     output logic                   o_axi_wlast,
 
-    input  logic                   i_axi_bvalid,
+    input  wire logic                   i_axi_bvalid,
     output logic                   o_axi_bready,
-    input  logic [P_AXI_ID_W-1:0]  i_axi_bid,
-    input  logic [1:0]             i_axi_bresp,
+    input  wire logic [P_AXI_ID_W-1:0]  i_axi_bid,
+    input  wire logic [1:0]             i_axi_bresp,
 
     // Status outputs (for fence / serialize)
     output logic                   o_sbuf_full,
@@ -569,6 +569,11 @@ module p8_mem1_mem2 #(
         m1_same_cycle_dw_match && m1_p0_st_alloc_ok && (!m1_p0_is_mmio) && (|m1_st_ld_mask_and);
     assign m1_p1_same_cyc_mask_d = m1_p1_same_cyc_ok ? m1_st_ld_mask_and : 8'h00;
 
+    logic m1_p0_v_nk;
+    logic m1_p1_v_nk;
+    assign m1_p0_v_nk    = i_m1_p0_valid && (!(i_kill_valid && i_kill_tag_mask[i_m1_p0_tag]));
+    assign m1_p1_v_nk    = i_m1_p1_valid && (!(i_kill_valid && i_kill_tag_mask[i_m1_p1_tag]));
+
     // Replay Port 1 only on unforwardable same-cycle overlap (MMIO, sbuf full, or P0 store D-TLB miss)
     assign m1_same_cycle_st_ld_hazard =
         (m1_same_cycle_dw_match && (|m1_st_ld_mask_and) && (!m1_p1_same_cyc_ok)) ||
@@ -627,13 +632,8 @@ module p8_mem1_mem2 #(
     (* keep *) logic [p_ext_slices-1:0][1:0] m2_p1_msize_rep_q;
     (* keep *) logic [p_ext_slices-1:0]      m2_p1_muns_rep_q;
 
-    logic m1_p0_v_nk;
-    logic m1_p1_v_nk;
     logic m1_p0_ld_ok_d;
     logic m1_p1_ld_ok_d;
-
-    assign m1_p0_v_nk    = i_m1_p0_valid && (!(i_kill_valid && i_kill_tag_mask[i_m1_p0_tag]));
-    assign m1_p1_v_nk    = i_m1_p1_valid && (!(i_kill_valid && i_kill_tag_mask[i_m1_p1_tag]));
     assign m1_p0_ld_ok_d = m1_p0_v_nk && i_m1_p0_is_load && i_dtlb0_hit && (!i_dtlb0_fault);
     assign m1_p1_ld_ok_d = m1_p1_v_nk && i_m1_p1_is_load && i_dtlb1_hit && (!i_dtlb1_fault) && (!m1_same_cycle_st_ld_hazard);
 
@@ -1702,3 +1702,5 @@ module p8_mem1_mem2 #(
 
 
 endmodule
+
+`default_nettype wire

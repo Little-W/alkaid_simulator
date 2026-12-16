@@ -22,10 +22,10 @@ module p8_bitmanip_unit #(
     parameter int P_ENABLE_ZBS    = 1,
     parameter int P_ENABLE_ZICOND = 1
 ) (
-    input  logic [P_XLEN-1:0] i_op1,
-    input  logic [P_XLEN-1:0] i_op2,
-    input  logic [4:0]        i_z_op,
-    input  logic              i_is_word,
+    input  wire logic [P_XLEN-1:0] i_op1,
+    input  wire logic [P_XLEN-1:0] i_op2,
+    input  wire logic [4:0]        i_z_op,
+    input  wire logic              i_is_word,
     output logic [P_XLEN-1:0] o_result
 );
 

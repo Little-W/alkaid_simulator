@@ -23,19 +23,19 @@ module p8_csr_file #(
     parameter logic [P_XLEN-1:0]   P_IMP_ID            = '0,
     parameter bit                  P_ENABLE_MMU_SV32   = 1'b0
 ) (
-    input  logic                   clk,
-    input  logic                   rst_n,
+    input  wire logic                   clk,
+    input  wire logic                   rst_n,
 
     // ------------------------------------------------------------------------
     // CSR Read / Write Interface (from p8_csr_sys_unit)
     // ------------------------------------------------------------------------
-    input  logic [11:0]            i_csr_raddr,
-    input  logic [5:0]             i_csr_rsel,
+    input  wire logic [11:0]            i_csr_raddr,
+    input  wire logic [5:0]             i_csr_rsel,
     output logic [P_XLEN-1:0]      o_csr_rdata,
 
-    input  logic                   i_csr_we,
-    input  logic [11:0]            i_csr_waddr,
-    input  logic [P_XLEN-1:0]      i_csr_wdata,
+    input  wire logic                   i_csr_we,
+    input  wire logic [11:0]            i_csr_waddr,
+    input  wire logic [P_XLEN-1:0]      i_csr_wdata,
 
     // ------------------------------------------------------------------------
     // Privilege & Gating Outputs (to p8_csr_sys_unit & p8_mem_bridge)
@@ -56,10 +56,10 @@ module p8_csr_file #(
     // ------------------------------------------------------------------------
     // Interrupt Inputs & Pending Interrupt Output (to p8_commit_wb)
     // ------------------------------------------------------------------------
-    input  logic                   i_irq_mtip,
-    input  logic                   i_irq_msip,
-    input  logic                   i_irq_meip,
-    input  logic                   i_irq_seip,
+    input  wire logic                   i_irq_mtip,
+    input  wire logic                   i_irq_msip,
+    input  wire logic                   i_irq_meip,
+    input  wire logic                   i_irq_seip,
 
     output logic                   o_irq_valid,
     output logic [3:0]             o_irq_cause,
@@ -67,28 +67,28 @@ module p8_csr_file #(
     // ------------------------------------------------------------------------
     // Trap Entry & MRET/SRET Return Interface (p8_commit_wb & p8_csr_sys_unit)
     // ------------------------------------------------------------------------
-    input  logic                   i_trap_valid,
-    input  logic [P_XLEN-1:0]      i_trap_pc,
-    input  logic [P_XLEN-1:0]      i_trap_cause,
-    input  logic [P_XLEN-1:0]      i_trap_tval,
+    input  wire logic                   i_trap_valid,
+    input  wire logic [P_XLEN-1:0]      i_trap_pc,
+    input  wire logic [P_XLEN-1:0]      i_trap_cause,
+    input  wire logic [P_XLEN-1:0]      i_trap_tval,
     output logic [P_XLEN-1:0]      o_trap_pc,
 
-    input  logic                   i_sys_mret,
-    input  logic                   i_sys_sret,
+    input  wire logic                   i_sys_mret,
+    input  wire logic                   i_sys_sret,
     output logic [P_XLEN-1:0]      o_mret_pc,
     output logic [P_XLEN-1:0]      o_sret_pc,
 
     // ------------------------------------------------------------------------
     // Retirement & Performance Counter Interface
     // ------------------------------------------------------------------------
-    input  logic [1:0]             i_commit_count,
+    input  wire logic [1:0]             i_commit_count,
     output logic [63:0]            o_cycle_count,
     output logic [63:0]            o_instret_count,
 
     // ------------------------------------------------------------------------
     // Optional External mtime Input & Debug Observability Outputs
     // ------------------------------------------------------------------------
-    input  logic [63:0]            i_mtime,
+    input  wire logic [63:0]            i_mtime,
     output logic [P_XLEN-1:0]      o_dbg_mcause,
     output logic [P_XLEN-1:0]      o_dbg_mepc,
     output logic [P_XLEN-1:0]      o_dbg_mtval,

@@ -10,29 +10,29 @@
 module p8_gpr_6r3w #(
     parameter int P_XLEN = p8_pkg::p_xlen
 ) (
-    input  logic              clk,
-    input  logic              rst_n,
+    input  wire logic              clk,
+    input  wire logic              rst_n,
 
     // 3 synchronous write ports (priority: w2 > w1 > w0)
-    input  logic              i_we0,
-    input  logic [4:0]        i_waddr0,
-    input  logic [P_XLEN-1:0] i_wdata0,
+    input  wire logic              i_we0,
+    input  wire logic [4:0]        i_waddr0,
+    input  wire logic [P_XLEN-1:0] i_wdata0,
 
-    input  logic              i_we1,
-    input  logic [4:0]        i_waddr1,
-    input  logic [P_XLEN-1:0] i_wdata1,
+    input  wire logic              i_we1,
+    input  wire logic [4:0]        i_waddr1,
+    input  wire logic [P_XLEN-1:0] i_wdata1,
 
-    input  logic              i_we2,
-    input  logic [4:0]        i_waddr2,
-    input  logic [P_XLEN-1:0] i_wdata2,
+    input  wire logic              i_we2,
+    input  wire logic [4:0]        i_waddr2,
+    input  wire logic [P_XLEN-1:0] i_wdata2,
 
     // 6 asynchronous read ports (3 lanes x {rs1, rs2})
-    input  logic [4:0]        i_raddr0,
-    input  logic [4:0]        i_raddr1,
-    input  logic [4:0]        i_raddr2,
-    input  logic [4:0]        i_raddr3,
-    input  logic [4:0]        i_raddr4,
-    input  logic [4:0]        i_raddr5,
+    input  wire logic [4:0]        i_raddr0,
+    input  wire logic [4:0]        i_raddr1,
+    input  wire logic [4:0]        i_raddr2,
+    input  wire logic [4:0]        i_raddr3,
+    input  wire logic [4:0]        i_raddr4,
+    input  wire logic [4:0]        i_raddr5,
 
     output logic [P_XLEN-1:0] o_rdata0,
     output logic [P_XLEN-1:0] o_rdata1,

@@ -24,7 +24,7 @@ module p8_decoder_lane #(
     parameter int P_ENABLE_ZBC    = p8_pkg::p_enable_zbc,
     parameter int P_ENABLE_ZICOND = p8_pkg::p_enable_zicond
 ) (
-    input  p8_pkg::fetch_slot_t i_slot,
+    input  wire p8_pkg::fetch_slot_t i_slot,
     output p8_pkg::dec_uop_t    o_uop,
     output logic                o_is_zero_mv,
     output logic                o_is_late_alu_ok
@@ -1033,9 +1033,9 @@ module p8_decoder_3w #(
     parameter int P_ENABLE_ZBC    = p8_pkg::p_enable_zbc,
     parameter int P_ENABLE_ZICOND = p8_pkg::p_enable_zicond
 ) (
-    input  p8_pkg::fetch_slot_t   i_slot0,
-    input  p8_pkg::fetch_slot_t   i_slot1,
-    input  p8_pkg::fetch_slot_t   i_slot2,
+    input  wire p8_pkg::fetch_slot_t   i_slot0,
+    input  wire p8_pkg::fetch_slot_t   i_slot1,
+    input  wire p8_pkg::fetch_slot_t   i_slot2,
 
     output p8_pkg::dec_uop_t      o_uop0,
     output p8_pkg::dec_uop_t      o_uop1,

@@ -34,28 +34,28 @@ module p8_mul_div_unit #(
     parameter int P_TAG_W      = p8_pkg::p_tag_w,
     parameter int P_ENABLE_ZBC = p8_pkg::p_enable_zbc
 ) (
-    input  logic                 clk,
-    input  logic                 rst_n,
+    input  wire logic                 clk,
+    input  wire logic                 rst_n,
 
     // Pipeline flush (synchronously cancels all in-flight MUL/DIV operations)
-    input  logic                 i_flush,
+    input  wire logic                 i_flush,
 
     // Issue interface (matches p8_icq_issue muldiv port)
-    input  logic                 i_valid,
-    input  logic [2:0]           i_funct3,      // RV64M/RV32M funct3 (inst[14:12])
-    input  logic                 i_is_clmul,
-    input  logic [1:0]           i_clmul_op,
-    input  logic                 i_is_word_op,  // 1 for MULW/DIVW/DIVUW/REMW/REMUW
-    input  logic [P_TAG_W-1:0]   i_tag,
-    input  logic [4:0]           i_rd,
-    input  logic                 i_rd_we,
-    input  logic [P_XLEN-1:0]    i_rs1_data,
-    input  logic [P_XLEN-1:0]    i_rs2_data,
+    input  wire logic                 i_valid,
+    input  wire logic [2:0]           i_funct3,      // RV64M/RV32M funct3 (inst[14:12])
+    input  wire logic                 i_is_clmul,
+    input  wire logic [1:0]           i_clmul_op,
+    input  wire logic                 i_is_word_op,  // 1 for MULW/DIVW/DIVUW/REMW/REMUW
+    input  wire logic [P_TAG_W-1:0]   i_tag,
+    input  wire logic [4:0]           i_rd,
+    input  wire logic                 i_rd_we,
+    input  wire logic [P_XLEN-1:0]    i_rs1_data,
+    input  wire logic [P_XLEN-1:0]    i_rs2_data,
     output logic                 o_ready,
     output logic                 o_busy,
 
     // Completion interface (matches p8_commit_wb slow WB port / p8_pkg::wb_pkt_t)
-    input  logic                 i_wb_ready,
+    input  wire logic                 i_wb_ready,
     output p8_pkg::wb_pkt_t      o_wb_pkt,
 
     // Direct registered wakeup / bypass interface (0-bubble ICQ wakeup)
@@ -294,8 +294,9 @@ module p8_mul_div_unit #(
     localparam int p_div_idle_fans = 1 + (2 * p_xlen_slices);
 
     logic                wb_valid_q;
-    (* keep = 1 *) logic [p_mul_en_fans-1:0]   wb_valid_rep_q;
-    (* keep = 1 *) logic [p_mul_en_fans-1:0]   mul_pipe_en_v;
+    logic                wb_skid_valid_q;
+    logic [p_mul_en_fans-1:0]   mul_pipe_en_q;
+    logic [p_mul_en_fans-1:0]   mul_pipe_en_v;
     (* keep = 1 *) logic [p_div_idle_fans-1:0] div_idle_grp_q;
     localparam int p_div_st_fans = 3 * p_xlen_slices;
     (* keep = 1 *) logic [p_div_st_fans-1:0]   div_prepa_rep_q;
@@ -309,11 +310,16 @@ module p8_mul_div_unit #(
     logic [4:0]          wb_rd_q;
     logic                wb_rd_we_q;
     logic [P_XLEN-1:0]   wb_data_q;
+    logic [P_TAG_W-1:0]  wb_skid_tag_q;
+    logic [4:0]          wb_skid_rd_q;
+    logic                wb_skid_rd_we_q;
+    logic [P_XLEN-1:0]   wb_skid_data_q;
 
     // ------------------------------------------------------------------------
     // Issue & Backpressure Control
     // ------------------------------------------------------------------------
-    logic wb_stall;
+    logic wb_skid_capture;
+    logic wb_skid_valid_nxt;
     logic mul_pipe_en;
     logic issue_fire;
     logic issue_is_div;
@@ -321,15 +327,10 @@ module p8_mul_div_unit #(
     logic issue_div_fire;
     logic mul_inflight;
 
-    assign wb_stall       = wb_valid_q && (!i_wb_ready);
-    assign mul_pipe_en    = !wb_stall;
-
-    genvar g_fan;
-    generate
-        for (g_fan = 0; g_fan < p_mul_en_fans; g_fan = g_fan + 1) begin : g_mul_en_rep
-            assign mul_pipe_en_v[g_fan] = !(wb_valid_rep_q[g_fan] && (!i_wb_ready));
-        end
-    endgenerate
+    assign wb_skid_capture   = (!wb_skid_valid_q) && wb_valid_q && (!i_wb_ready);
+    assign wb_skid_valid_nxt = (wb_skid_valid_q || wb_valid_q) && (!i_wb_ready);
+    assign mul_pipe_en       = !wb_skid_valid_q;
+    assign mul_pipe_en_v     = mul_pipe_en_q;
     logic               clmul_busy;
     logic               clmul_o_valid;
     logic [P_TAG_W-1:0] clmul_o_tag;
@@ -338,9 +339,9 @@ module p8_mul_div_unit #(
     logic               clmul_o_rd_we;
     logic               issue_clmul_fire;
 
-    assign o_ready          = (div_state_q == DIV_IDLE) && (!wb_stall);
+    assign o_ready          = (div_state_q == DIV_IDLE) && (!wb_skid_valid_q);
     assign o_busy           = m1_valid_q || m2_valid_q || clmul_busy
-                           || (div_state_q != DIV_IDLE) || wb_valid_q;
+                           || (div_state_q != DIV_IDLE) || wb_valid_q || wb_skid_valid_q;
     assign mul_inflight     = m1_valid_q || m2_valid_q || clmul_busy;
 
     assign issue_fire       = i_valid && o_ready && (!i_flush);
@@ -1049,7 +1050,7 @@ module p8_mul_div_unit #(
     // Divider Next-State Logic (3-part FSM)
     // ------------------------------------------------------------------------
     logic div_wb_can_complete;
-    assign div_wb_can_complete = (!wb_stall) && (!mul_inflight);
+    assign div_wb_can_complete = mul_pipe_en && (!mul_inflight);
 
     always_comb begin
         div_state_nxt = div_state_q;
@@ -1141,7 +1142,7 @@ module p8_mul_div_unit #(
     end
 
     // Multiplier Pipeline Datapath Registers (no reset required, fanout-balanced)
-    // valid_q already qualifies each stage, so datapath FFs only gate on local !wb_stall.
+    // valid_q already qualifies each stage, so datapath FFs only gate on local mul_pipe_en_v.
     always_ff @(posedge clk) begin
         if (mul_pipe_en_v[10 * p_prod_slices]) begin
             m1_tag_q     <= i_tag;
@@ -1317,19 +1318,36 @@ module p8_mul_div_unit #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            wb_valid_q     <= 1'b0;
-            wb_valid_rep_q <= {p_mul_en_fans{1'b0}};
-            wk_valid_q     <= 1'b0;
+            wb_valid_q      <= 1'b0;
+            wb_skid_valid_q <= 1'b0;
+            mul_pipe_en_q   <= {p_mul_en_fans{1'b1}};
+            wk_valid_q      <= 1'b0;
         end
         else if (i_flush) begin
-            wb_valid_q     <= 1'b0;
-            wb_valid_rep_q <= {p_mul_en_fans{1'b0}};
-            wk_valid_q     <= 1'b0;
+            wb_valid_q      <= 1'b0;
+            wb_skid_valid_q <= 1'b0;
+            mul_pipe_en_q   <= {p_mul_en_fans{1'b1}};
+            wk_valid_q      <= 1'b0;
         end
-        else if (!wb_stall) begin
-            wb_valid_q     <= m2_valid_q || clmul_o_valid || div_complete_any;
-            wb_valid_rep_q <= {p_mul_en_fans{m2_valid_q || clmul_o_valid || div_complete_any}};
-            wk_valid_q     <= mul_wk_fire || clmul_wk_fire || div_wk_fire;
+        else begin
+            wb_skid_valid_q <= wb_skid_valid_nxt;
+            mul_pipe_en_q   <= {p_mul_en_fans{!wb_skid_valid_nxt}};
+            if (mul_pipe_en) begin
+                wb_valid_q <= m2_valid_q || clmul_o_valid || div_complete_any;
+                wk_valid_q <= mul_wk_fire || clmul_wk_fire || div_wk_fire;
+            end
+            else begin
+                wk_valid_q <= 1'b0;
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (wb_skid_capture) begin
+            wb_skid_tag_q   <= wb_tag_q;
+            wb_skid_rd_q    <= wb_rd_q;
+            wb_skid_rd_we_q <= wb_rd_we_q;
+            wb_skid_data_q  <= wb_data_q;
         end
     end
 
@@ -1374,20 +1392,23 @@ module p8_mul_div_unit #(
     // ========================================================================
     // OUTPUT PACKET ASSIGNMENT (matches p8_pkg::wb_pkt_t)
     // ========================================================================
-    assign o_wb_pkt.valid     = wb_valid_q;
-    assign o_wb_pkt.tag       = wb_tag_q;
-    assign o_wb_pkt.rd        = wb_rd_q;
-    assign o_wb_pkt.rd_we     = wb_rd_we_q;
+    logic [P_XLEN-1:0] wb_out_data;
+
+    assign o_wb_pkt.valid     = wb_skid_valid_q || wb_valid_q;
+    assign o_wb_pkt.tag       = wb_skid_valid_q ? wb_skid_tag_q   : wb_tag_q;
+    assign o_wb_pkt.rd        = wb_skid_valid_q ? wb_skid_rd_q    : wb_rd_q;
+    assign o_wb_pkt.rd_we     = wb_skid_valid_q ? wb_skid_rd_we_q : wb_rd_we_q;
     assign o_wb_pkt.exc_valid = 1'b0;
     assign o_wb_pkt.exc_cause = 4'd0;
     assign o_wb_pkt.tval      = {p8_pkg::p_xlen{1'b0}};
+    assign wb_out_data        = wb_skid_valid_q ? wb_skid_data_q  : wb_data_q;
 
     generate
         if (P_XLEN == p8_pkg::p_xlen) begin : g_wb_data_64
-            assign o_wb_pkt.data = wb_data_q;
+            assign o_wb_pkt.data = wb_out_data;
         end
         else begin : g_wb_data_ext
-            assign o_wb_pkt.data = {{(p8_pkg::p_xlen - P_XLEN){1'b0}}, wb_data_q};
+            assign o_wb_pkt.data = {{(p8_pkg::p_xlen - P_XLEN){1'b0}}, wb_out_data};
         end
     endgenerate
 

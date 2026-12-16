@@ -28,25 +28,25 @@ module p8_bpu_gshare_ras #(
     parameter int P_RAS_ENTRIES  = 8,
     parameter int P_TAGE_META_W  = 12
 ) (
-    input  logic                             clk,
-    input  logic                             rst_n,
+    input  wire logic                             clk,
+    input  wire logic                             rst_n,
 
     // Global flush / invalidate (e.g. fence.i / sfence.vma)
-    input  logic                             i_flush,
+    input  wire logic                             i_flush,
 
     // External pipeline redirect (EX1 mispredict / trap)
-    input  logic                             i_redirect_valid,
+    input  wire logic                             i_redirect_valid,
 
     // Align-stage static JAL / C.J early redirect recovery port
-    input  logic                             i_align_redir_valid,
-    input  logic                             i_align_redir_is_call,
-    input  logic [P_XLEN-1:0]                i_align_redir_link_pc,
-    input  logic [P_GHR_BITS-1:0]            i_align_redir_ghr,
-    input  logic [$clog2(P_RAS_ENTRIES)-1:0] i_align_redir_ras_tos,
+    input  wire logic                             i_align_redir_valid,
+    input  wire logic                             i_align_redir_is_call,
+    input  wire logic [P_XLEN-1:0]                i_align_redir_link_pc,
+    input  wire logic [P_GHR_BITS-1:0]            i_align_redir_ghr,
+    input  wire logic [$clog2(P_RAS_ENTRIES)-1:0] i_align_redir_ras_tos,
 
     // IF1 0-bubble combinational lookup port (16-byte fetch block)
-    input  logic                             i_req_valid,
-    input  logic [P_XLEN-1:0]                i_pc,
+    input  wire logic                             i_req_valid,
+    input  wire logic [P_XLEN-1:0]                i_pc,
     output logic                             o_pred_hit,
     output logic                             o_pred_taken,
     output logic [P_XLEN-1:0]                o_pred_target,
@@ -71,18 +71,18 @@ module p8_bpu_gshare_ras #(
     output logic                             o_s2_straddle_take,
 
     // EX1 / Commit resolution update port (registered write)
-    input  logic                             i_upd_valid,
-    input  logic [P_XLEN-1:0]                i_upd_pc,
-    input  logic                             i_upd_is_cond,
-    input  logic                             i_upd_is_call,
-    input  logic                             i_upd_is_ret,
-    input  logic                             i_upd_is_rvc,
-    input  logic                             i_upd_taken,
-    input  logic [P_XLEN-1:0]                i_upd_target,
-    input  logic                             i_upd_mispred,
-    input  logic [P_GHR_BITS-1:0]            i_upd_ghr,
-    input  logic [$clog2(P_RAS_ENTRIES)-1:0] i_upd_ras_tos,
-    input  logic [P_TAGE_META_W-1:0]         i_upd_tage_meta
+    input  wire logic                             i_upd_valid,
+    input  wire logic [P_XLEN-1:0]                i_upd_pc,
+    input  wire logic                             i_upd_is_cond,
+    input  wire logic                             i_upd_is_call,
+    input  wire logic                             i_upd_is_ret,
+    input  wire logic                             i_upd_is_rvc,
+    input  wire logic                             i_upd_taken,
+    input  wire logic [P_XLEN-1:0]                i_upd_target,
+    input  wire logic                             i_upd_mispred,
+    input  wire logic [P_GHR_BITS-1:0]            i_upd_ghr,
+    input  wire logic [$clog2(P_RAS_ENTRIES)-1:0] i_upd_ras_tos,
+    input  wire logic [P_TAGE_META_W-1:0]         i_upd_tage_meta
 );
 
     // ------------------------------------------------------------------------

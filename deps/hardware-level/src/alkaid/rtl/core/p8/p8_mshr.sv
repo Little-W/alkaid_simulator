@@ -22,24 +22,24 @@ module p8_mshr #(
     parameter int P_ROB_DEPTH    = 12,
     parameter int P_AXI_ID_W     = 4
 ) (
-    input  logic                   clk,
-    input  logic                   rst_n,
+    input  wire logic                   clk,
+    input  wire logic                   rst_n,
 
     // Global pipeline flush (squashes speculative waiters; keeps active AXI burst legal)
-    input  logic                   i_flush,
-    input  logic                   i_kill_valid,
-    input  logic [P_ROB_DEPTH-1:0] i_kill_tag_mask,
-    input  logic                   i_pf_allow,
+    input  wire logic                   i_flush,
+    input  wire logic                   i_kill_valid,
+    input  wire logic [P_ROB_DEPTH-1:0] i_kill_tag_mask,
+    input  wire logic                   i_pf_allow,
 
     // Miss allocation port (from MEM2)
-    input  logic                   i_miss_valid,
+    input  wire logic                   i_miss_valid,
     output logic                   o_miss_ready,
-    input  logic [P_PA_W-1:0]      i_miss_pa,
-    input  logic [P_TAG_W-1:0]     i_miss_tag,
-    input  logic [4:0]             i_miss_rd,
-    input  logic                   i_miss_rd_we,
-    input  logic [2:0]             i_miss_mem_size,
-    input  logic                   i_miss_mem_unsigned,
+    input  wire logic [P_PA_W-1:0]      i_miss_pa,
+    input  wire logic [P_TAG_W-1:0]     i_miss_tag,
+    input  wire logic [4:0]             i_miss_rd,
+    input  wire logic                   i_miss_rd_we,
+    input  wire logic [2:0]             i_miss_mem_size,
+    input  wire logic                   i_miss_mem_unsigned,
 
     // Early Restart / refill wakeup output (registered -> MEM2/WB)
     output logic                   o_wakeup_valid,
@@ -54,7 +54,7 @@ module p8_mshr #(
 
     // L1D cache line refill streaming port (64-bit beats 0..7)
     output logic                   o_refill_valid,
-    input  logic                   i_refill_ready,
+    input  wire logic                   i_refill_ready,
     output logic [P_PA_W-1:0]      o_refill_pa,
     output logic [2:0]             o_refill_beat,
     output logic [63:0]            o_refill_data,
@@ -62,7 +62,7 @@ module p8_mshr #(
 
     // AXI4-Full Read Address Channel (8-beat INCR burst, ARLEN=7)
     output logic                   o_axi_arvalid,
-    input  logic                   i_axi_arready,
+    input  wire logic                   i_axi_arready,
     output logic [P_AXI_ID_W-1:0]  o_axi_arid,
     output logic [P_PA_W-1:0]      o_axi_araddr,
     output logic [7:0]             o_axi_arlen,
@@ -70,12 +70,12 @@ module p8_mshr #(
     output logic [1:0]             o_axi_arburst,
 
     // AXI4-Full Read Data Channel
-    input  logic                   i_axi_rvalid,
+    input  wire logic                   i_axi_rvalid,
     output logic                   o_axi_rready,
-    input  logic [P_AXI_ID_W-1:0]  i_axi_rid,
-    input  logic [63:0]            i_axi_rdata,
-    input  logic [1:0]             i_axi_rresp,
-    input  logic                   i_axi_rlast,
+    input  wire logic [P_AXI_ID_W-1:0]  i_axi_rid,
+    input  wire logic [63:0]            i_axi_rdata,
+    input  wire logic [1:0]             i_axi_rresp,
+    input  wire logic                   i_axi_rlast,
 
     // Status outputs
     output logic                   o_mshr_full,

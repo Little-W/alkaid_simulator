@@ -29,44 +29,44 @@ module p8_csr_sys_unit #(
     parameter int P_TAG_W             = p8_pkg::p_tag_w,
     parameter bit P_ENABLE_SUPERVISOR = 1'b1
 ) (
-    input  logic                      clk,
-    input  logic                      rst_n,
+    input  wire logic                      clk,
+    input  wire logic                      rst_n,
 
     // ------------------------------------------------------------------------
     // Pipeline Control
     // ------------------------------------------------------------------------
-    input  logic                      i_flush,
+    input  wire logic                      i_flush,
     output logic                      o_ready,
     output logic                      o_busy,
 
     // ------------------------------------------------------------------------
     // Serialized Issue Interface (from p8_icq_issue slot 0)
     // ------------------------------------------------------------------------
-    input  logic                      i_valid,
-    input  p8_pkg::dec_uop_t          i_uop,
-    input  logic [P_TAG_W-1:0]        i_tag,
-    input  logic [P_XLEN-1:0]         i_rs1_data,
-    input  logic [P_XLEN-1:0]         i_rs2_data,
+    input  wire logic                      i_valid,
+    input  wire p8_pkg::dec_uop_t          i_uop,
+    input  wire logic [P_TAG_W-1:0]        i_tag,
+    input  wire logic [P_XLEN-1:0]         i_rs1_data,
+    input  wire logic [P_XLEN-1:0]         i_rs2_data,
 
     // ------------------------------------------------------------------------
     // CSR File Interface (connects to p8_csr_file)
     // ------------------------------------------------------------------------
     output logic [11:0]               o_csr_raddr,
     output logic [5:0]                o_csr_rsel,
-    input  logic [P_XLEN-1:0]         i_csr_rdata,
+    input  wire logic [P_XLEN-1:0]         i_csr_rdata,
 
     output logic                      o_csr_we,
     output logic [11:0]               o_csr_waddr,
     output logic [P_XLEN-1:0]         o_csr_wdata,
 
     // Privilege & CSR Gating Inputs (from p8_csr_file)
-    input  logic [1:0]                i_cur_priv,
-    input  logic                      i_mstatus_tvm,
-    input  logic                      i_mstatus_tw,
-    input  logic                      i_mstatus_tsr,
-    input  logic [2:0]                i_mcounteren,
-    input  logic [2:0]                i_scounteren,
-    input  logic                      i_csr_seip_sw,
+    input  wire logic [1:0]                i_cur_priv,
+    input  wire logic                      i_mstatus_tvm,
+    input  wire logic                      i_mstatus_tw,
+    input  wire logic                      i_mstatus_tsr,
+    input  wire logic [2:0]                i_mcounteren,
+    input  wire logic [2:0]                i_scounteren,
+    input  wire logic                      i_csr_seip_sw,
 
     // ------------------------------------------------------------------------
     // SYS / Fence / CLINT Side-Effect Outputs (matching core_top.sv)
@@ -93,7 +93,7 @@ module p8_csr_sys_unit #(
     // Completion Interface (to p8_commit_wb slow port)
     // ------------------------------------------------------------------------
     output p8_pkg::wb_pkt_t           o_wb,
-    input  logic                      i_wb_ready
+    input  wire logic                      i_wb_ready
 );
 
     // ========================================================================
