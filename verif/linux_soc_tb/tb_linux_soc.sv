@@ -248,6 +248,26 @@ module tb_linux_soc (
     function automatic longint unsigned tb_read_word64(
         input longint unsigned addr
     );
+`ifdef ALKAID_ENABLE_MMU_SV39
+        if (addr[63:27] == 37'h10) begin
+            logic [7:0]  dc_set;
+            logic [1:0]  dc_word;
+            logic [13:0] dc_tag;
+            dc_set  = addr[12:5];
+            dc_word = addr[4:3];
+            dc_tag  = addr[26:13];
+            if (u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.valid_w0_q[dc_set] &&
+                u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.dirty_w0_q[dc_set] &&
+                (u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.tag_ram_w0[dc_set] == dc_tag)) begin
+                return u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.data_ram_w0[{dc_set, dc_word}];
+            end
+            if (u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.valid_w1_q[dc_set] &&
+                u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.dirty_w1_q[dc_set] &&
+                (u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.tag_ram_w1[dc_set] == dc_tag)) begin
+                return u_soc.u_core.gen_mmu_m1_direct.gen_core_dcache.u_core_dcache.data_ram_w1[{dc_set, dc_word}];
+            end
+        end
+`endif
         return u_soc.u_ddr_sim.sim_read_word64(addr);
     endfunction
 

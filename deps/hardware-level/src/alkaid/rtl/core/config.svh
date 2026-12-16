@@ -163,9 +163,9 @@
 `define CORE_DCACHE_WBUF_DEPTH 4
 `endif
 
-// RV64 MULW 单周期快速 32x32 通道使能（裸机默认 1 与初始分支 0 周期偏差；启用 Sv39 MMU 时默认 0 以收敛 150 MHz 纯 LUT6 时序，DSP48 目标可显式置 1）
+// RV64 MULW 单周期快速 32x32 通道使能（默认 1，裸机与 Linux 模式统一启用以保持性能；纯 LUT6 极限时序目标可显式置 0）
 `ifndef ENABLE_MULW_FAST_PATH
-`define ENABLE_MULW_FAST_PATH (!(`HAS_MMU_SV39))
+`define ENABLE_MULW_FAST_PATH 1
 `endif
 `define HAS_MULW_FAST_PATH (`ENABLE_MULW_FAST_PATH != 0)
 

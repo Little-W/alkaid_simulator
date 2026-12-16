@@ -367,6 +367,8 @@ module core_top #(
     logic [15:0] exu_sfence_asid_o;
     logic exu_fence_i_fire;
     logic dcache_wbuf_busy;
+    logic dcache_ptw_snoop_valid;
+    logic [`BUS_ADDR_WIDTH-1:0] dcache_ptw_snoop_addr;
     logic dcache_hit_lookahead;
 
     logic [`BUS_ID_WIDTH-1:0]   ifu_m0_axi_arid;
@@ -2309,6 +2311,11 @@ module core_top #(
                 ) u_core_dcache (
                     .clk           (clk),
                     .rst_n         (rst_n),
+                    .clean_all_req_i        (dispatch_sys_op_fence &&
+                                             (dispatch_inst_o[6:0] == 7'b0001111) &&
+                                             (dispatch_inst_o[14:12] == 3'b001)),
+                    .ptw_snoop_valid_i      (dcache_ptw_snoop_valid),
+                    .ptw_snoop_addr_i       (dcache_ptw_snoop_addr),
                     .wbuf_busy_o            (dcache_wbuf_busy),
                     .dcache_hit_lookahead_o (dcache_hit_lookahead),
                     .S_AXI_AWID    (exu_m1_axi_awid),
@@ -2677,6 +2684,8 @@ module core_top #(
             logic [3:0]                  ptw_axi_arcache;
             logic [2:0]                  ptw_axi_arprot;
             logic                        ptw_axi_arvalid;
+            assign dcache_ptw_snoop_valid = ptw_axi_arvalid;
+            assign dcache_ptw_snoop_addr  = ptw_axi_araddr;
             logic                        ptw_axi_arready;
             logic [`BUS_ID_WIDTH-1:0]    ptw_axi_rid;
             logic [`BUS_DATA_WIDTH-1:0]  ptw_axi_rdata;
