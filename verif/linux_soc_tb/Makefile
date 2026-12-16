@@ -5,7 +5,17 @@
 ROOT_DIR       := $(abspath ../..)
 RTL_DIR        := $(ROOT_DIR)/deps/hardware-level/src/alkaid/rtl
 SW_LINUX_DIR   := $(ROOT_DIR)/sw_linux
+
+# 功能宏开关
+PIPELINE_STAGES       ?= 5
+ENABLE_MMU_SV39       ?= 1
+ENABLE_TLB_COALESCING ?= 1
+
+ifeq ($(PIPELINE_STAGES),8)
+BUILD_DIR      := $(CURDIR)/build_p8
+else
 BUILD_DIR      := $(CURDIR)/build
+endif
 OBJ_DIR        := $(BUILD_DIR)/obj_dir
 SIM_BIN        := $(OBJ_DIR)/Vtb_linux_soc
 
@@ -15,12 +25,8 @@ CXX_OPT           ?= -O3 -march=native
 VERILATOR_THREADS ?= 1
 ENABLE_SAVABLE    ?= 1
 
-# 功能宏开关（默认对齐 RV64 性能基线功能集）
-ENABLE_MMU_SV39           ?= 1
-ENABLE_TLB_COALESCING     ?= 1
 ENABLE_MULW_FAST_PATH     ?= 1
 ENABLE_RV64_BASELINE_FEAT ?= 1
-
 # 交互启动与快照参数
 RESTORE_CKPT ?=
 SAVE_CKPT    ?=
@@ -29,6 +35,7 @@ LINUX_MAX_CYCLES ?= 450000000
 INTERACTIVE_MAX_CYCLES ?= 0
 
 DEFINES := -DXLEN=64 \
+           -DPIPELINE_STAGES=$(PIPELINE_STAGES) \
            -DALKAID_ENABLE_A \
            -DALKAID_ENABLE_C \
            -DALKAID_ENABLE_LINUX_SOC \
@@ -56,11 +63,21 @@ INCDIRS := -I$(RTL_DIR)/core \
            -I$(RTL_DIR)/subsys/cache \
            -I$(RTL_DIR)/utils
 
-RTL_FILES := $(wildcard \
+RTL_BASE_FILES := $(filter-out $(RTL_DIR)/core/p8/%,$(wildcard \
     $(RTL_DIR)/*/*.v \
     $(RTL_DIR)/*/*/*.v \
     $(RTL_DIR)/*/*.sv \
-    $(RTL_DIR)/*/*/*.sv)
+    $(RTL_DIR)/*/*/*.sv))
+
+ifeq ($(PIPELINE_STAGES),8)
+DEFINES += -DALKAID_ENABLE_P8
+INCDIRS += -I$(RTL_DIR)/core/p8
+RTL_P8_PKG   := $(RTL_DIR)/core/p8/p8_pkg.sv
+RTL_P8_FILES := $(RTL_P8_PKG) $(filter-out $(RTL_P8_PKG),$(sort $(wildcard $(RTL_DIR)/core/p8/*.sv)))
+RTL_FILES    := $(RTL_P8_FILES) $(RTL_BASE_FILES)
+else
+RTL_FILES    := $(RTL_BASE_FILES)
+endif
 
 VERILATOR_COMMON_FLAGS := \
     --sv \

@@ -271,49 +271,77 @@ module tb_linux_soc (
         return u_soc.u_ddr_sim.sim_read_word64(addr);
     endfunction
 
-    assign dbg_pc_o         = u_soc.u_core.dispatch_inst_addr_o;
-    assign dbg_inst_o       = u_soc.u_core.dispatch_inst_o;
-    assign dbg_inst_valid_o = u_soc.u_core.dispatch_inst_valid_o;
-    assign dbg_priv_o       = u_soc.u_core.cur_priv_o;
-    assign dbg_trap_o       = u_soc.u_core.clint_int_assert_i;
-    assign dbg_mcause_o     = u_soc.u_core.u_csr.mcause;
-    assign dbg_mepc_o       = u_soc.u_core.u_csr.mepc;
-    assign dbg_mtval_o      = u_soc.u_core.u_csr.mtval;
-    assign dbg_scause_o     = u_soc.u_core.u_csr.scause;
-    assign dbg_sepc_o       = u_soc.u_core.u_csr.sepc;
-    assign dbg_stval_o      = u_soc.u_core.u_csr.stval;
-    assign dbg_satp_o       = u_soc.u_core.csr_satp_o;
     assign dbg_uart_stat_o  = {10'd0, u_soc.u_linux_uart0.irq_o, u_soc.u_linux_uart0.thre_ip_q,
                                u_soc.u_linux_uart0.ier_q, u_soc.u_linux_uart0.iir_val,
                                u_soc.u_linux_uart0.lsr_val};
     assign dbg_plic_stat_o  = {4'd0, u_soc.u_plic_sifive.seip_o, u_soc.u_plic_sifive.claimed_q[1],
                                u_soc.u_plic_sifive.pending_q[1], u_soc.u_plic_sifive.enable_c1_q[1]};
-    assign dbg_ifu_pc_o     = u_soc.u_core.u_ifu.pc;
+
+`ifdef ALKAID_ENABLE_P8
+    assign dbg_pc_o         = u_soc.gen_p8_core.u_core.dbg_commit_pc0;
+    assign dbg_inst_o       = 32'd0;
+    assign dbg_inst_valid_o = u_soc.gen_p8_core.u_core.dbg_commit_valid0;
+    assign dbg_priv_o       = u_soc.gen_p8_core.u_core.cur_priv_o;
+    assign dbg_trap_o       = u_soc.gen_p8_core.u_core.dbg_trap_valid;
+    assign dbg_mcause_o     = u_soc.gen_p8_core.u_core.dbg_mcause;
+    assign dbg_mepc_o       = u_soc.gen_p8_core.u_core.dbg_mepc;
+    assign dbg_mtval_o      = u_soc.gen_p8_core.u_core.dbg_mtval;
+    assign dbg_scause_o     = u_soc.gen_p8_core.u_core.dbg_scause;
+    assign dbg_sepc_o       = u_soc.gen_p8_core.u_core.dbg_sepc;
+    assign dbg_stval_o      = u_soc.gen_p8_core.u_core.dbg_stval;
+    assign dbg_satp_o       = u_soc.gen_p8_core.u_core.csr_satp_o;
+    assign dbg_ifu_pc_o     = u_soc.gen_p8_core.u_core.dbg_commit_pc0;
+    assign dbg_fe_stat_o    = {
+        56'd0,
+        u_soc.gen_p8_core.u_core.M0_AXI_ARVALID,
+        u_soc.gen_p8_core.u_core.M0_AXI_ARREADY,
+        u_soc.gen_p8_core.u_core.M0_AXI_RVALID,
+        u_soc.gen_p8_core.u_core.M1_AXI_ARVALID,
+        u_soc.gen_p8_core.u_core.M1_AXI_ARREADY,
+        u_soc.gen_p8_core.u_core.M1_AXI_RVALID,
+        u_soc.gen_p8_core.u_core.M1_AXI_AWVALID,
+        u_soc.gen_p8_core.u_core.M1_AXI_AWREADY
+    };
+`else
+    assign dbg_pc_o         = u_soc.gen_legacy_core.u_core.dispatch_inst_addr_o;
+    assign dbg_inst_o       = u_soc.gen_legacy_core.u_core.dispatch_inst_o;
+    assign dbg_inst_valid_o = u_soc.gen_legacy_core.u_core.dispatch_inst_valid_o;
+    assign dbg_priv_o       = u_soc.gen_legacy_core.u_core.cur_priv_o;
+    assign dbg_trap_o       = u_soc.gen_legacy_core.u_core.clint_int_assert_i;
+    assign dbg_mcause_o     = u_soc.gen_legacy_core.u_core.u_csr.mcause;
+    assign dbg_mepc_o       = u_soc.gen_legacy_core.u_core.u_csr.mepc;
+    assign dbg_mtval_o      = u_soc.gen_legacy_core.u_core.u_csr.mtval;
+    assign dbg_scause_o     = u_soc.gen_legacy_core.u_core.u_csr.scause;
+    assign dbg_sepc_o       = u_soc.gen_legacy_core.u_core.u_csr.sepc;
+    assign dbg_stval_o      = u_soc.gen_legacy_core.u_core.u_csr.stval;
+    assign dbg_satp_o       = u_soc.gen_legacy_core.u_core.csr_satp_o;
+    assign dbg_ifu_pc_o     = u_soc.gen_legacy_core.u_core.u_ifu.pc;
     assign dbg_fe_stat_o    = {
         24'd0,
-        u_soc.u_core.u_ifu.u_ifu_axi_master.fault_pending_q,
-        u_soc.u_core.u_ifu.u_ifu_axi_master.fault_injected_q,
-        u_soc.u_core.u_ifu.axi_buf_full,
-        u_soc.u_core.u_ifu.axi_pc_stall,
-        u_soc.u_core.ifu_mmu_req_valid,
-        u_soc.u_core.ifu_mmu_stall,
-        u_soc.u_core.ifu_mmu_resp_valid,
-        u_soc.u_core.ifu_mmu_resp_fault,
-        u_soc.u_core.lsu_mmu_req_valid,
-        u_soc.u_core.lsu_mmu_stall,
-        u_soc.u_core.mmu_sfence_busy,
-        u_soc.u_core.gen_mmu_sv39.u_mmu_top.u_ptw.state_q,
-        u_soc.u_core.gen_mmu_sv39.u_m1_axi_arb.state_q,
-        u_soc.u_core.ctrl_stall_flag_o,
+        u_soc.gen_legacy_core.u_core.u_ifu.u_ifu_axi_master.fault_pending_q,
+        u_soc.gen_legacy_core.u_core.u_ifu.u_ifu_axi_master.fault_injected_q,
+        u_soc.gen_legacy_core.u_core.u_ifu.axi_buf_full,
+        u_soc.gen_legacy_core.u_core.u_ifu.axi_pc_stall,
+        u_soc.gen_legacy_core.u_core.ifu_mmu_req_valid,
+        u_soc.gen_legacy_core.u_core.ifu_mmu_stall,
+        u_soc.gen_legacy_core.u_core.ifu_mmu_resp_valid,
+        u_soc.gen_legacy_core.u_core.ifu_mmu_resp_fault,
+        u_soc.gen_legacy_core.u_core.lsu_mmu_req_valid,
+        u_soc.gen_legacy_core.u_core.lsu_mmu_stall,
+        u_soc.gen_legacy_core.u_core.mmu_sfence_busy,
+        u_soc.gen_legacy_core.u_core.gen_mmu_sv39.u_mmu_top.u_ptw.state_q,
+        u_soc.gen_legacy_core.u_core.gen_mmu_sv39.u_m1_axi_arb.state_q,
+        u_soc.gen_legacy_core.u_core.ctrl_stall_flag_o,
         u_soc.u_clint.int_state,
-        u_soc.u_core.M0_AXI_ARVALID,
-        u_soc.u_core.M0_AXI_ARREADY,
-        u_soc.u_core.M0_AXI_RVALID,
-        u_soc.u_core.M1_AXI_ARVALID,
-        u_soc.u_core.M1_AXI_ARREADY,
-        u_soc.u_core.M1_AXI_RVALID,
-        u_soc.u_core.M1_AXI_AWVALID,
-        u_soc.u_core.M1_AXI_AWREADY
+        u_soc.gen_legacy_core.u_core.M0_AXI_ARVALID,
+        u_soc.gen_legacy_core.u_core.M0_AXI_ARREADY,
+        u_soc.gen_legacy_core.u_core.M0_AXI_RVALID,
+        u_soc.gen_legacy_core.u_core.M1_AXI_ARVALID,
+        u_soc.gen_legacy_core.u_core.M1_AXI_ARREADY,
+        u_soc.gen_legacy_core.u_core.M1_AXI_RVALID,
+        u_soc.gen_legacy_core.u_core.M1_AXI_AWVALID,
+        u_soc.gen_legacy_core.u_core.M1_AXI_AWREADY
     };
+`endif
 
 endmodule
