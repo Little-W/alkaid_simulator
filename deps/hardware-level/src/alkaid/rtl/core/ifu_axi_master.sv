@@ -132,7 +132,7 @@ module ifu_axi_master #(
     logic [1:0]               addr_fifo_count;
 
     // 2 项指令数据 FIFO（缓存下游 stall 期间到达的 AXI 指令字）
-    logic [`INST_DATA_WIDTH-1:0] inst_fifo_data [0:INST_FIFO_DEPTH-1];
+    logic [`INST_DATA_WIDTH-1:0] inst_fifo_rd_data;
     logic                        inst_rd_ptr;
     logic                        inst_wr_ptr;
     logic [1:0]                  inst_fifo_count;
@@ -467,12 +467,43 @@ module ifu_axi_master #(
     assign read_resp_error   = resp_accept & M_AXI_RRESP[1] & resp_batch_match;
     assign read_resp_error_o = error_reg;
 
-    // 存储体写入时序（无复位，综合为分布式 RAM）
-    always_ff @(posedge clk) begin
-        if (push_inst_fifo) begin
-            inst_fifo_data[inst_wr_ptr_live] <= selected_inst_data;
-        end
+    // 2 项指令数据 FIFO 存储体：启用 C 扩展或 Sv39 MMU 时显式拆分为双复位寄存器，
+    // 消除 RAMD32 读端口延迟与高扇出 inst_rd_ptr_live 地址总线；裸机模式保持分布式 RAM 形态。
+    generate
+        if (ENABLE_C || ENABLE_MMU_SV39) begin : gen_inst_fifo_ff
+            logic [`INST_DATA_WIDTH-1:0] inst_fifo_0_q;
+            logic [`INST_DATA_WIDTH-1:0] inst_fifo_1_q;
 
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    inst_fifo_0_q <= {`INST_DATA_WIDTH{1'b0}};
+                    inst_fifo_1_q <= {`INST_DATA_WIDTH{1'b0}};
+                end else if (push_inst_fifo) begin
+                    if (inst_wr_ptr_live) begin
+                        inst_fifo_1_q <= selected_inst_data;
+                    end else begin
+                        inst_fifo_0_q <= selected_inst_data;
+                    end
+                end
+            end
+
+            // 当 !inst_fifo_empty 时必有 fifo_cleanup_pending_q == 1'b0，直接以 inst_rd_ptr 选择，省去 1 级 LUT2
+            assign inst_fifo_rd_data = inst_rd_ptr ? inst_fifo_1_q : inst_fifo_0_q;
+        end else begin : gen_inst_fifo_ram
+            logic [`INST_DATA_WIDTH-1:0] inst_fifo_data [0:INST_FIFO_DEPTH-1];
+
+            always_ff @(posedge clk) begin
+                if (push_inst_fifo) begin
+                    inst_fifo_data[inst_wr_ptr_live] <= selected_inst_data;
+                end
+            end
+
+            assign inst_fifo_rd_data = inst_fifo_data[inst_rd_ptr_live];
+        end
+    endgenerate
+
+    // 在途请求批次 ID 写入时序
+    always_ff @(posedge clk) begin
         // 同理 !req_id_fifo_full 时 req_id_wr_ptr 必指向空闲槽位，仅在 push_req_id_fifo 时推进写指针
         if (!req_id_fifo_full) begin
             if (req_id_wr_ptr) begin
@@ -622,7 +653,7 @@ module ifu_axi_master #(
 
     // 下游指令与地址输出：故障注入时输出 NOP 与故障虚拟地址（使用纯寄存 fault_inject_out 避免 stall_axi_i 串入数据通路）
     assign inst_data_o            = fault_inject_out ? 32'h0000_0013 :
-                                    (!inst_fifo_empty ? inst_fifo_data[inst_rd_ptr_live] : selected_inst_data);
+                                    (!inst_fifo_empty ? inst_fifo_rd_data : selected_inst_data);
     assign inst_addr_o            = fault_inject_out ? fault_inject_va : out_addr_full;
     assign jalr_hit_meta_o        = fault_inject_out ? 1'b0 : out_jalr_meta;
     assign inst_valid_o           = fault_inject_out || !inst_fifo_empty || valid_resp;

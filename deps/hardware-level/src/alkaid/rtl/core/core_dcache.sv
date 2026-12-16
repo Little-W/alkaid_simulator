@@ -254,24 +254,24 @@ module core_dcache #(
     // Synchronous BRAM tags -> lookahead disabled cleanly
     assign dcache_hit_lookahead_o = 1'b0;
 
-    // Effective pending store (combining latched + incoming)
-    wire                    eff_aw_valid  = aw_pend_q || S_AXI_AWVALID;
-    wire [ID_WIDTH-1:0]     eff_aw_id     = aw_pend_q ? aw_id_q   : S_AXI_AWID;
-    wire [ADDR_WIDTH-1:0]   eff_aw_addr   = aw_pend_q ? aw_addr_q : S_AXI_AWADDR;
-    wire [2:0]              eff_aw_size   = aw_pend_q ? aw_size_q : S_AXI_AWSIZE;
-    wire                    eff_aw_lock   = aw_pend_q ? aw_lock_q : S_AXI_AWLOCK;
-    wire [2:0]              eff_aw_prot   = aw_pend_q ? aw_prot_q : S_AXI_AWPROT;
-    wire                    eff_aw_is_ddr = (eff_aw_addr[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+    // Registered pending store only (breaks combinational S_AXI_AWVALID/WVALID -> S_AXI_ARREADY & tag_rd_addr)
+    wire                    eff_aw_valid  = aw_pend_q;
+    wire [ID_WIDTH-1:0]     eff_aw_id     = aw_id_q;
+    wire [ADDR_WIDTH-1:0]   eff_aw_addr   = aw_addr_q;
+    wire [2:0]              eff_aw_size   = aw_size_q;
+    wire                    eff_aw_lock   = aw_lock_q;
+    wire [2:0]              eff_aw_prot   = aw_prot_q;
+    wire                    eff_aw_is_ddr = (aw_addr_q[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
                                              CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
-    wire [TAG_WIDTH-1:0]    eff_aw_tag    = eff_aw_addr[CACHE_ADDR_WIDTH-1:TAG_LSB];
-    wire [INDEX_BITS-1:0]   eff_aw_set    = eff_aw_addr[TAG_LSB-1:LINE_BITS];
-    wire [WORD_BITS-1:0]    eff_aw_word   = eff_aw_addr[LINE_BITS-1:BYTE_BITS];
+    wire [TAG_WIDTH-1:0]    eff_aw_tag    = aw_addr_q[CACHE_ADDR_WIDTH-1:TAG_LSB];
+    wire [INDEX_BITS-1:0]   eff_aw_set    = aw_addr_q[TAG_LSB-1:LINE_BITS];
+    wire [WORD_BITS-1:0]    eff_aw_word   = aw_addr_q[LINE_BITS-1:BYTE_BITS];
 
-    wire                    eff_w_valid   = w_pend_q || S_AXI_WVALID;
-    wire [DATA_WIDTH-1:0]   eff_w_data    = w_pend_q ? w_data_q : S_AXI_WDATA;
-    wire [STRB_WIDTH-1:0]   eff_w_strb    = w_pend_q ? w_strb_q : S_AXI_WSTRB;
+    wire                    eff_w_valid   = w_pend_q;
+    wire [DATA_WIDTH-1:0]   eff_w_data    = w_data_q;
+    wire [STRB_WIDTH-1:0]   eff_w_strb    = w_strb_q;
 
-    wire store_pair_ready   = eff_aw_valid && eff_w_valid;
+    wire store_pair_ready   = aw_pend_q && w_pend_q;
     wire store_is_cacheable = eff_aw_is_ddr && !eff_aw_lock;
 
     // Stage 1 Load Hit (from synchronous BRAM tag_r0_q / tag_r1_q; feeds internal FFs only)
