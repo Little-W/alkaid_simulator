@@ -30,7 +30,7 @@ endif
 ifeq ($(TRUE_SIM_TOOL),verilator)
 VERILATOR_BUILD_DIR := ${BUILD_DIR}/verilator_build
 SIM_OPTIONS   := --Mdir ${VERILATOR_BUILD_DIR} 
-SIM_OPTIONS   += --cc +incdir+${VSRC_DIR}/core  -CFLAGS -I${VSRC_DIR}/core +incdir+${VSRC_DIR}/perips/ -CFLAGS -I${VSRC_DIR}/perips
+SIM_OPTIONS   += --cc +incdir+${VSRC_DIR}/core  -CFLAGS -I${VSRC_DIR}/core +incdir+${VSRC_DIR}/mmu -CFLAGS -I${VSRC_DIR}/mmu +incdir+${VSRC_DIR}/perips/ -CFLAGS -I${VSRC_DIR}/perips
 SIM_OPTIONS   += +incdir+${VSRC_DIR}/perips/apb_i2c/ -CFLAGS -I${VSRC_DIR}/perips/apb_i2c/
 SIM_OPTIONS   += +incdir+${VSRC_DIR}/utils/ -CFLAGS -I${VSRC_DIR}/utils/
 SIM_OPTIONS   += --exe --trace --trace-structs --trace-params --trace-max-array 1024
@@ -577,7 +577,7 @@ endif
 
 #To-ADD: to add the include dir
 ifeq ($(WAV_TOOL),verdi)
-WAV_INC      := +incdir+"${VSRC_DIR}/core/"+"${VSRC_DIR}/perips/"+"${VSRC_DIR}/perips/apb_i2c/"+"${VSRC_DIR}/utils/"
+WAV_INC      := +incdir+"${VSRC_DIR}/core/"+"${VSRC_DIR}/mmu/"+"${VSRC_DIR}/perips/"+"${VSRC_DIR}/perips/apb_i2c/"+"${VSRC_DIR}/utils/"
 endif
 ifeq ($(WAV_TOOL),gtkwave)
 WAV_INC      :=
