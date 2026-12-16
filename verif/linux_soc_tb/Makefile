@@ -109,9 +109,10 @@ run-linux: $(SIM_BIN)
 		--max-cycles $(LINUX_MAX_CYCLES)
 
 COREMARK_ITERATIONS ?= 1
+COREMARK_MAX_CYCLES ?= 1200000000
 run-linux-coremark: $(SIM_BIN)
-	$(MAKE) -C $(SW_LINUX_DIR)/coremark ITERATIONS=$(COREMARK_ITERATIONS)
-	@rx_script="$$(python3 -c 'import pathlib; b=pathlib.Path("$(SW_LINUX_DIR)/coremark/build/coremark_linux.gz.b64").read_text().replace("\n","\\n"); print("base64 -d << \x27EOF\x27 | gunzip > /tmp/coremark\n"+b+"\nEOF\nchmod +x /tmp/coremark && /tmp/coremark\necho __ALKAID_COREMARK_DONE__\n")')" ; \
+	$(MAKE) -C $(SW_LINUX_DIR)/coremark BUILD_DIR=$(BUILD_DIR) ITERATIONS=$(COREMARK_ITERATIONS) CROSS="$(LINUX_COREMARK_CROSS)"
+	@rx_script="$$(python3 -c 'import pathlib; b=pathlib.Path("$(BUILD_DIR)/coremark_linux.gz.b64").read_text().replace("\n","\\n"); print("stty -echo\nbase64 -d << \x27EOF\x27 | gunzip > /tmp/coremark\n"+b+"\nEOF\nchmod +x /tmp/coremark && /tmp/coremark\nstty echo\necho __ALKAID_COREMARK_DONE__\n")')" ; \
 	$(SIM_BIN) \
 		--opensbi $(SW_LINUX_DIR)/opensbi/fw_jump.bin \
 		--kernel $(SW_LINUX_DIR)/linux/Image \
@@ -119,7 +120,7 @@ run-linux-coremark: $(SIM_BIN)
 		--rx-trigger "~ #" \
 		--rx-script "$$rx_script" \
 		--exit-on-str "__ALKAID_COREMARK_DONE__" \
-		--max-cycles $(LINUX_MAX_CYCLES)
+		--max-cycles $(COREMARK_MAX_CYCLES)
 
 # 在当前系统终端中交互式启动仿真 Linux 控制台
 # 支持可选 RESTORE_CKPT=<ckpt> 直接从快照恢复，或 SAVE_CKPT=<ckpt> 在启动到 /init 时自动保存快照

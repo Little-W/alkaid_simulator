@@ -49,6 +49,12 @@ int main(int argc, char *argv[]);
 
 void _start(void)
 {
+    asm volatile(
+        ".option push\n"
+        ".option norelax\n"
+        "la gp, __global_pointer$\n"
+        ".option pop\n"
+        ::: "memory");
     static char arg0[] = "coremark";
     static char *argv_default[] = { arg0, NULL };
     int rc = main(1, argv_default);

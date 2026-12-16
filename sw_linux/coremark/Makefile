@@ -2,7 +2,7 @@ ROOT_DIR     := $(abspath ../..)
 COREMARK_DIR := $(ROOT_DIR)/deps/software-level/test/coremark
 BUILD_DIR    := $(CURDIR)/build
 SRC_STAGE    := $(BUILD_DIR)/src
-CROSS        ?= $(shell command -v riscv64-unknown-elf-gcc >/dev/null 2>&1 && echo riscv64-unknown-elf- || echo riscv64-linux-gnu-)
+CROSS        ?= $(abspath $(ROOT_DIR)/deps/software-level/bin/gcc_open/bin/riscv64-unknown-elf-)
 CC           := $(CROSS)gcc
 
 ITERATIONS   ?= 1
