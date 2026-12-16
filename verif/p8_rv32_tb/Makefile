@@ -20,7 +20,9 @@ VERILATOR_JOBS ?= $(shell nproc 2>/dev/null || echo 4)
 # Top module & decoupled AXI4 data bus width (32 | 64 | 128)
 TOP_MODULE     ?= p8_soc_wrapper
 BUS_DATA_WIDTH ?= 32
-OBJ_DIR        := $(abspath obj_dir_$(TOP_MODULE)_axi$(BUS_DATA_WIDTH))
+ENABLE_ZEXT    ?= 0
+ZEXT_DEFS      := $(if $(filter 1,$(ENABLE_ZEXT)),-DALKAID_ENABLE_ZBA=1 -DALKAID_ENABLE_ZBB=1 -DALKAID_ENABLE_ZBS=1 -DALKAID_ENABLE_ZBC=1 -DALKAID_ENABLE_ZICOND=1,)
+OBJ_DIR        := $(abspath obj_dir_$(TOP_MODULE)_axi$(BUS_DATA_WIDTH)$(if $(filter 1,$(ENABLE_ZEXT)),_zext,))
 SIM_BIN        := $(OBJ_DIR)/V$(TOP_MODULE)
 
 TB_SRC         := $(abspath tb_p8_rv32.cpp)
@@ -65,6 +67,7 @@ VFLAGS := --cc --exe --build -j $(VERILATOR_JOBS) \
           --trace \
           -Wno-DECLFILENAME \
           $(RV32_DEFINES) \
+          $(ZEXT_DEFS) \
           $(TOP_PARAMS) \
           $(INCDIRS) \
           --top-module $(TOP_MODULE) \
@@ -74,7 +77,7 @@ VFLAGS := --cc --exe --build -j $(VERILATOR_JOBS) \
 SMOKE_MAX_CYCLES ?= 200000
 SV32_MAX_CYCLES  ?= 400000
 
-.PHONY: all sw build build-core build-soc run-smoke run-sv32 run-all clean clean-all
+.PHONY: all sw build build-core build-soc run-smoke run-sv32 run-zext run-all clean clean-all
 
 all: sw build
 
@@ -97,6 +100,10 @@ run-smoke: sw $(SIM_BIN)
 
 run-sv32: sw $(SIM_BIN)
 	$(SIM_BIN) --bin $(SW_BUILD)/test_sv32_mmu.bin --max-cycles $(SV32_MAX_CYCLES)
+
+run-zext: $(SIM_BIN)
+	$(MAKE) -C $(SW_DIR) zext
+	$(SIM_BIN) --bin $(SW_BUILD)/test_zext_rv32.bin --max-cycles $(SMOKE_MAX_CYCLES)
 
 run-all: run-smoke run-sv32
 
