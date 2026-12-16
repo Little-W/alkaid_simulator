@@ -277,11 +277,12 @@ module mmu_top #(
     logic [43:0] dtlb_resp_ppn_q;
     logic        dtlb_resp_fault_q;
     logic [3:0]  dtlb_resp_cause_q;
+    logic        udtlb_hit;
 
     assign ifu_l1_miss = ifu_req_valid_i && ifu_trans_en && ifu_va_canon && !itlb_hit &&
                          !(REGISTER_ITLB_RESP && (itlb_cache_hit || itlb_fault_match));
     assign lsu_l1_miss = lsu_req_valid_i && lsu_trans_en && lsu_va_canon && !dtlb_hit &&
-                         !(REGISTER_DTLB_RESP && dtlb_resp_valid_q);
+                         !(REGISTER_DTLB_RESP && (dtlb_resp_valid_q || udtlb_hit));
 
     // ------------------------------------------------------------------------
     // 缺失仲裁与 L2 STLB / PTW 控制状态机（LSU 优先级高于 IFU）
@@ -638,41 +639,123 @@ module mmu_top #(
 
     generate
         if (REGISTER_DTLB_RESP) begin : gen_reg_dtlb_resp
+            // 2-entry registered uDTLB (mirrors uITLB): 0 extra stall cycles on same-page hits
+            // while keeping the 16-entry u_l1_dtlb CAM completely decoupled from exu_lsu/dcache.
+            logic [1:0]  udtlb_valid_q;
+            logic [26:0] udtlb_vpn_q     [0:1];
+            logic [43:0] udtlb_ppn_q     [0:1];
+            logic [1:0]  udtlb_priv_q    [0:1];
+            logic [1:0]  udtlb_sum_q;
+            logic [1:0]  udtlb_mxr_q;
+            logic [1:0]  udtlb_allow_r_q;
+            logic [1:0]  udtlb_allow_w_q;
+            logic        udtlb_repl_q;
+
+            wire lsu_is_load_acc  = (lsu_req_acc_type_i == mmu_pkg::ACC_LOAD);
+            wire lsu_is_write_acc = (lsu_req_acc_type_i == mmu_pkg::ACC_STORE) ||
+                                    (lsu_req_acc_type_i == mmu_pkg::ACC_AMO);
+
+            wire udtlb_match0 = udtlb_valid_q[0] && lsu_va_canon &&
+                                (lsu_eff_priv  == udtlb_priv_q[0]) &&
+                                (mstatus_sum_i == udtlb_sum_q[0]) &&
+                                (mstatus_mxr_i == udtlb_mxr_q[0]) &&
+                                (lsu_req_va_i[38:12] == udtlb_vpn_q[0]);
+            wire udtlb_match1 = udtlb_valid_q[1] && lsu_va_canon &&
+                                (lsu_eff_priv  == udtlb_priv_q[1]) &&
+                                (mstatus_sum_i == udtlb_sum_q[1]) &&
+                                (mstatus_mxr_i == udtlb_mxr_q[1]) &&
+                                (lsu_req_va_i[38:12] == udtlb_vpn_q[1]);
+
+            wire udtlb_hit0 = udtlb_match0 &&
+                              ((lsu_is_load_acc  && udtlb_allow_r_q[0]) ||
+                               (lsu_is_write_acc && udtlb_allow_w_q[0]));
+            wire udtlb_hit1 = udtlb_match1 &&
+                              ((lsu_is_load_acc  && udtlb_allow_r_q[1]) ||
+                               (lsu_is_write_acc && udtlb_allow_w_q[1]));
+
+            assign udtlb_hit = udtlb_hit0 || udtlb_hit1;
+            wire [43:0] udtlb_hit_ppn = udtlb_hit1 ? udtlb_ppn_q[1] : udtlb_ppn_q[0];
+            wire        udtlb_fill_ok = lsu_trans_active && !dtlb_resp_valid_q && !udtlb_hit &&
+                                        lsu_va_canon && dtlb_hit && lsu_perm_ok;
+
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     dtlb_resp_valid_q <= 1'b0;
                     dtlb_resp_ppn_q   <= 44'd0;
                     dtlb_resp_fault_q <= 1'b0;
                     dtlb_resp_cause_q <= 4'd0;
-                end else if (mmu_flush_abort || !lsu_req_valid_i || !lsu_trans_en) begin
-                    dtlb_resp_valid_q <= 1'b0;
-                end else if (dtlb_resp_valid_q) begin
-                    if (!lsu_ex_hold_i) begin
+                    udtlb_valid_q     <= 2'b00;
+                    udtlb_vpn_q[0]    <= 27'd0;
+                    udtlb_vpn_q[1]    <= 27'd0;
+                    udtlb_ppn_q[0]    <= 44'd0;
+                    udtlb_ppn_q[1]    <= 44'd0;
+                    udtlb_priv_q[0]   <= mmu_pkg::PRIV_S;
+                    udtlb_priv_q[1]   <= mmu_pkg::PRIV_S;
+                    udtlb_sum_q       <= 2'b00;
+                    udtlb_mxr_q       <= 2'b00;
+                    udtlb_allow_r_q   <= 2'b00;
+                    udtlb_allow_w_q   <= 2'b00;
+                    udtlb_repl_q      <= 1'b0;
+                end else begin
+                    if (mmu_flush_abort) begin
                         dtlb_resp_valid_q <= 1'b0;
+                        udtlb_valid_q     <= 2'b00;
+                    end else begin
+                        if (!lsu_req_valid_i || !lsu_trans_en) begin
+                            dtlb_resp_valid_q <= 1'b0;
+                        end else if (dtlb_resp_valid_q) begin
+                            if (!lsu_ex_hold_i) begin
+                                dtlb_resp_valid_q <= 1'b0;
+                            end
+                        end else if (!udtlb_hit && lsu_lookup_hit_or_fault) begin
+                            dtlb_resp_valid_q <= 1'b1;
+                            dtlb_resp_ppn_q   <= dtlb_pa[55:12];
+                            dtlb_resp_fault_q <= lsu_page_fault || lsu_ptw_fault_act;
+                            dtlb_resp_cause_q <= lsu_page_fault    ? mmu_pkg::page_fault_cause(lsu_req_acc_type_i) :
+                                                 lsu_ptw_fault_act ? ptw_resp_fault_cause : 4'd0;
+                        end
+
+                        if (udtlb_fill_ok) begin
+                            if (udtlb_match0) begin
+                                udtlb_ppn_q[0]     <= dtlb_pa[55:12];
+                                udtlb_allow_r_q[0] <= udtlb_allow_r_q[0] || lsu_is_load_acc;
+                                udtlb_allow_w_q[0] <= udtlb_allow_w_q[0] || lsu_is_write_acc;
+                            end else if (udtlb_match1) begin
+                                udtlb_ppn_q[1]     <= dtlb_pa[55:12];
+                                udtlb_allow_r_q[1] <= udtlb_allow_r_q[1] || lsu_is_load_acc;
+                                udtlb_allow_w_q[1] <= udtlb_allow_w_q[1] || lsu_is_write_acc;
+                            end else begin
+                                udtlb_valid_q[udtlb_repl_q]   <= 1'b1;
+                                udtlb_vpn_q[udtlb_repl_q]     <= lsu_req_va_i[38:12];
+                                udtlb_ppn_q[udtlb_repl_q]     <= dtlb_pa[55:12];
+                                udtlb_priv_q[udtlb_repl_q]    <= lsu_eff_priv;
+                                udtlb_sum_q[udtlb_repl_q]     <= mstatus_sum_i;
+                                udtlb_mxr_q[udtlb_repl_q]     <= mstatus_mxr_i;
+                                udtlb_allow_r_q[udtlb_repl_q] <= lsu_is_load_acc;
+                                udtlb_allow_w_q[udtlb_repl_q] <= lsu_is_write_acc;
+                                udtlb_repl_q                  <= ~udtlb_repl_q;
+                            end
+                        end
                     end
-                end else if (lsu_lookup_hit_or_fault) begin
-                    dtlb_resp_valid_q <= 1'b1;
-                    dtlb_resp_ppn_q   <= dtlb_pa[55:12];
-                    dtlb_resp_fault_q <= lsu_page_fault || lsu_ptw_fault_act;
-                    dtlb_resp_cause_q <= lsu_page_fault    ? mmu_pkg::page_fault_cause(lsu_req_acc_type_i) :
-                                         lsu_ptw_fault_act ? ptw_resp_fault_cause : 4'd0;
                 end
             end
 
+            wire [43:0] reg_dtlb_ppn = dtlb_resp_valid_q ? dtlb_resp_ppn_q : udtlb_hit_ppn;
             assign lsu_resp_valid_comb = lsu_req_valid_i && !lsu_sfence_block &&
-                                         (!lsu_trans_en || dtlb_resp_valid_q);
+                                         (!lsu_trans_en || dtlb_resp_valid_q || udtlb_hit);
             assign lsu_resp_pa_comb    = {
-                (lsu_trans_en ? {8'd0, dtlb_resp_ppn_q} : lsu_req_va_i[63:12]),
+                (lsu_trans_en ? {8'd0, reg_dtlb_ppn} : lsu_req_va_i[63:12]),
                 lsu_req_va_i[11:0]
             };
             assign lsu_resp_fault_comb = lsu_req_valid_i && !lsu_sfence_block &&
                                          lsu_trans_en && dtlb_resp_valid_q && dtlb_resp_fault_q;
             assign lsu_resp_cause_comb = lsu_resp_fault_comb ? dtlb_resp_cause_q : 4'd0;
             assign lsu_stall_comb      = lsu_req_valid_i &&
-                                         (lsu_sfence_block || (lsu_trans_en && !dtlb_resp_valid_q));
+                                         (lsu_sfence_block || (lsu_trans_en && !dtlb_resp_valid_q && !udtlb_hit));
         end else begin : gen_comb_dtlb_resp
             logic unused_lsu_ex_hold;
             assign unused_lsu_ex_hold  = lsu_ex_hold_i ^ lsu_lookup_hit_or_fault;
+            assign udtlb_hit           = 1'b0;
             assign dtlb_resp_valid_q   = 1'b0;
             assign dtlb_resp_ppn_q     = 44'd0;
             assign dtlb_resp_fault_q   = 1'b0;

@@ -1,17 +1,15 @@
 /*
  * Core-Integrated 2-Way Set-Associative L1 Data Cache (16 KB, 32B Line)
- * Write-Back + Write-Allocate with Synchronous BRAM Tag/Data
+ * Write-Back + Write-Allocate with 1-Cycle Load/Store Hit & Deterministic Hit Lookahead
  *
  * - Sits directly between exu_lsu and core_m1_axi_arb / M1_AXI inside core_top
- * - Synchronous Block RAMs for both Tag (256x14 x 2 ways -> 2 RAMB18E1) and
- *   Data (1024x64 x 2 ways -> 4 RAMB36E1) with single muxed write port & byte-write-enable
+ * - Async-read Distributed RAM for Tags (256x14 x 2 ways) enables:
+ *     - Deterministic 1-cycle hit lookahead (dcache_hit_lookahead_o -> exu_lsu) matching DTCM load-use latency
+ *     - 1-cycle Load Hit (tag compare registered into S1, direct BRAM-register RDATA mux)
+ *     - 1-cycle Store Hit (direct data BRAM byte-write + dirty set + BVALID, zero extra tag stage)
+ * - Synchronous Simple-Dual-Port Block RAMs for Data (1024x64 x 2 ways -> 4 RAMB36E1, zero vendor attributes)
  * - Valid, Dirty, and LRU bits kept in small FFs
- * - Fully registered Slave AXI R/B outputs & registered store launch (150 MHz timing closure)
- * - Write-Back + Write-Allocate:
- *     - Store hits update data BRAM + dirty bit with zero M1 AXI traffic
- *     - Store misses allocate the 32B line via 4-beat INCR burst (evicting dirty victim first),
- *       merging store bytes on the fly during refill
- *     - Load misses evict dirty victim via 4-beat INCR burst writeback before 4-beat refill
+ * - Registered store launch (aw_pend_q && w_pend_q) preserves mstatus -> D-Cache timing isolation
  * - Full Linux / Sv39 coherence:
  *     - PTW snoop-clean: if ptw_snoop_valid_i targets a DDR set with dirty line(s),
  *       wbuf_busy_o stalls PTW AR while dirty way(s) in that set are cleaned to DDR
@@ -41,7 +39,7 @@ module core_dcache #(
 
     // Busy indicator for PTW / fence / fence.i / sfence.vma drain synchronization
     output wire                      wbuf_busy_o,
-    // Deterministic 1-cycle hit lookahead (tied 0 with synchronous BRAM tags)
+    // Deterministic 1-cycle load hit lookahead for exu_lsu load-use bypass
     output wire                      dcache_hit_lookahead_o,
 
     // Slave AXI4 Interface (from exu_lsu)
@@ -144,23 +142,23 @@ module core_dcache #(
     wire unused_s_axi = (^S_AXI_AWLEN) ^ (^S_AXI_AWBURST) ^ (^S_AXI_AWCACHE) ^
                         (^S_AXI_AWQOS) ^ S_AXI_WLAST ^ (^S_AXI_ARLEN) ^
                         (^S_AXI_ARBURST) ^ (^S_AXI_ARCACHE) ^ (^S_AXI_ARQOS) ^
-                        (^M_AXI_BID) ^ (^M_AXI_RID) ^ (^ptw_snoop_addr_i[LINE_BITS-1:0] ^ (^ptw_snoop_addr_i[CACHE_ADDR_WIDTH-1:TAG_LSB])) ^
+                        (^M_AXI_BID) ^ (^M_AXI_RID) ^
+                        (^ptw_snoop_addr_i[LINE_BITS-1:0]) ^
+                        (^ptw_snoop_addr_i[CACHE_ADDR_WIDTH-1:TAG_LSB]) ^
                         (^WBUF_DEPTH[0]);
 
     typedef enum logic [3:0] {
         ST_IDLE       = 4'd0,
-        ST_WB_TAG     = 4'd1,
-        ST_WB_TAG_CAP = 4'd2,
-        ST_WB_RD      = 4'd3,
-        ST_WB_AWW     = 4'd4,
-        ST_WB_B       = 4'd5,
-        ST_MISS_AR    = 4'd6,
-        ST_MISS_R     = 4'd7,
-        ST_BYPASS_AR  = 4'd8,
-        ST_BYPASS_R   = 4'd9,
-        ST_RESP       = 4'd10,
-        ST_BYPASS_W   = 4'd11,
-        ST_CLEAN_SCAN = 4'd12
+        ST_WB_RD      = 4'd1,
+        ST_WB_AWW     = 4'd2,
+        ST_WB_B       = 4'd3,
+        ST_MISS_AR    = 4'd4,
+        ST_MISS_R     = 4'd5,
+        ST_BYPASS_AR  = 4'd6,
+        ST_BYPASS_R   = 4'd7,
+        ST_RESP       = 4'd8,
+        ST_BYPASS_W   = 4'd9,
+        ST_CLEAN_SCAN = 4'd10
     } state_e;
 
     typedef enum logic [2:0] {
@@ -181,7 +179,7 @@ module core_dcache #(
     logic [NUM_SETS-1:0] dirty_w1_q;
     logic [NUM_SETS-1:0] lru_q;
 
-    // Synchronous Simple-Dual-Port Block RAMs for tags (256x14 x 2 ways -> 2 RAMB18E1)
+    // Async-read Distributed RAM for tags (256x14 x 2 ways -> enables S0 hit lookahead & 1-cycle store hit)
     logic [TAG_WIDTH-1:0]  tag_ram_w0  [0:NUM_SETS-1];
     logic [TAG_WIDTH-1:0]  tag_ram_w1  [0:NUM_SETS-1];
 
@@ -189,9 +187,7 @@ module core_dcache #(
     logic [DATA_WIDTH-1:0] data_ram_w0 [0:DATA_DEPTH-1];
     logic [DATA_WIDTH-1:0] data_ram_w1 [0:DATA_DEPTH-1];
 
-    // Registered BRAM read outputs
-    logic [TAG_WIDTH-1:0]  tag_r0_q;
-    logic [TAG_WIDTH-1:0]  tag_r1_q;
+    // Registered Data BRAM read outputs
     logic [DATA_WIDTH-1:0] data_r0_q;
     logic [DATA_WIDTH-1:0] data_r1_q;
 
@@ -207,25 +203,17 @@ module core_dcache #(
     logic [DATA_WIDTH-1:0]   w_data_q;
     logic [STRB_WIDTH-1:0]   w_strb_q;
 
-    // Pipelined Store Stage 1 registers (tag compare -> hit write or write-allocate)
-    logic                    st_tag_pend_q;
-    logic [ID_WIDTH-1:0]     st_id_q;
-    logic [ADDR_WIDTH-1:0]   st_addr_q;
-    logic [2:0]              st_prot_q;
-    logic [TAG_WIDTH-1:0]    st_tag_q;
-    logic [INDEX_BITS-1:0]   st_set_q;
+    // Store-miss Write-Allocate payload latches (used during ST_MISS_R merge)
     logic [WORD_BITS-1:0]    st_word_q;
     logic [DATA_WIDTH-1:0]   st_data_q;
     logic [STRB_WIDTH-1:0]   st_strb_q;
-    logic                    st_v0_q;
-    logic                    st_v1_q;
 
-    // Slave B response register (100% FF outputs)
+    // Slave B response register (used for miss/bypass/backpressure)
     logic                    b_valid_q;
     logic [ID_WIDTH-1:0]     b_id_q;
     logic [1:0]              b_resp_q;
 
-    // Slave R response registers (100% FF outputs, zero BRAM-to-output path)
+    // Slave R response registers (used for miss/bypass)
     logic                    r_valid_q;
     logic [ID_WIDTH-1:0]     r_id_q;
     logic [DATA_WIDTH-1:0]   r_data_q;
@@ -241,6 +229,10 @@ module core_dcache #(
     logic                    s1_is_ddr_q;
     logic                    s1_v0_q;
     logic                    s1_v1_q;
+    logic                    s1_hit_w0_q;
+    logic                    s1_hit_w1_q;
+    logic [TAG_WIDTH-1:0]    s1_old_tag0_q;
+    logic [TAG_WIDTH-1:0]    s1_old_tag1_q;
 
     // Miss / refill tracking
     logic                    refill_way_q;
@@ -275,23 +267,22 @@ module core_dcache #(
     // =========================================================================
     // Coherence Status & Busy Export
     // =========================================================================
-    wire                  any_dirty        = (|dirty_w0_q) || (|dirty_w1_q);
-    wire                  ptw_snoop_is_ddr = (ptw_snoop_addr_i[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
-                                              CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
-    wire [INDEX_BITS-1:0] ptw_snoop_set    = ptw_snoop_addr_i[TAG_LSB-1:LINE_BITS];
-    wire                  ptw_snoop_dirty  = ptw_snoop_valid_i && ptw_snoop_is_ddr &&
-                                             (dirty_w0_q[ptw_snoop_set] || dirty_w1_q[ptw_snoop_set]);
+    wire                  any_dirty         = (|dirty_w0_q) || (|dirty_w1_q);
+    wire                  ptw_snoop_is_ddr  = (ptw_snoop_addr_i[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+                                               CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
+    wire [INDEX_BITS-1:0] ptw_snoop_set     = ptw_snoop_addr_i[TAG_LSB-1:LINE_BITS];
+    wire                  ptw_snoop_dirty   = ptw_snoop_valid_i && ptw_snoop_is_ddr &&
+                                              (dirty_w0_q[ptw_snoop_set] || dirty_w1_q[ptw_snoop_set]);
     wire                  clean_all_pending = clean_all_req_i && any_dirty;
 
     // Exported busy signal for PTW / fence / fence.i / sfence.vma
-    assign wbuf_busy_o = aw_pend_q || w_pend_q || st_tag_pend_q ||
+    assign wbuf_busy_o = aw_pend_q || w_pend_q ||
                          ptw_snoop_dirty || clean_all_pending ||
                          (state_q != ST_IDLE);
 
-    // Synchronous BRAM tags -> lookahead disabled cleanly
-    assign dcache_hit_lookahead_o = 1'b0;
-
-    // Registered pending store only (breaks combinational S_AXI_AWVALID/WVALID -> S_AXI_ARREADY & tag_rd_addr)
+    // =========================================================================
+    // Registered Pending Store Decode & Async Tag Lookup (1-Cycle Store Hit)
+    // =========================================================================
     wire                    eff_aw_valid  = aw_pend_q;
     wire [ID_WIDTH-1:0]     eff_aw_id     = aw_id_q;
     wire [ADDR_WIDTH-1:0]   eff_aw_addr   = aw_addr_q;
@@ -311,61 +302,98 @@ module core_dcache #(
     wire store_pair_ready   = aw_pend_q && w_pend_q;
     wire store_is_cacheable = eff_aw_is_ddr && !eff_aw_lock;
 
-    // Stage 1 Load Hit (from synchronous BRAM tag_r0_q / tag_r1_q; feeds internal FFs only)
+    wire                    s0_aw_is_ddr = (S_AXI_AWADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
+                                            CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
+    wire [TAG_WIDTH-1:0]    s0_aw_tag    = S_AXI_AWADDR[CACHE_ADDR_WIDTH-1:TAG_LSB];
+    wire [INDEX_BITS-1:0]   s0_aw_set    = S_AXI_AWADDR[TAG_LSB-1:LINE_BITS];
+    wire [WORD_BITS-1:0]    s0_aw_word   = S_AXI_AWADDR[LINE_BITS-1:BYTE_BITS];
+
+    wire [INDEX_BITS-1:0]   st_tag_set   = aw_pend_q ? eff_aw_set : s0_aw_set;
+    wire [TAG_WIDTH-1:0]    st_tag0_rd   = tag_ram_w0[st_tag_set];
+    wire [TAG_WIDTH-1:0]    st_tag1_rd   = tag_ram_w1[st_tag_set];
+    wire                    st_v0_live   = valid_w0_q[st_tag_set];
+    wire                    st_v1_live   = valid_w1_q[st_tag_set];
+    wire                    st_hit_w0    = st_v0_live && (st_tag0_rd == eff_aw_tag);
+    wire                    st_hit_w1    = st_v1_live && (st_tag1_rd == eff_aw_tag);
+    wire                    st_hit       = st_hit_w0 || st_hit_w1;
+
+    wire                    s0_aw_hit_w0 = s0_aw_is_ddr && !S_AXI_AWLOCK && st_v0_live && (st_tag0_rd == s0_aw_tag);
+    wire                    s0_aw_hit_w1 = s0_aw_is_ddr && !S_AXI_AWLOCK && st_v1_live && (st_tag1_rd == s0_aw_tag);
+    wire                    s0_st_hit    = s0_aw_hit_w0 || s0_aw_hit_w1;
+
+    // Stage 1 Load Hit (registered from S0 async tag compare -> pure FF!)
     wire [TAG_WIDTH-1:0]    s1_tag    = s1_addr_q[CACHE_ADDR_WIDTH-1:TAG_LSB];
     wire [INDEX_BITS-1:0]   s1_set    = s1_addr_q[TAG_LSB-1:LINE_BITS];
     wire [INDEX_BITS-1:0]   bpw_set   = bpw_addr_q[TAG_LSB-1:LINE_BITS];
     wire [WORD_BITS-1:0]    s1_word   = s1_addr_q[LINE_BITS-1:BYTE_BITS];
-    wire                    s1_hit_w0 = s1_is_ddr_q && !s1_lock_q && s1_v0_q && (tag_r0_q == s1_tag);
-    wire                    s1_hit_w1 = s1_is_ddr_q && !s1_lock_q && s1_v1_q && (tag_r1_q == s1_tag);
-    wire                    s1_hit    = s1_hit_w0 || s1_hit_w1;
+    wire                    s1_hit    = s1_hit_w0_q || s1_hit_w1_q;
 
     wire b_slot_free = !b_valid_q || S_AXI_BREADY;
     wire r_slot_free = !r_valid_q || S_AXI_RREADY;
 
-    // Stage 1 Store tag compare (from synchronous BRAM tag_r0_q / tag_r1_q)
-    wire st_hit_w0 = (state_q == ST_IDLE) && st_tag_pend_q && st_v0_q && (tag_r0_q == st_tag_q);
-    wire st_hit_w1 = (state_q == ST_IDLE) && st_tag_pend_q && st_v1_q && (tag_r1_q == st_tag_q);
-    wire st_hit    = st_hit_w0 || st_hit_w1;
+    // Direct 1-cycle S1 Load Hit RVALID
+    wire s1_load_hit_rvalid = (state_q == ST_IDLE) && s1_valid_q && s1_hit && !r_valid_q;
+    wire s1_load_hit_done   = s1_load_hit_rvalid && S_AXI_RREADY;
 
-    // Cacheable store launches in ST_IDLE when no Load S1 / Store S1 / maintenance is active
-    wire launch_cache_store = (state_q == ST_IDLE) && !s1_valid_q && !st_tag_pend_q &&
+    // Cacheable store launches in ST_IDLE when no Load S1 / maintenance is active
+    wire launch_cache_store = (state_q == ST_IDLE) && (!s1_valid_q || s1_load_hit_done) &&
                               !ptw_snoop_dirty && !clean_all_pending &&
                               store_pair_ready && store_is_cacheable && b_slot_free;
 
-    // Bypass/AMO store waits until Load S1, Store S1, and maintenance are idle
-    wire launch_bypass_store = (state_q == ST_IDLE) && !s1_valid_q && !st_tag_pend_q &&
+    // Bypass/AMO store waits until Load S1 and maintenance are idle
+    wire launch_bypass_store = (state_q == ST_IDLE) && !s1_valid_q &&
                                !ptw_snoop_dirty && !clean_all_pending &&
                                store_pair_ready && !store_is_cacheable && b_slot_free;
 
     wire store_launched = launch_cache_store || launch_bypass_store;
 
+    wire st_hit_fire = launch_cache_store && st_hit;
+
     // Slave AW / W ready
     assign S_AXI_AWREADY = !aw_pend_q && (state_q != ST_BYPASS_W);
     assign S_AXI_WREADY  = !w_pend_q  && (state_q != ST_BYPASS_W);
 
-    // Slave B channel (100% FF outputs)
-    assign S_AXI_BVALID = b_valid_q;
-    assign S_AXI_BID    = b_id_q;
-    assign S_AXI_BRESP  = b_resp_q;
+    // Slave B channel (direct 1-cycle BVALID on cacheable store hit, registered for miss/bypass)
+    wire st_hit_bvalid  = st_hit_fire && !b_valid_q;
+    assign S_AXI_BVALID = b_valid_q || st_hit_bvalid;
+    assign S_AXI_BID    = b_valid_q ? b_id_q   : eff_aw_id;
+    assign S_AXI_BRESP  = b_valid_q ? b_resp_q : 2'b00;
 
-    // Stage 0 Load Decode
+    // =========================================================================
+    // Stage 0 Load Decode & Deterministic 1-Cycle Hit Lookahead
+    // =========================================================================
+    wire [TAG_WIDTH-1:0]  s0_tag    = S_AXI_ARADDR[CACHE_ADDR_WIDTH-1:TAG_LSB];
     wire [INDEX_BITS-1:0] s0_set    = S_AXI_ARADDR[TAG_LSB-1:LINE_BITS];
     wire [WORD_BITS-1:0]  s0_word   = S_AXI_ARADDR[LINE_BITS-1:BYTE_BITS];
     wire                  s0_is_ddr = (S_AXI_ARADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
                                        CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
 
-    // Accept Load S0 when ST_IDLE, S1/Store S1 empty, no pending store or coherence clean
-    assign S_AXI_ARREADY = (state_q == ST_IDLE) && !s1_valid_q && !st_tag_pend_q &&
-                           !eff_aw_valid && !eff_w_valid &&
+    wire [TAG_WIDTH-1:0]  s0_tag0_rd = tag_ram_w0[s0_set];
+    wire [TAG_WIDTH-1:0]  s0_tag1_rd = tag_ram_w1[s0_set];
+    wire                  s0_hit_w0  = s0_is_ddr && !S_AXI_ARLOCK && valid_w0_q[s0_set] && (s0_tag0_rd == s0_tag);
+    wire                  s0_hit_w1  = s0_is_ddr && !S_AXI_ARLOCK && valid_w1_q[s0_set] && (s0_tag1_rd == s0_tag);
+
+    // Deterministic 1-cycle load hit lookahead (valid whenever S_AXI_ARREADY && S_AXI_ARVALID)
+    assign dcache_hit_lookahead_o = s0_hit_w0 || s0_hit_w1;
+
+    // Accept Load S0 when ST_IDLE, S1 empty (or retiring hit this cycle), no pending store or clean
+    assign S_AXI_ARREADY = (state_q == ST_IDLE) && (!s1_valid_q || s1_load_hit_done) &&
+                           !r_valid_q && !eff_aw_valid && !eff_w_valid &&
                            !ptw_snoop_dirty && !clean_all_pending;
     wire s0_load_accept  = S_AXI_ARVALID && S_AXI_ARREADY;
+    wire s0_st_hit_fire  = (state_q == ST_IDLE) && (!s1_valid_q || s1_load_hit_done) &&
+                           !s0_load_accept &&
+                           !ptw_snoop_dirty && !clean_all_pending &&
+                           !aw_pend_q && !w_pend_q &&
+                           S_AXI_AWVALID && S_AXI_AWREADY &&
+                           S_AXI_WVALID  && S_AXI_WREADY &&
+                           b_slot_free && s0_st_hit;
 
-    // Slave R channel (100% FF outputs)
-    assign S_AXI_RVALID = r_valid_q;
-    assign S_AXI_RID    = r_id_q;
-    assign S_AXI_RDATA  = r_data_q;
-    assign S_AXI_RRESP  = r_resp_q;
+    // Slave R channel (direct BRAM-register output on 1-cycle load hit)
+    assign S_AXI_RVALID = r_valid_q || s1_load_hit_rvalid;
+    assign S_AXI_RID    = r_valid_q ? r_id_q   : s1_id_q;
+    assign S_AXI_RDATA  = r_valid_q ? r_data_q : (s1_hit_w1_q ? data_r1_q : data_r0_q);
+    assign S_AXI_RRESP  = r_valid_q ? r_resp_q : 2'b00;
     assign S_AXI_RLAST  = 1'b1;
 
     // Master Read channel
@@ -424,14 +452,11 @@ module core_dcache #(
     end
 
     // =========================================================================
-    // Synchronous SDP Block RAMs (Tag & Data, single muxed write port per array)
+    // Tag Distributed RAMs & Synchronous SDP Data Block RAMs
     // =========================================================================
-    wire                            tag_rd_en   = s0_load_accept || launch_cache_store || (state_q == ST_WB_TAG);
-    wire [INDEX_BITS-1:0]           tag_rd_addr = (state_q == ST_WB_TAG) ? wb_set_q :
-                                                  launch_cache_store     ? eff_aw_set : s0_set;
     wire                            refill_tag_we = (state_q == ST_MISS_R) && M_AXI_RVALID && M_AXI_RLAST;
-    wire                            tag_we_w0   = refill_tag_we && !refill_way_q;
-    wire                            tag_we_w1   = refill_tag_we &&  refill_way_q;
+    wire                            tag_we_w0     = refill_tag_we && !refill_way_q;
+    wire                            tag_we_w1     = refill_tag_we &&  refill_way_q;
 
     wire                            wb_data_rd_en = (state_q == ST_WB_RD) && (wb_rd_cnt_q < 3'(LINE_WORDS));
     wire                            data_rd_en    = s0_load_accept || wb_data_rd_en;
@@ -439,30 +464,25 @@ module core_dcache #(
                                                                     {s0_set, s0_word};
 
     wire [INDEX_BITS+WORD_BITS-1:0] refill_waddr  = {s1_set, beat_cnt_q};
-    wire [INDEX_BITS+WORD_BITS-1:0] st_waddr      = {st_set_q, st_word_q};
+    wire [INDEX_BITS+WORD_BITS-1:0] st_waddr      = {eff_aw_set, eff_aw_word};
     wire                            refill_data_we = (state_q == ST_MISS_R) && M_AXI_RVALID;
 
-    wire [INDEX_BITS+WORD_BITS-1:0] data_waddr  = refill_data_we ? refill_waddr       : st_waddr;
-    wire [DATA_WIDTH-1:0]           data_wdata  = refill_data_we ? refill_merged_data : st_data_q;
+    wire [INDEX_BITS+WORD_BITS-1:0] s0_st_waddr = {s0_aw_set, s0_aw_word};
+    wire [INDEX_BITS+WORD_BITS-1:0] data_waddr  = refill_data_we ? refill_waddr :
+                                                  s0_st_hit_fire ? s0_st_waddr  : st_waddr;
+    wire [DATA_WIDTH-1:0]           data_wdata  = refill_data_we ? refill_merged_data :
+                                                  s0_st_hit_fire ? S_AXI_WDATA  : eff_w_data;
     wire [STRB_WIDTH-1:0]           data_we_w0  = (refill_data_we && !refill_way_q) ? {STRB_WIDTH{1'b1}} :
-                                                  (st_hit_w0 ? st_strb_q : '0);
+                                                  (s0_st_hit_fire && s0_aw_hit_w0)  ? S_AXI_WSTRB :
+                                                  ((launch_cache_store && st_hit_w0) ? eff_w_strb : '0);
     wire [STRB_WIDTH-1:0]           data_we_w1  = (refill_data_we &&  refill_way_q) ? {STRB_WIDTH{1'b1}} :
-                                                  (st_hit_w1 ? st_strb_q : '0);
+                                                  (s0_st_hit_fire && s0_aw_hit_w1)  ? S_AXI_WSTRB :
+                                                  ((launch_cache_store && st_hit_w1) ? eff_w_strb : '0);
 
-    // Tag RAM Way 0 (RAMB18E1)
+    // Tag RAM Way 0 & Way 1 (sync write, async read)
     always_ff @(posedge clk) begin
-        if (tag_rd_en) begin
-            tag_r0_q <= tag_ram_w0[tag_rd_addr];
-        end
         if (tag_we_w0) begin
             tag_ram_w0[s1_set] <= s1_tag;
-        end
-    end
-
-    // Tag RAM Way 1 (RAMB18E1)
-    always_ff @(posedge clk) begin
-        if (tag_rd_en) begin
-            tag_r1_q <= tag_ram_w1[tag_rd_addr];
         end
         if (tag_we_w1) begin
             tag_ram_w1[s1_set] <= s1_tag;
@@ -514,17 +534,9 @@ module core_dcache #(
             w_pend_q        <= 1'b0;
             w_data_q        <= '0;
             w_strb_q        <= '0;
-            st_tag_pend_q   <= 1'b0;
-            st_id_q         <= '0;
-            st_addr_q       <= '0;
-            st_prot_q       <= 3'd0;
-            st_tag_q        <= '0;
-            st_set_q        <= '0;
             st_word_q       <= '0;
             st_data_q       <= '0;
             st_strb_q       <= '0;
-            st_v0_q         <= 1'b0;
-            st_v1_q         <= 1'b0;
             b_valid_q       <= 1'b0;
             b_id_q          <= '0;
             b_resp_q        <= 2'b00;
@@ -541,6 +553,10 @@ module core_dcache #(
             s1_is_ddr_q     <= 1'b0;
             s1_v0_q         <= 1'b0;
             s1_v1_q         <= 1'b0;
+            s1_hit_w0_q     <= 1'b0;
+            s1_hit_w1_q     <= 1'b0;
+            s1_old_tag0_q   <= '0;
+            s1_old_tag1_q   <= '0;
             refill_way_q    <= 1'b0;
             miss_is_store_q <= 1'b0;
             beat_cnt_q      <= '0;
@@ -574,7 +590,7 @@ module core_dcache #(
             if (store_launched) begin
                 aw_pend_q <= 1'b0;
                 w_pend_q  <= 1'b0;
-            end else begin
+            end else if (!s0_st_hit_fire) begin
                 if (S_AXI_AWVALID && S_AXI_AWREADY) begin
                     aw_pend_q <= 1'b1;
                     aw_id_q   <= S_AXI_AWID;
@@ -605,17 +621,14 @@ module core_dcache #(
             // -----------------------------------------------------------------
             case (state_q)
                 ST_IDLE: begin
-                    if (s1_valid_q) begin
-                        if (s1_hit) begin
-                            if (r_slot_free) begin
-                                r_valid_q     <= 1'b1;
-                                r_id_q        <= s1_id_q;
-                                r_data_q      <= s1_hit_w1 ? data_r1_q : data_r0_q;
-                                r_resp_q      <= 2'b00;
-                                lru_q[s1_set] <= s1_hit_w0 ? 1'b1 : 1'b0;
-                                s1_valid_q    <= 1'b0;
-                            end
-                        end else if (s1_is_ddr_q && !s1_lock_q) begin
+                    // First handle retiring S1 load hit LRU/valid update
+                    if (s1_load_hit_done) begin
+                        lru_q[s1_set] <= s1_hit_w0_q ? 1'b1 : 1'b0;
+                        s1_valid_q    <= 1'b0;
+                    end
+
+                    if (s1_valid_q && !s1_hit) begin
+                        if (s1_is_ddr_q && !s1_lock_q) begin
                             // Cacheable Load Miss
                             logic victim_way;
                             logic victim_dirty;
@@ -629,7 +642,7 @@ module core_dcache #(
                             if (victim_dirty) begin
                                 wb_set_q    <= s1_set;
                                 wb_way_q    <= victim_way;
-                                wb_tag_q    <= victim_way ? tag_r1_q : tag_r0_q;
+                                wb_tag_q    <= victim_way ? s1_old_tag1_q : s1_old_tag0_q;
                                 wb_rd_cnt_q <= 3'd0;
                                 wb_next_q   <= WB_NEXT_REFILL;
                                 state_q     <= ST_WB_RD;
@@ -640,10 +653,14 @@ module core_dcache #(
                             // Bypass / AMO Load: clean dirty way(s) in set first if locked DDR
                             if (s1_is_ddr_q && s1_lock_q &&
                                 (dirty_w0_q[s1_set] || dirty_w1_q[s1_set])) begin
+                                logic d_way;
+                                d_way     = dirty_w0_q[s1_set] ? 1'b0 : 1'b1;
                                 wb_set_q  <= s1_set;
-                                wb_way_q  <= dirty_w0_q[s1_set] ? 1'b0 : 1'b1;
+                                wb_way_q  <= d_way;
+                                wb_tag_q  <= d_way ? tag_ram_w1[s1_set] : tag_ram_w0[s1_set];
+                                wb_rd_cnt_q <= 3'd0;
                                 wb_next_q <= WB_NEXT_BYPASS_R;
-                                state_q   <= ST_WB_TAG;
+                                state_q   <= ST_WB_RD;
                             end else begin
                                 if (s1_is_ddr_q && s1_lock_q) begin
                                     valid_w0_q[s1_set] <= 1'b0;
@@ -652,52 +669,17 @@ module core_dcache #(
                                 state_q <= ST_BYPASS_AR;
                             end
                         end
-                    end else if (st_tag_pend_q) begin
-                        st_tag_pend_q <= 1'b0;
-                        if (st_hit) begin
-                            // Cacheable Store Hit: data BRAM updated this cycle, set dirty & respond B
-                            if (st_hit_w0) begin
-                                dirty_w0_q[st_set_q] <= 1'b1;
-                                lru_q[st_set_q]      <= 1'b1;
-                            end else begin
-                                dirty_w1_q[st_set_q] <= 1'b1;
-                                lru_q[st_set_q]      <= 1'b0;
-                            end
-                            b_valid_q <= 1'b1;
-                            b_id_q    <= st_id_q;
-                            b_resp_q  <= 2'b00;
-                        end else begin
-                            // Cacheable Store Miss (Write-Allocate)
-                            logic victim_way;
-                            logic victim_dirty;
-                            victim_way   = (!st_v0_q) ? 1'b0 :
-                                           (!st_v1_q) ? 1'b1 : lru_q[st_set_q];
-                            victim_dirty = victim_way ? (st_v1_q && dirty_w1_q[st_set_q]) :
-                                                        (st_v0_q && dirty_w0_q[st_set_q]);
-                            s1_addr_q       <= st_addr_q;
-                            s1_id_q         <= st_id_q;
-                            s1_prot_q       <= st_prot_q;
-                            refill_way_q    <= victim_way;
-                            miss_is_store_q <= 1'b1;
-                            miss_rresp_q    <= 2'b00;
-                            if (victim_dirty) begin
-                                wb_set_q    <= st_set_q;
-                                wb_way_q    <= victim_way;
-                                wb_tag_q    <= victim_way ? tag_r1_q : tag_r0_q;
-                                wb_rd_cnt_q <= 3'd0;
-                                wb_next_q   <= WB_NEXT_REFILL;
-                                state_q     <= ST_WB_RD;
-                            end else begin
-                                state_q     <= ST_MISS_AR;
-                            end
-                        end
-                    end else if (ptw_snoop_dirty) begin
+                    end else if ((!s1_valid_q || s1_load_hit_done) && ptw_snoop_dirty) begin
                         // Sv39 PTW Snoop-Clean: flush dirty way(s) in target set to DDR
-                        wb_set_q  <= ptw_snoop_set;
-                        wb_way_q  <= dirty_w0_q[ptw_snoop_set] ? 1'b0 : 1'b1;
-                        wb_next_q <= WB_NEXT_IDLE;
-                        state_q   <= ST_WB_TAG;
-                    end else if (clean_all_pending) begin
+                        logic d_way;
+                        d_way       = dirty_w0_q[ptw_snoop_set] ? 1'b0 : 1'b1;
+                        wb_set_q    <= ptw_snoop_set;
+                        wb_way_q    <= d_way;
+                        wb_tag_q    <= d_way ? tag_ram_w1[ptw_snoop_set] : tag_ram_w0[ptw_snoop_set];
+                        wb_rd_cnt_q <= 3'd0;
+                        wb_next_q   <= WB_NEXT_IDLE;
+                        state_q     <= ST_WB_RD;
+                    end else if ((!s1_valid_q || s1_load_hit_done) && clean_all_pending) begin
                         // fence.i Clean-All: scan and write back all dirty lines
                         clean_set_q <= '0;
                         state_q     <= ST_CLEAN_SCAN;
@@ -714,65 +696,108 @@ module core_dcache #(
                         bpw_strb_q    <= eff_w_strb;
                         if (eff_aw_is_ddr && eff_aw_lock &&
                             (dirty_w0_q[eff_aw_set] || dirty_w1_q[eff_aw_set])) begin
-                            wb_set_q  <= eff_aw_set;
-                            wb_way_q  <= dirty_w0_q[eff_aw_set] ? 1'b0 : 1'b1;
-                            wb_next_q <= WB_NEXT_BYPASS_W;
-                            state_q   <= ST_WB_TAG;
+                            logic d_way;
+                            d_way       = dirty_w0_q[eff_aw_set] ? 1'b0 : 1'b1;
+                            wb_set_q    <= eff_aw_set;
+                            wb_way_q    <= d_way;
+                            wb_tag_q    <= d_way ? tag_ram_w1[eff_aw_set] : tag_ram_w0[eff_aw_set];
+                            wb_rd_cnt_q <= 3'd0;
+                            wb_next_q   <= WB_NEXT_BYPASS_W;
+                            state_q     <= ST_WB_RD;
                         end else begin
-                            state_q   <= ST_BYPASS_W;
+                            state_q     <= ST_BYPASS_W;
                         end
                     end else if (launch_cache_store) begin
-                        st_tag_pend_q <= 1'b1;
-                        st_id_q       <= eff_aw_id;
-                        st_addr_q     <= eff_aw_addr;
-                        st_prot_q     <= eff_aw_prot;
-                        st_tag_q      <= eff_aw_tag;
-                        st_set_q      <= eff_aw_set;
-                        st_word_q     <= eff_aw_word;
-                        st_data_q     <= eff_w_data;
-                        st_strb_q     <= eff_w_strb;
-                        st_v0_q       <= valid_w0_q[eff_aw_set];
-                        st_v1_q       <= valid_w1_q[eff_aw_set];
+                        if (st_hit) begin
+                            // 1-cycle Cacheable Store Hit: data BRAM updated this cycle
+                            if (st_hit_w0) begin
+                                dirty_w0_q[eff_aw_set] <= 1'b1;
+                                lru_q[eff_aw_set]      <= 1'b1;
+                            end else begin
+                                dirty_w1_q[eff_aw_set] <= 1'b1;
+                                lru_q[eff_aw_set]      <= 1'b0;
+                            end
+                            if (!st_hit_bvalid || !S_AXI_BREADY) begin
+                                b_valid_q <= 1'b1;
+                                b_id_q    <= eff_aw_id;
+                                b_resp_q  <= 2'b00;
+                            end
+                        end else begin
+                            // Cacheable Store Miss (Write-Allocate)
+                            logic victim_way;
+                            logic victim_dirty;
+                            victim_way   = (!st_v0_live) ? 1'b0 :
+                                           (!st_v1_live) ? 1'b1 : lru_q[eff_aw_set];
+                            victim_dirty = victim_way ? (st_v1_live && dirty_w1_q[eff_aw_set]) :
+                                                        (st_v0_live && dirty_w0_q[eff_aw_set]);
+                            s1_addr_q       <= eff_aw_addr;
+                            s1_id_q         <= eff_aw_id;
+                            s1_prot_q       <= eff_aw_prot;
+                            st_word_q       <= eff_aw_word;
+                            st_data_q       <= eff_w_data;
+                            st_strb_q       <= eff_w_strb;
+                            refill_way_q    <= victim_way;
+                            miss_is_store_q <= 1'b1;
+                            miss_rresp_q    <= 2'b00;
+                            if (victim_dirty) begin
+                                wb_set_q    <= eff_aw_set;
+                                wb_way_q    <= victim_way;
+                                wb_tag_q    <= victim_way ? st_tag1_rd : st_tag0_rd;
+                                wb_rd_cnt_q <= 3'd0;
+                                wb_next_q   <= WB_NEXT_REFILL;
+                                state_q     <= ST_WB_RD;
+                            end else begin
+                                state_q     <= ST_MISS_AR;
+                            end
+                        end
                     end else if (s0_load_accept) begin
-                        s1_valid_q  <= 1'b1;
-                        s1_addr_q   <= S_AXI_ARADDR;
-                        s1_id_q     <= S_AXI_ARID;
-                        s1_size_q   <= S_AXI_ARSIZE;
-                        s1_lock_q   <= S_AXI_ARLOCK;
-                        s1_prot_q   <= S_AXI_ARPROT;
-                        s1_is_ddr_q <= s0_is_ddr;
-                        s1_v0_q     <= valid_w0_q[s0_set];
-                        s1_v1_q     <= valid_w1_q[s0_set];
+                        s1_valid_q    <= 1'b1;
+                        s1_addr_q     <= S_AXI_ARADDR;
+                        s1_id_q       <= S_AXI_ARID;
+                        s1_size_q     <= S_AXI_ARSIZE;
+                        s1_lock_q     <= S_AXI_ARLOCK;
+                        s1_prot_q     <= S_AXI_ARPROT;
+                        s1_is_ddr_q   <= s0_is_ddr;
+                        s1_v0_q       <= valid_w0_q[s0_set];
+                        s1_v1_q       <= valid_w1_q[s0_set];
+                        s1_hit_w0_q   <= s0_hit_w0;
+                        s1_hit_w1_q   <= s0_hit_w1;
+                        s1_old_tag0_q <= s0_tag0_rd;
+                        s1_old_tag1_q <= s0_tag1_rd;
+                    end else if (s0_st_hit_fire) begin
+                        if (s0_aw_hit_w0) begin
+                            dirty_w0_q[s0_aw_set] <= 1'b1;
+                            lru_q[s0_aw_set]      <= 1'b1;
+                        end else begin
+                            dirty_w1_q[s0_aw_set] <= 1'b1;
+                            lru_q[s0_aw_set]      <= 1'b0;
+                        end
+                        b_valid_q <= 1'b1;
+                        b_id_q    <= S_AXI_AWID;
+                        b_resp_q  <= 2'b00;
                     end
                 end
 
                 ST_CLEAN_SCAN: begin
                     if (dirty_w0_q[clean_set_q]) begin
-                        wb_set_q  <= clean_set_q;
-                        wb_way_q  <= 1'b0;
-                        wb_next_q <= WB_NEXT_CLEAN_ALL;
-                        state_q   <= ST_WB_TAG;
+                        wb_set_q    <= clean_set_q;
+                        wb_way_q    <= 1'b0;
+                        wb_tag_q    <= tag_ram_w0[clean_set_q];
+                        wb_rd_cnt_q <= 3'd0;
+                        wb_next_q   <= WB_NEXT_CLEAN_ALL;
+                        state_q     <= ST_WB_RD;
                     end else if (dirty_w1_q[clean_set_q]) begin
-                        wb_set_q  <= clean_set_q;
-                        wb_way_q  <= 1'b1;
-                        wb_next_q <= WB_NEXT_CLEAN_ALL;
-                        state_q   <= ST_WB_TAG;
+                        wb_set_q    <= clean_set_q;
+                        wb_way_q    <= 1'b1;
+                        wb_tag_q    <= tag_ram_w1[clean_set_q];
+                        wb_rd_cnt_q <= 3'd0;
+                        wb_next_q   <= WB_NEXT_CLEAN_ALL;
+                        state_q     <= ST_WB_RD;
                     end else if (clean_set_q == INDEX_BITS'(NUM_SETS - 1)) begin
                         state_q <= ST_IDLE;
                     end else begin
                         clean_set_q <= clean_set_q + 1'b1;
                     end
-                end
-
-                ST_WB_TAG: begin
-                    // Tag BRAM read issued this cycle -> capture in ST_WB_TAG_CAP
-                    state_q <= ST_WB_TAG_CAP;
-                end
-
-                ST_WB_TAG_CAP: begin
-                    wb_tag_q    <= wb_way_q ? tag_r1_q : tag_r0_q;
-                    wb_rd_cnt_q <= 3'd0;
-                    state_q     <= ST_WB_RD;
                 end
 
                 ST_WB_RD: begin
@@ -828,8 +853,10 @@ module core_dcache #(
                             end
                             WB_NEXT_BYPASS_R: begin
                                 if (other_dirty) begin
-                                    wb_way_q <= ~wb_way_q;
-                                    state_q  <= ST_WB_TAG;
+                                    wb_way_q    <= ~wb_way_q;
+                                    wb_tag_q    <= (~wb_way_q) ? tag_ram_w1[wb_set_q] : tag_ram_w0[wb_set_q];
+                                    wb_rd_cnt_q <= 3'd0;
+                                    state_q     <= ST_WB_RD;
                                 end else begin
                                     valid_w0_q[wb_set_q] <= 1'b0;
                                     valid_w1_q[wb_set_q] <= 1'b0;
@@ -838,8 +865,10 @@ module core_dcache #(
                             end
                             WB_NEXT_BYPASS_W: begin
                                 if (other_dirty) begin
-                                    wb_way_q <= ~wb_way_q;
-                                    state_q  <= ST_WB_TAG;
+                                    wb_way_q    <= ~wb_way_q;
+                                    wb_tag_q    <= (~wb_way_q) ? tag_ram_w1[wb_set_q] : tag_ram_w0[wb_set_q];
+                                    wb_rd_cnt_q <= 3'd0;
+                                    state_q     <= ST_WB_RD;
                                 end else begin
                                     state_q <= ST_BYPASS_W;
                                 end

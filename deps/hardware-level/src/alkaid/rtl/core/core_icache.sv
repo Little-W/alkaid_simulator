@@ -125,11 +125,7 @@ module core_icache #(
     logic [DATA_WIDTH-1:0]   data_r0_q;
     logic [DATA_WIDTH-1:0]   data_r1_q;
 
-    // Stage 2 registered AXI R-channel output slice (breaks BRAM -> IFU/SBPU critical path)
-    logic                    r_valid_q;
-    logic [ID_WIDTH-1:0]     r_id_q;
-    logic [DATA_WIDTH-1:0]   r_data_q;
-    logic [1:0]              r_resp_q;
+    // 1-cycle BRAM hit output (eliminates S2 extra latency so 2-entry IFU FIFO sustains 1.0 beat/cycle)
 
     // Miss / refill tracking
     logic                    refill_way_q;
@@ -146,8 +142,8 @@ module core_icache #(
     wire                  s1_hit_w1 = s1_is_ddr_q && s1_v1_q && (tag_r1_q == s1_tag);
     wire                  s1_hit    = s1_hit_w0 || s1_hit_w1;
 
-    wire s2_can_accept  = !r_valid_q || S_AXI_RREADY;
-    wire s1_hit_advance = (state_q == ST_IDLE) && s1_valid_q && s1_hit && s2_can_accept;
+    wire s1_hit_valid   = (state_q == ST_IDLE) && s1_valid_q && s1_hit;
+    wire s1_hit_advance = s1_hit_valid && S_AXI_RREADY;
     wire s1_can_accept  = (state_q == ST_IDLE) && (!s1_valid_q || s1_hit_advance);
 
     // Purely registered ARREADY: independent of BRAM hit, S_AXI_RREADY, S_AXI_ARVALID, and invalidate_i
@@ -164,11 +160,11 @@ module core_icache #(
     wire                   s0_launch_ddr  = (s0_launch_addr[ADDR_WIDTH-1:CACHE_ADDR_WIDTH] ==
                                              CACHE_BASE_ADDR[ADDR_WIDTH-1:CACHE_ADDR_WIDTH]);
 
-    // Purely registered Slave R channel outputs
-    assign S_AXI_RVALID = r_valid_q;
-    assign S_AXI_RID    = r_id_q;
-    assign S_AXI_RDATA  = r_data_q;
-    assign S_AXI_RRESP  = r_resp_q;
+    // Direct 1-cycle BRAM-register Slave R channel outputs on hit, registered miss_rdata_q on ST_RESP
+    assign S_AXI_RVALID = s1_hit_valid || (state_q == ST_RESP);
+    assign S_AXI_RID    = s1_id_q;
+    assign S_AXI_RDATA  = s1_hit_valid ? (s1_hit_w1 ? data_r1_q : data_r0_q) : miss_rdata_q;
+    assign S_AXI_RRESP  = s1_hit_valid ? 2'b00 : miss_rresp_q;
     assign S_AXI_RLAST  = 1'b1;
 
     // Master AR / R channel
@@ -233,10 +229,7 @@ module core_icache #(
             s1_is_ddr_q         <= 1'b0;
             s1_v0_q             <= 1'b0;
             s1_v1_q             <= 1'b0;
-            r_valid_q           <= 1'b0;
-            r_id_q              <= '0;
-            r_data_q            <= '0;
-            r_resp_q            <= 2'b00;
+
             refill_way_q        <= 1'b0;
             beat_cnt_q          <= '0;
             miss_rdata_q        <= '0;
@@ -252,20 +245,7 @@ module core_icache #(
                 end
             end
 
-            // Stage 2 R-channel output register update (independent of miss FSM)
-            if (s1_hit_advance) begin
-                r_valid_q <= 1'b1;
-                r_id_q    <= s1_id_q;
-                r_data_q  <= s1_hit_w1 ? data_r1_q : data_r0_q;
-                r_resp_q  <= 2'b00;
-            end else if ((state_q == ST_RESP) && s2_can_accept) begin
-                r_valid_q <= 1'b1;
-                r_id_q    <= s1_id_q;
-                r_data_q  <= miss_rdata_q;
-                r_resp_q  <= miss_rresp_q;
-            end else if (r_valid_q && S_AXI_RREADY) begin
-                r_valid_q <= 1'b0;
-            end
+
 
             case (state_q)
                 ST_IDLE: begin
@@ -360,7 +340,7 @@ module core_icache #(
                 end
 
                 ST_RESP: begin
-                    if (s2_can_accept) begin
+                    if (S_AXI_RREADY) begin
                         s1_valid_q <= 1'b0;
                         state_q    <= ST_IDLE;
                     end
