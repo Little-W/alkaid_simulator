@@ -398,9 +398,9 @@ int main(int argc, char** argv) {
                 st.kind = r->p8_core_top__DOT__u_ex1_cluster__DOT__btb_upd_is_cond_q ? 0 :
                           (r->p8_core_top__DOT__u_ex1_cluster__DOT__btb_upd_is_jal_q ? 1 : 2);
             }
-            if (r->p8_core_top__DOT__br_mispred_fire) prof_br_mispred++;
+            if (r->p8_core_top__DOT__u_commit_wb__DOT__br_rollback_fire) prof_br_mispred++;
             if (r->p8_core_top__DOT__u_ex1_cluster__DOT__agu1_bank_replay_q) prof_bank_rpl++;
-            if (r->p8_core_top__DOT__u_commit_wb__DOT__count_q == 24) prof_rob_full++;
+            if (r->p8_core_top__DOT__u_commit_wb__DOT__count_q == 32) prof_rob_full++;
             if (!(r->p8_core_top__DOT__icq_i_alu_ready & 1)) prof_alu0_nr++;
             if (!(r->p8_core_top__DOT__icq_i_alu_ready & 2)) prof_alu1_nr++;
             // if (!r->p8_core_top__DOT__icq_i_muldiv_ready) prof_md_nr++;

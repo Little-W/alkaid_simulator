@@ -1014,7 +1014,9 @@ module p8_decoder_lane #(
         || (dec_alu_op == p8_pkg::ALU_SLT)
         || (dec_alu_op == p8_pkg::ALU_SLTU);
 
-    assign o_is_zero_mv     = ok_to_exec && (!z_match) && (is_mv_addi || is_mv_add_r2 || is_mv_add_r1);
+    logic slot_ok_fast;
+    assign slot_ok_fast     = i_slot.valid && (!i_slot.exc_valid);
+    assign o_is_zero_mv     = slot_ok_fast && (is_mv_addi || is_mv_add_r2 || is_mv_add_r1);
     assign o_is_late_alu_ok = ok_to_exec && (!z_match) && (dec_fu == p8_pkg::FU_ALU) && is_late_alu_op;
 
 endmodule

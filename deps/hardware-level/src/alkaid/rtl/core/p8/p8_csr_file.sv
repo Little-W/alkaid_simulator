@@ -222,6 +222,10 @@ module p8_csr_file #(
     logic               mip_stip_q;
     logic               mip_seip_sw_q;
 
+    // Registered interrupt outputs (1-cycle pipeline cut from cur_priv_q / mstatus)
+    logic               irq_valid_q;
+    logic [3:0]         irq_cause_q;
+
     // 64-bit hardware performance counters + registered low-half wrap flags
     logic [63:0]        mcycle_q;
     logic               mcycle_lo_max_q;
@@ -243,6 +247,8 @@ module p8_csr_file #(
     logic               m_irq_global_en;
     logic               s_irq_global_en;
     logic [11:0]        irq_active;
+    logic               irq_valid_c;
+    logic [3:0]         irq_cause_c;
 
     logic               unused_signals;
     assign unused_signals = (^i_csr_raddr)
@@ -393,32 +399,32 @@ module p8_csr_file #(
     assign irq_active      = (|m_irq_pending) ? m_irq_pending : s_irq_pending;
 
     always_comb begin
-        o_irq_valid = 1'b0;
-        o_irq_cause = 4'd0;
+        irq_valid_c = 1'b0;
+        irq_cause_c = 4'd0;
 
         if (irq_active[11]) begin
-            o_irq_valid = 1'b1;
-            o_irq_cause = p_irq_mei;
+            irq_valid_c = 1'b1;
+            irq_cause_c = p_irq_mei;
         end
         else if (irq_active[3]) begin
-            o_irq_valid = 1'b1;
-            o_irq_cause = p_irq_msi;
+            irq_valid_c = 1'b1;
+            irq_cause_c = p_irq_msi;
         end
         else if (irq_active[7]) begin
-            o_irq_valid = 1'b1;
-            o_irq_cause = p_irq_mti;
+            irq_valid_c = 1'b1;
+            irq_cause_c = p_irq_mti;
         end
         else if (irq_active[9]) begin
-            o_irq_valid = 1'b1;
-            o_irq_cause = p_irq_sei;
+            irq_valid_c = 1'b1;
+            irq_cause_c = p_irq_sei;
         end
         else if (irq_active[1]) begin
-            o_irq_valid = 1'b1;
-            o_irq_cause = p_irq_ssi;
+            irq_valid_c = 1'b1;
+            irq_cause_c = p_irq_ssi;
         end
         else if (irq_active[5]) begin
-            o_irq_valid = 1'b1;
-            o_irq_cause = p_irq_sti;
+            irq_valid_c = 1'b1;
+            irq_cause_c = p_irq_sti;
         end
     end
 
@@ -441,7 +447,7 @@ module p8_csr_file #(
         end
     end
 
-    assign trap_deleg_s = P_ENABLE_SUPERVISOR && (cur_priv_q != p_priv_m) && trap_deleg_mask_hit;
+    assign trap_deleg_s = P_ENABLE_SUPERVISOR && priv_not_m_rep_q[0] && trap_deleg_mask_hit;
 
     genvar g_tb;
     generate
@@ -836,6 +842,9 @@ module p8_csr_file #(
             mip_stip_q      <= 1'b0;
             mip_seip_sw_q   <= 1'b0;
 
+            irq_valid_q     <= 1'b0;
+            irq_cause_q     <= 4'd0;
+
             mcycle_q            <= 64'd0;
             mcycle_lo_max_q     <= 1'b0;
             minstret_q          <= 64'd0;
@@ -849,6 +858,16 @@ module p8_csr_file #(
             minstret_lo_top30_q <= (&minstret_lo_nxt[31:2]);
 
             priv_valid_rep_q <= {p_csr_wr_banks{(cur_priv_q != 2'b10)}};
+
+            // Suppress irq_valid_q for 1 cycle on trap/ret/CSR-write to avoid stale requests
+            if (i_trap_valid || i_sys_mret || i_sys_sret || i_csr_we) begin
+                irq_valid_q <= 1'b0;
+                irq_cause_q <= 4'd0;
+            end
+            else begin
+                irq_valid_q <= irq_valid_c;
+                irq_cause_q <= irq_cause_c;
+            end
 
             // Update replicated priv_not_m_rep_q in parallel with cur_priv_q
             if (i_trap_valid) begin
@@ -1123,6 +1142,9 @@ module p8_csr_file #(
     assign o_scounteren    = scounteren_q;
     assign o_csr_seip_sw   = mip_seip_sw_q;
     assign o_satp          = (P_ENABLE_SUPERVISOR && p_enable_mmu) ? satp_q : {P_XLEN{1'b0}};
+
+    assign o_irq_valid     = irq_valid_q;
+    assign o_irq_cause     = irq_cause_q;
 
     assign o_mret_pc       = mepc_q;
     assign o_sret_pc       = sepc_q;

@@ -389,7 +389,7 @@ module p8_if1_if2 #(
         end
     endgenerate
 
-    assign eff_pc = pc_q;
+    assign eff_pc = i_redirect_valid ? i_redirect_pc : pc_q;
     assign seq_next_pc = {pc_line_plus1, 4'b0000};
 
     // ------------------------------------------------------------------------
@@ -454,6 +454,9 @@ module p8_if1_if2 #(
     logic                   straddle_is_jal_q;
     logic [15:0]            straddle_lo_q;
     logic [P_XLEN-1:0]      straddle_pc_q;
+    logic [P_GHR_BITS-1:0]  straddle_ghr_q;
+    logic [p_ras_ptr_w-1:0] straddle_ras_tos_q;
+    logic [P_TAGE_META_W-1:0] straddle_tage_meta_q;
 
     // 1-cycle registered Align static JAL/C.J redirect (isolates Align from IF1/IF2/BPU/L1I)
     logic                   align_redir_valid_q;
@@ -591,7 +594,9 @@ module p8_if1_if2 #(
         end
     endgenerate
 
-    assign if1_req_valid      = !i_redirect_valid && !align_redir_valid_q && !s2_ovr_for_if2 && i_itlb_req_ready;
+    assign if1_req_valid      = i_redirect_valid
+        ? (!i_fence_i && i_itlb_req_ready)
+        : (!align_redir_valid_q && !s2_ovr_for_if2 && i_itlb_req_ready);
     assign if1_fire           = if1_req_valid && icache_o_if1_ready;
 
     assign eff_pred_taken     = bpu_hold_valid_rep_q[8] ? (s2_valid_for_hold_rep[8] ? bpu_s2_take             : bpu_hold_taken_q)     : bpu_take;
@@ -1182,65 +1187,6 @@ module p8_if1_if2 #(
             logic        unused_rd_co;
             logic [31:0] raw_inst_k;
             logic        is_rvc_k;
-            logic [15:0] c_inst;
-            logic [31:0] decomp_inst_k;
-            logic [31:0] final_inst_k;
-
-            // RV64C fields
-            logic [1:0]  op;
-            logic [2:0]  funct3;
-            logic [4:0]  rd;
-            logic [4:0]  rs1;
-            logic [4:0]  rs2;
-            logic [4:0]  rd_p;
-            logic [4:0]  rs1_p;
-            logic [4:0]  rs2_p;
-
-            logic [11:0] imm_addi;
-            logic [11:0] imm_addi4spn;
-            logic [11:0] imm_addi16sp;
-            logic [19:0] imm_lui;
-            logic [11:0] imm_lw;
-            logic [11:0] imm_ld;
-            logic [11:0] imm_lwsp;
-            logic [11:0] imm_ldsp;
-            logic [11:0] imm_swsp;
-            logic [11:0] imm_sdsp;
-            logic [20:1] imm_j;
-            logic [12:1] imm_b;
-            logic [11:0] shamt;
-
-            logic        addi4spn_nz;
-            logic        rd_nz;
-            logic        rd_is_sp;
-            logic        rs2_z;
-            logic        rs1_nz;
-            logic        v_q0_lo;
-            logic        v_q0_hi;
-            logic        v_q1_lo;
-            logic        v_q1_hi;
-            logic        v_q2_lo;
-            logic        v_q2_hi;
-            logic        v_lo_half;
-            logic        v_hi_half;
-            logic        rvc_valid;
-
-            logic [31:0] q0_lo;
-            logic [31:0] q0_hi;
-            logic [31:0] q1_ar_lo;
-            logic [31:0] q1_ar_hi;
-            logic [31:0] inst_q1_arith_r;
-            logic [31:0] inst_q1_arith;
-            logic [31:0] q1_lo;
-            logic [31:0] q1_hi;
-            logic [31:0] q2_m_lo;
-            logic [31:0] q2_m_hi;
-            logic [31:0] inst_q2_misc;
-            logic [31:0] q2_lo;
-            logic [31:0] q2_hi;
-            logic [31:0] inst_lo_half;
-            logic [31:0] inst_hi_half;
-            logic [31:0] inst_raw;
 
             assign unused_rd_co              = 1'b0;
             assign rd_idx[k]                 = fb_rd_idx_meta_q[k];
@@ -1261,119 +1207,13 @@ module p8_if1_if2 #(
             end
 
             assign is_rvc_k         = fb_is_rvc_q[fb_rd_idx_inst_q[k]];
-            assign c_inst           = raw_inst_k[15:0];
-
-            assign op     = c_inst[1:0];
-            assign funct3 = c_inst[15:13];
-            assign rd     = c_inst[11:7];
-            assign rs1    = c_inst[11:7];
-            assign rs2    = c_inst[6:2];
-            assign rd_p   = {2'b01, c_inst[4:2]};
-            assign rs1_p  = {2'b01, c_inst[9:7]};
-            assign rs2_p  = {2'b01, c_inst[4:2]};
-
-            assign imm_addi     = {{6{c_inst[12]}}, c_inst[12], c_inst[6:2]};
-            assign imm_addi4spn = {2'b00, c_inst[10:7], c_inst[12:11], c_inst[5], c_inst[6], 2'b00};
-            assign imm_addi16sp = {{3{c_inst[12]}}, c_inst[4:3], c_inst[5], c_inst[2], c_inst[6], 4'b0000};
-            assign imm_lui      = {{14{c_inst[12]}}, c_inst[12], c_inst[6:2]};
-            assign imm_lw       = {5'b00000, c_inst[5], c_inst[12:10], c_inst[6], 2'b00};
-            assign imm_ld       = {4'b0000, c_inst[6:5], c_inst[12:10], 3'b000};
-            assign imm_lwsp     = {4'b0000, c_inst[3:2], c_inst[12], c_inst[6:4], 2'b00};
-            assign imm_ldsp     = {3'b000, c_inst[4:2], c_inst[12], c_inst[6:5], 3'b000};
-            assign imm_swsp     = {4'b0000, c_inst[8:7], c_inst[12:9], 2'b00};
-            assign imm_sdsp     = {3'b000, c_inst[9:7], c_inst[12:10], 3'b000};
-            assign imm_j        = {{9{c_inst[12]}}, c_inst[12], c_inst[8], c_inst[10:9], c_inst[6],
-                                   c_inst[7], c_inst[2], c_inst[11], c_inst[5:3]};
-            assign imm_b        = {{4{c_inst[12]}}, c_inst[12], c_inst[6:5], c_inst[2],
-                                   c_inst[11:10], c_inst[4:3]};
-            assign shamt        = {6'b000000, c_inst[12], c_inst[6:2]};
-
-            assign addi4spn_nz = (c_inst[12:5] != 8'b0);
-            assign rd_nz       = (rd != 5'd0);
-            assign rd_is_sp    = (rd == 5'd2);
-            assign rs2_z       = (rs2 == 5'd0);
-            assign rs1_nz      = (rs1 != 5'd0);
-
-            assign v_q0_lo = (funct3[1:0] == 2'b00) ? addi4spn_nz :
-                             (funct3[1:0] == 2'b10) ? 1'b1 :
-                             (funct3[1:0] == 2'b11) ? (P_XLEN == 64) :
-                                                      1'b0;
-            assign v_q0_hi = (funct3[1:0] == 2'b10) || ((funct3[1:0] == 2'b11) && (P_XLEN == 64));
-            assign v_q1_lo = (funct3[1:0] != 2'b11) || rd_nz;
-            assign v_q1_hi = (P_XLEN == 64)
-                ? !((funct3[1:0] == 2'b00) && (c_inst[11:10] == 2'b11) && c_inst[12] && c_inst[6])
-                : !((funct3[1:0] == 2'b00) && c_inst[12] && (c_inst[11:10] != 2'b10));
-            assign v_q2_lo = (funct3[1:0] == 2'b00) ? ((P_XLEN == 64) || !c_inst[12]) :
-                             (funct3[1:0] == 2'b10) ? rd_nz :
-                             (funct3[1:0] == 2'b11) ? ((P_XLEN == 64) && rd_nz) :
-                                                      1'b0;
-            assign v_q2_hi = (funct3[1:0] == 2'b00) ? (c_inst[12] || !rs2_z || rs1_nz) :
-                             (funct3[1:0] == 2'b10) ? 1'b1 :
-                             (funct3[1:0] == 2'b11) ? (P_XLEN == 64) :
-                                                      1'b0;
-
-            assign v_lo_half = op[1] ? (op[0] ? 1'b0 : v_q2_lo) : (op[0] ? v_q1_lo : v_q0_lo);
-            assign v_hi_half = op[1] ? (op[0] ? 1'b0 : v_q2_hi) : (op[0] ? v_q1_hi : v_q0_hi);
-            assign rvc_valid = funct3[2] ? v_hi_half : v_lo_half;
-
-            assign q0_lo = funct3[1] ? (funct3[0] ? enc_i(imm_ld, rs1_p, 3'b011, rd_p, 7'b0000011)
-                                                  : enc_i(imm_lw, rs1_p, 3'b010, rd_p, 7'b0000011))
-                                     : enc_i(imm_addi4spn, 5'd2, 3'b000, rd_p, 7'b0010011);
-            assign q0_hi = funct3[0] ? enc_s(imm_ld, rs2_p, rs1_p, 3'b011)
-                                     : enc_s(imm_lw, rs2_p, rs1_p, 3'b010);
-
-            assign q1_ar_lo = mux4(c_inst[6:5],
-                                   enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0110011),
-                                   enc_r(7'b0000000, rs2_p, rs1_p, 3'b100, rs1_p, 7'b0110011),
-                                   enc_r(7'b0000000, rs2_p, rs1_p, 3'b110, rs1_p, 7'b0110011),
-                                   enc_r(7'b0000000, rs2_p, rs1_p, 3'b111, rs1_p, 7'b0110011));
-            assign q1_ar_hi = c_inst[5] ? enc_r(7'b0000000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011)
-                                        : enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011);
-            assign inst_q1_arith_r = c_inst[12] ? q1_ar_hi : q1_ar_lo;
-            assign inst_q1_arith   = mux4(c_inst[11:10],
-                                          enc_i({6'b000000, c_inst[12], c_inst[6:2]}, rs1_p, 3'b101, rs1_p, 7'b0010011),
-                                          enc_i({6'b010000, c_inst[12], c_inst[6:2]}, rs1_p, 3'b101, rs1_p, 7'b0010011),
-                                          enc_i(imm_addi, rs1_p, 3'b111, rs1_p, 7'b0010011),
-                                          inst_q1_arith_r);
-
-            assign q1_lo = mux4(funct3[1:0],
-                                enc_i(imm_addi, rs1, 3'b000, rd, 7'b0010011),
-                                (P_XLEN == 32) ? enc_j(imm_j, 5'd1)
-                                               : enc_i(imm_addi, rs1, 3'b000, rd, 7'b0011011),
-                                enc_i(imm_addi, 5'd0, 3'b000, rd, 7'b0010011),
-                                rd_is_sp ? enc_i(imm_addi16sp, 5'd2, 3'b000, 5'd2, 7'b0010011)
-                                         : enc_u(imm_lui, rd, 7'b0110111));
-            assign q1_hi = mux4(funct3[1:0],
-                                inst_q1_arith,
-                                enc_j(imm_j, 5'd0),
-                                enc_b(imm_b, 5'd0, rs1_p, 3'b000),
-                                enc_b(imm_b, 5'd0, rs1_p, 3'b001));
-
-            assign q2_m_lo = rs2_z ? enc_i(12'b0, rs1, 3'b000, 5'd0, 7'b1100111)
-                                   : enc_r(7'b0000000, rs2, 5'd0, 3'b000, rd, 7'b0110011);
-            assign q2_m_hi = rs2_z ? (rs1_nz ? enc_i(12'b0, rs1, 3'b000, 5'd1, 7'b1100111) : p_inst_ebreak)
-                                   : enc_r(7'b0000000, rs2, rd, 3'b000, rd, 7'b0110011);
-            assign inst_q2_misc = c_inst[12] ? q2_m_hi : q2_m_lo;
-
-            assign q2_lo = funct3[1] ? (funct3[0] ? enc_i(imm_ldsp, 5'd2, 3'b011, rd, 7'b0000011)
-                                                  : enc_i(imm_lwsp, 5'd2, 3'b010, rd, 7'b0000011))
-                                     : enc_i(shamt, rs1, 3'b001, rd, 7'b0010011);
-            assign q2_hi = funct3[1] ? (funct3[0] ? enc_s(imm_sdsp, rs2, 5'd2, 3'b011)
-                                                  : enc_s(imm_swsp, rs2, 5'd2, 3'b010))
-                                     : inst_q2_misc;
-
-            assign inst_lo_half  = mux4(op, q0_lo, q1_lo, q2_lo, p_inst_none);
-            assign inst_hi_half  = mux4(op, q0_hi, q1_hi, q2_hi, p_inst_none);
-            assign inst_raw      = funct3[2] ? inst_hi_half : inst_lo_half;
-            assign decomp_inst_k = rvc_valid ? inst_raw : p_inst_none;
-            assign final_inst_k  = is_rvc_k ? decomp_inst_k : raw_inst_k;
 
             assign o_fb_valid[k]                                   = fb_slot_valid[k];
             assign o_fb_pc[k*P_XLEN +: 32]                         = fb_pc_q[fb_rd_idx_pc_lo_q[k]][31:0];
             if (P_XLEN > 32) begin : g_fb_pc_hi
                 assign o_fb_pc[k*P_XLEN+32 +: (P_XLEN-32)]         = fb_pc_q[fb_rd_idx_pc_hi_q[k]][P_XLEN-1:32];
             end
-            assign o_fb_inst[k*32 +: 32]                           = final_inst_k;
+            assign o_fb_inst[k*32 +: 32]                           = raw_inst_k;
             assign o_fb_is_rvc[k]                                  = is_rvc_k;
             assign o_fb_pred_taken[k]                              = fb_pred_taken_q[fb_rd_idx_meta_q[k]];
             for (genvar s = 0; s < p_xlen_slices; s = s + 1) begin : g_fb_tgt_byp
@@ -1496,8 +1336,8 @@ module p8_if1_if2 #(
             // IF1 PC update: direct registered pc_q & dedicated pc_bpu_q (isolates BPU L0 decoder fanout)
             for (int b = 0; b < p_xlen_slices; b = b + 1) begin
                 if (i_redirect_valid) begin
-                    pc_q[b*16 +: 16]     <= i_redirect_pc[b*16 +: 16];
-                    pc_bpu_q[b*16 +: 16] <= i_redirect_pc[b*16 +: 16];
+                    pc_q[b*16 +: 16]     <= if1_fire ? seq_next_pc[b*16 +: 16] : i_redirect_pc[b*16 +: 16];
+                    pc_bpu_q[b*16 +: 16] <= if1_fire ? seq_next_pc[b*16 +: 16] : i_redirect_pc[b*16 +: 16];
                 end
                 else if (align_redir_valid_pc_q[b]) begin
                     pc_q[b*16 +: 16]     <= align_redir_target[b*16 +: 16];
@@ -1523,7 +1363,7 @@ module p8_if1_if2 #(
                 bpu_hold_straddle_q        <= 1'b0;
                 straddle_redir_valid_q     <= 1'b0;
                 straddle_redir_valid_tgt_q <= 4'b0000;
-                if2_valid_q                <= 1'b0;
+                if2_valid_q                <= if1_fire;
                 if2_hold_valid_q           <= 1'b0;
                 if2_hold_en_q              <= 8'd0;
                 align_valid_q          <= 1'b0;
@@ -1773,7 +1613,7 @@ module p8_if1_if2 #(
         end
         for (int s = 0; s < p_xlen_slices; s = s + 1) begin
             if (!align_busy_if2_q[4 + s]) begin
-                if2_pred_target_q[s*16 +: 16] <= straddle_redir_valid_tgt_q[s]
+                if2_pred_target_q[s*16 +: 16] <= (!i_redirect_valid && straddle_redir_valid_tgt_q[s])
                     ? straddle_redir_target_q[s*16 +: 16]
                     : eff_pred_target[s*16 +: 16];
             end
@@ -1782,8 +1622,8 @@ module p8_if1_if2 #(
             end
         end
         if (!align_busy_if2_q[8]) begin
-            if2_pred_taken_q     <= straddle_redir_valid_q ? 1'b1 : eff_pred_taken;
-            if2_pred_br_offset_q <= straddle_redir_valid_q ? 3'd0 : eff_pred_br_offset;
+            if2_pred_taken_q     <= i_redirect_valid ? 1'b0 : (straddle_redir_valid_q ? 1'b1 : eff_pred_taken);
+            if2_pred_br_offset_q <= i_redirect_valid ? 3'd0 : (straddle_redir_valid_q ? 3'd0 : eff_pred_br_offset);
         end
         else if (s2_valid_for_if2_rep[8]) begin
             if2_pred_taken_q     <= bpu_s2_take;
@@ -1791,15 +1631,19 @@ module p8_if1_if2 #(
         end
         for (int s = 0; s < 2; s = s + 1) begin
             if (!align_busy_if2_q[9]) begin
-                if2_pred_ghr_q[s*16 +: 16] <= straddle_redir_valid_q ? straddle_redir_ghr_q[s*16 +: 16] : eff_pred_ghr[s*16 +: 16];
+                if2_pred_ghr_q[s*16 +: 16] <= i_redirect_valid
+                    ? bpu_o_pred_ghr[s*16 +: 16]
+                    : (straddle_redir_valid_q
+                        ? (s2_valid_for_if2_rep[6 + s] ? bpu_o_s2_pred_ghr[s*16 +: 16] : straddle_redir_ghr_q[s*16 +: 16])
+                        : eff_pred_ghr[s*16 +: 16]);
             end
             else if (s2_valid_for_if2_rep[6 + s]) begin
                 if2_pred_ghr_q[s*16 +: 16] <= bpu_o_s2_pred_ghr[s*16 +: 16];
             end
         end
         if (!align_busy_if2_q[9]) begin
-            if2_pred_ras_tos_q   <= straddle_redir_valid_q ? straddle_redir_ras_tos_q   : eff_pred_ras_tos;
-            if2_pred_tage_meta_q <= straddle_redir_valid_q ? straddle_redir_tage_meta_q : eff_pred_tage_meta;
+            if2_pred_ras_tos_q   <= i_redirect_valid ? bpu_o_pred_ras_tos   : (straddle_redir_valid_q ? (s2_valid_for_if2_rep[8] ? bpu_o_s2_pred_ras_tos   : straddle_redir_ras_tos_q)   : eff_pred_ras_tos);
+            if2_pred_tage_meta_q <= i_redirect_valid ? bpu_o_pred_tage_meta : (straddle_redir_valid_q ? (s2_valid_for_if2_rep[8] ? bpu_o_s2_pred_tage_meta : straddle_redir_tage_meta_q) : eff_pred_tage_meta);
         end
         else if (s2_valid_for_if2_rep[8]) begin
             if2_pred_ras_tos_q   <= bpu_o_s2_pred_ras_tos;
@@ -1869,9 +1713,12 @@ module p8_if1_if2 #(
         end
 
         if (align_valid_j_q[0] && set_straddle) begin
-            straddle_lo_q       <= hw[7];
-            straddle_is_jal_q   <= (hw[7][6:0] == 7'b1101111);
-            straddle_pc_q[15:0] <= {align_pc_q[15:4], 4'd14};
+            straddle_lo_q        <= hw[7];
+            straddle_is_jal_q    <= (hw[7][6:0] == 7'b1101111);
+            straddle_pc_q[15:0]  <= {align_pc_q[15:4], 4'd14};
+            straddle_ghr_q       <= align_pred_ghr_q;
+            straddle_ras_tos_q   <= align_pred_ras_tos_q;
+            straddle_tage_meta_q <= align_pred_tage_meta_q;
         end
         if (align_valid_j_q[1] && set_straddle) straddle_pc_q[31:16] <= align_pc_q[31:16];
 
@@ -1913,6 +1760,175 @@ module p8_if1_if2 #(
         end
     endgenerate
 
+    // 3-way RVC decompression moved to Fetch Buffer write side (cuts RVC out of IF2->ID->ZMV->ICQ path)
+    logic [31:0] s_inst_exp [0:P_FETCH_W-1];
+    generate
+        for (genvar k = 0; k < P_FETCH_W; k = k + 1) begin : g_rvc_wr_exp
+            logic [15:0] c_inst;
+            logic [1:0]  op;
+            logic [2:0]  funct3;
+            logic [4:0]  rd;
+            logic [4:0]  rs1;
+            logic [4:0]  rs2;
+            logic [4:0]  rd_p;
+            logic [4:0]  rs1_p;
+            logic [4:0]  rs2_p;
+
+            logic [11:0] imm_addi;
+            logic [11:0] imm_addi4spn;
+            logic [11:0] imm_addi16sp;
+            logic [19:0] imm_lui;
+            logic [11:0] imm_lw;
+            logic [11:0] imm_ld;
+            logic [11:0] imm_lwsp;
+            logic [11:0] imm_ldsp;
+            logic [11:0] imm_swsp;
+            logic [11:0] imm_sdsp;
+            logic [20:1] imm_j;
+            logic [12:1] imm_b;
+            logic [11:0] shamt;
+
+            logic        addi4spn_nz;
+            logic        rd_nz;
+            logic        rd_is_sp;
+            logic        rs2_z;
+            logic        rs1_nz;
+            logic        v_q0_lo;
+            logic        v_q0_hi;
+            logic        v_q1_lo;
+            logic        v_q1_hi;
+            logic        v_q2_lo;
+            logic        v_q2_hi;
+            logic        v_lo_half;
+            logic        v_hi_half;
+            logic        rvc_valid;
+
+            logic [31:0] q0_lo;
+            logic [31:0] q0_hi;
+            logic [31:0] q1_ar_lo;
+            logic [31:0] q1_ar_hi;
+            logic [31:0] inst_q1_arith_r;
+            logic [31:0] inst_q1_arith;
+            logic [31:0] q1_lo;
+            logic [31:0] q1_hi;
+            logic [31:0] q2_m_lo;
+            logic [31:0] q2_m_hi;
+            logic [31:0] inst_q2_misc;
+            logic [31:0] q2_lo;
+            logic [31:0] q2_hi;
+            logic [31:0] inst_lo_half;
+            logic [31:0] inst_hi_half;
+            logic [31:0] inst_raw;
+            logic [31:0] decomp_inst_k;
+
+            assign c_inst = s_inst[k][15:0];
+            assign op     = c_inst[1:0];
+            assign funct3 = c_inst[15:13];
+            assign rd     = c_inst[11:7];
+            assign rs1    = c_inst[11:7];
+            assign rs2    = c_inst[6:2];
+            assign rd_p   = {2'b01, c_inst[4:2]};
+            assign rs1_p  = {2'b01, c_inst[9:7]};
+            assign rs2_p  = {2'b01, c_inst[4:2]};
+
+            assign imm_addi     = {{6{c_inst[12]}}, c_inst[12], c_inst[6:2]};
+            assign imm_addi4spn = {2'b00, c_inst[10:7], c_inst[12:11], c_inst[5], c_inst[6], 2'b00};
+            assign imm_addi16sp = {{3{c_inst[12]}}, c_inst[4:3], c_inst[5], c_inst[2], c_inst[6], 4'b0000};
+            assign imm_lui      = {{14{c_inst[12]}}, c_inst[12], c_inst[6:2]};
+            assign imm_lw       = {5'b00000, c_inst[5], c_inst[12:10], c_inst[6], 2'b00};
+            assign imm_ld       = {4'b0000, c_inst[6:5], c_inst[12:10], 3'b000};
+            assign imm_lwsp     = {4'b0000, c_inst[3:2], c_inst[12], c_inst[6:4], 2'b00};
+            assign imm_ldsp     = {3'b000, c_inst[4:2], c_inst[12], c_inst[6:5], 3'b000};
+            assign imm_swsp     = {4'b0000, c_inst[8:7], c_inst[12:9], 2'b00};
+            assign imm_sdsp     = {3'b000, c_inst[9:7], c_inst[12:10], 3'b000};
+            assign imm_j        = {{9{c_inst[12]}}, c_inst[12], c_inst[8], c_inst[10:9], c_inst[6],
+                                   c_inst[7], c_inst[2], c_inst[11], c_inst[5:3]};
+            assign imm_b        = {{4{c_inst[12]}}, c_inst[12], c_inst[6:5], c_inst[2],
+                                   c_inst[11:10], c_inst[4:3]};
+            assign shamt        = {6'b000000, c_inst[12], c_inst[6:2]};
+
+            assign addi4spn_nz = (c_inst[12:5] != 8'b0);
+            assign rd_nz       = (rd != 5'd0);
+            assign rd_is_sp    = (rd == 5'd2);
+            assign rs2_z       = (rs2 == 5'd0);
+            assign rs1_nz      = (rs1 != 5'd0);
+
+            assign v_q0_lo = (funct3[1:0] == 2'b00) ? addi4spn_nz :
+                             (funct3[1:0] == 2'b10) ? 1'b1 :
+                             (funct3[1:0] == 2'b11) ? (P_XLEN == 64) :
+                                                      1'b0;
+            assign v_q0_hi = (funct3[1:0] == 2'b10) || ((funct3[1:0] == 2'b11) && (P_XLEN == 64));
+            assign v_q1_lo = (funct3[1:0] != 2'b11) || rd_nz;
+            assign v_q1_hi = (P_XLEN == 64)
+                ? !((funct3[1:0] == 2'b00) && (c_inst[11:10] == 2'b11) && c_inst[12] && c_inst[6])
+                : !((funct3[1:0] == 2'b00) && c_inst[12] && (c_inst[11:10] != 2'b10));
+            assign v_q2_lo = (funct3[1:0] == 2'b00) ? ((P_XLEN == 64) || !c_inst[12]) :
+                             (funct3[1:0] == 2'b10) ? rd_nz :
+                             (funct3[1:0] == 2'b11) ? ((P_XLEN == 64) && rd_nz) :
+                                                      1'b0;
+            assign v_q2_hi = (funct3[1:0] == 2'b00) ? (c_inst[12] || !rs2_z || rs1_nz) :
+                             (funct3[1:0] == 2'b10) ? 1'b1 :
+                             (funct3[1:0] == 2'b11) ? (P_XLEN == 64) :
+                                                      1'b0;
+
+            assign v_lo_half = op[1] ? (op[0] ? 1'b0 : v_q2_lo) : (op[0] ? v_q1_lo : v_q0_lo);
+            assign v_hi_half = op[1] ? (op[0] ? 1'b0 : v_q2_hi) : (op[0] ? v_q1_hi : v_q0_hi);
+            assign rvc_valid = funct3[2] ? v_hi_half : v_lo_half;
+
+            assign q0_lo = funct3[1] ? (funct3[0] ? enc_i(imm_ld, rs1_p, 3'b011, rd_p, 7'b0000011)
+                                                  : enc_i(imm_lw, rs1_p, 3'b010, rd_p, 7'b0000011))
+                                     : enc_i(imm_addi4spn, 5'd2, 3'b000, rd_p, 7'b0010011);
+            assign q0_hi = funct3[0] ? enc_s(imm_ld, rs2_p, rs1_p, 3'b011)
+                                     : enc_s(imm_lw, rs2_p, rs1_p, 3'b010);
+
+            assign q1_ar_lo = mux4(c_inst[6:5],
+                                   enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0110011),
+                                   enc_r(7'b0000000, rs2_p, rs1_p, 3'b100, rs1_p, 7'b0110011),
+                                   enc_r(7'b0000000, rs2_p, rs1_p, 3'b110, rs1_p, 7'b0110011),
+                                   enc_r(7'b0000000, rs2_p, rs1_p, 3'b111, rs1_p, 7'b0110011));
+            assign q1_ar_hi = c_inst[5] ? enc_r(7'b0000000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011)
+                                        : enc_r(7'b0100000, rs2_p, rs1_p, 3'b000, rs1_p, 7'b0111011);
+            assign inst_q1_arith_r = c_inst[12] ? q1_ar_hi : q1_ar_lo;
+            assign inst_q1_arith   = mux4(c_inst[11:10],
+                                          enc_i({6'b000000, c_inst[12], c_inst[6:2]}, rs1_p, 3'b101, rs1_p, 7'b0010011),
+                                          enc_i({6'b010000, c_inst[12], c_inst[6:2]}, rs1_p, 3'b101, rs1_p, 7'b0010011),
+                                          enc_i(imm_addi, rs1_p, 3'b111, rs1_p, 7'b0010011),
+                                          inst_q1_arith_r);
+
+            assign q1_lo = mux4(funct3[1:0],
+                                enc_i(imm_addi, rs1, 3'b000, rd, 7'b0010011),
+                                (P_XLEN == 32) ? enc_j(imm_j, 5'd1)
+                                               : enc_i(imm_addi, rs1, 3'b000, rd, 7'b0011011),
+                                enc_i(imm_addi, 5'd0, 3'b000, rd, 7'b0010011),
+                                rd_is_sp ? enc_i(imm_addi16sp, 5'd2, 3'b000, 5'd2, 7'b0010011)
+                                         : enc_u(imm_lui, rd, 7'b0110111));
+            assign q1_hi = mux4(funct3[1:0],
+                                inst_q1_arith,
+                                enc_j(imm_j, 5'd0),
+                                enc_b(imm_b, 5'd0, rs1_p, 3'b000),
+                                enc_b(imm_b, 5'd0, rs1_p, 3'b001));
+
+            assign q2_m_lo = rs2_z ? enc_i(12'b0, rs1, 3'b000, 5'd0, 7'b1100111)
+                                   : enc_r(7'b0000000, rs2, 5'd0, 3'b000, rd, 7'b0110011);
+            assign q2_m_hi = rs2_z ? (rs1_nz ? enc_i(12'b0, rs1, 3'b000, 5'd1, 7'b1100111) : p_inst_ebreak)
+                                   : enc_r(7'b0000000, rs2, rd, 3'b000, rd, 7'b0110011);
+            assign inst_q2_misc = c_inst[12] ? q2_m_hi : q2_m_lo;
+
+            assign q2_lo = funct3[1] ? (funct3[0] ? enc_i(imm_ldsp, 5'd2, 3'b011, rd, 7'b0000011)
+                                                  : enc_i(imm_lwsp, 5'd2, 3'b010, rd, 7'b0000011))
+                                     : enc_i(shamt, rs1, 3'b001, rd, 7'b0010011);
+            assign q2_hi = funct3[1] ? (funct3[0] ? enc_s(imm_sdsp, rs2, 5'd2, 3'b011)
+                                                  : enc_s(imm_swsp, rs2, 5'd2, 3'b010))
+                                     : inst_q2_misc;
+
+            assign inst_lo_half  = mux4(op, q0_lo, q1_lo, q2_lo, p_inst_none);
+            assign inst_hi_half  = mux4(op, q0_hi, q1_hi, q2_hi, p_inst_none);
+            assign inst_raw      = funct3[2] ? inst_hi_half : inst_lo_half;
+            assign decomp_inst_k = rvc_valid ? inst_raw : p_inst_none;
+            assign s_inst_exp[k] = s_rvc[k] ? decomp_inst_k : s_inst[k];
+        end
+    endgenerate
+
     // Parallel per-entry Fetch Buffer writes (12-way replicated wr_idx & 6-way replicated s_valid)
     generate
         for (genvar e = 0; e < P_FB_DEPTH; e = e + 1) begin : g_fb_wr
@@ -1938,8 +1954,8 @@ module p8_if1_if2 #(
             assign wr_excc    = wr_m0[0]  ? s_excc[0]           : 4'd0;
             assign wr_pc_b0   = wr_m2[2]  ? s_pc[2][15:0]       : (wr_m1[2]  ? s_pc[1][15:0]       : s_pc[0][15:0]);
             assign wr_pc_b1   = wr_m2[3]  ? s_pc[2][31:16]      : (wr_m1[3]  ? s_pc[1][31:16]      : s_pc[0][31:16]);
-            assign wr_inst_lo = wr_m2[6]  ? s_inst[2][15:0]     : (wr_m1[6]  ? s_inst[1][15:0]     : s_inst[0][15:0]);
-            assign wr_inst_hi = wr_m2[7]  ? s_inst[2][31:16]    : (wr_m1[7]  ? s_inst[1][31:16]    : s_inst[0][31:16]);
+            assign wr_inst_lo = wr_m2[6]  ? s_inst_exp[2][15:0]  : (wr_m1[6]  ? s_inst_exp[1][15:0]  : s_inst_exp[0][15:0]);
+            assign wr_inst_hi = wr_m2[7]  ? s_inst_exp[2][31:16] : (wr_m1[7]  ? s_inst_exp[1][31:16] : s_inst_exp[0][31:16]);
             logic [3:0] ar_patch_e;
             for (genvar s = 0; s < 4; s = s + 1) begin : g_ar_patch
                 assign ar_patch_e[s] = align_redir_valid_wr_q[s] && (align_redir_fb_idx_q == p_fb_ptr_w'(e));
@@ -1963,10 +1979,10 @@ module p8_if1_if2 #(
             always_ff @(posedge clk) begin
                 if (wr_en_g[0]) begin
                     fb_exc_cause_q[e]    <= wr_excc;
-                    fb_pred_ras_tos_q[e] <= align_pred_ras_tos_q;
-                    fb_pred_ghr_q[e]     <= align_pred_ghr_q;
+                    fb_pred_ras_tos_q[e] <= (wr_m0[0] && use_straddle) ? straddle_ras_tos_q : align_pred_ras_tos_q;
+                    fb_pred_ghr_q[e]     <= (wr_m0[0] && use_straddle) ? straddle_ghr_q     : align_pred_ghr_q;
                 end
-                if (wr_en_g[1])  fb_pred_tage_meta_q[e]      <= align_pred_tage_meta_q;
+                if (wr_en_g[1])  fb_pred_tage_meta_q[e]      <= (wr_m0[1] && use_straddle) ? straddle_tage_meta_q : align_pred_tage_meta_q;
                 if (wr_en_g[2])  fb_pc_q[e][15:0]            <= wr_pc_b0;
                 if (wr_en_g[3])  fb_pc_q[e][31:16]           <= wr_pc_b1;
                 if (wr_en_g[6])  fb_inst_q[e][15:0]          <= wr_inst_lo;
@@ -2004,8 +2020,8 @@ module p8_if1_if2 #(
     assign o_itlb_req_vaddr        = eff_pc;
 
     assign bpu_i_flush             = i_fence_i;
-    assign bpu_i_req_valid         = !straddle_redir_valid_q && !bpu_hold_valid_q;
-    assign bpu_i_pc                = pc_bpu_q;
+    assign bpu_i_req_valid         = i_redirect_valid ? (!i_fence_i && i_itlb_req_ready && icache_o_if1_ready) : (!straddle_redir_valid_q && !bpu_hold_valid_q);
+    assign bpu_i_pc                = i_redirect_valid ? i_redirect_pc : pc_bpu_q;
     assign bpu_i_upd_valid         = i_btb_upd_valid;
     assign bpu_i_upd_pc            = i_btb_upd_pc;
     assign bpu_i_upd_is_cond       = i_btb_upd_is_cond && !i_btb_upd_is_uncond;

@@ -1653,7 +1653,7 @@ module p8_mem_bridge #(
             itlb_miss_done_q     <= 1'b0;
         end
         else if (i_if_redirect_valid) begin
-            itlb_if2_valid_q     <= 1'b0;
+            itlb_if2_valid_q     <= itlb_if2_load_base;
             itlb_miss_seen_q     <= 1'b0;
             itlb_miss_seen_rep_q <= '0;
             itlb_miss_done_q     <= 1'b0;
@@ -1686,7 +1686,7 @@ module p8_mem_bridge #(
             localparam int p_hi = ((p_lo + 15) < P_XLEN) ? (p_lo + 15) : (P_XLEN - 1);
             logic slice_load;
 
-            assign slice_load = (!i_if_redirect_valid) && itlb_if2_load_base && (!itlb_miss_seen_rep_q[g_itlb]);
+            assign slice_load = itlb_if2_load_base && (!itlb_miss_seen_rep_q[g_itlb]);
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin

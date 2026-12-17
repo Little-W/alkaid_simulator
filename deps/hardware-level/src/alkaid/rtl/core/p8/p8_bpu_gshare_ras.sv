@@ -413,10 +413,12 @@ module p8_bpu_gshare_ras #(
     assign o_pred_br_offset = l0_sel_off;
     assign o_pred_br_type   = l0_sel_typ;
     assign o_pred_is_rvc    = l0_sel_rvc;
-    assign o_pred_ghr       = ghr_q;
-    assign o_pred_ras_tos   = ras_tos_q;
+    logic [P_GHR_BITS-1:0]  rec_ghr;
+    logic [p_ras_ptr_w-1:0] rec_ras_tos;
+    assign o_pred_ghr       = rec_ghr;
+    assign o_pred_ras_tos   = rec_ras_tos;
     // Default TAGE meta when L0 hits (overwritten in IF2)
-    assign o_pred_tage_meta = {2'd0, (l0_taken ? 3'd4 : 3'd3), 1'b0, l0_taken, 3'b111, 1'b0, 1'b0};
+    assign o_pred_tage_meta = {2'd0, (l0_taken ? 3'd2 : 3'd1), 1'b0, l0_taken, 3'b111, 1'b0, 1'b0};
 
     // ------------------------------------------------------------------------
     // Stage 1 -> Stage 2 Synchronous SRAMs (L1 BTB + L1 Dir + 2-Bank TAGE)
@@ -639,14 +641,17 @@ module p8_bpu_gshare_ras #(
 
     assign s2_lp_req_tag = s2_pc_q[16:6];
 
+    logic [p_lp_cnt_w-1:0]   lp_cur_cnt [0:p_lp_entries-1];
+
     generate
         for (genvar e = 0; e < p_lp_entries; e = e + 1) begin : g_lp_entry_cmp
+            assign lp_cur_cnt[e]   = lp_restore_q ? lp_arch_cnt_q[e] : lp_spec_cnt_q[e];
             assign lp_e_hit[e]     = lp_valid_q[e] && (lp_tag_q[e] == s2_lp_req_tag);
             assign lp_e_ovr[e]     = lp_e_hit[e] && (&lp_conf_q[e]) && (|lp_trip_cnt_q[e]);
-            assign lp_e_at_exit[e] = (lp_spec_cnt_q[e] == lp_trip_cnt_q[e]);
+            assign lp_e_at_exit[e] = (lp_cur_cnt[e] == lp_trip_cnt_q[e]);
             assign lp_e_pred[e]    = lp_e_at_exit[e] ? !lp_dir_q[e] : lp_dir_q[e];
             assign {unused_lp_spec_co[e], lp_e_spec_plus1[e]} =
-                {1'b0, lp_spec_cnt_q[e]} + {{p_lp_cnt_w{1'b0}}, 1'b1};
+                {1'b0, lp_cur_cnt[e]} + {{p_lp_cnt_w{1'b0}}, 1'b1};
         end
     endgenerate
 
@@ -1426,6 +1431,31 @@ module p8_bpu_gshare_ras #(
         end
     endgenerate
 
+    // Recovered GHR / RAS TOS on EX1 mispredict (shared by IF1/IF2 and sequential restore)
+    always_comb begin
+        rec_ghr     = ghr_q;
+        rec_ras_tos = ras_tos_q;
+        if (i_upd_valid && i_upd_mispred) begin
+            if (upd_same_blk_prev_nt && i_upd_is_cond) begin
+                rec_ghr = {i_upd_ghr[P_GHR_BITS-3:0], 1'b0, i_upd_taken};
+            end
+            else if (upd_same_blk_prev_nt) begin
+                rec_ghr = {i_upd_ghr[P_GHR_BITS-2:0], 1'b0};
+            end
+            else if (i_upd_is_cond) begin
+                rec_ghr = {i_upd_ghr[P_GHR_BITS-2:0], i_upd_taken};
+            end
+            else begin
+                rec_ghr = i_upd_ghr;
+            end
+
+            if (i_upd_is_call && i_upd_is_ret) rec_ras_tos = i_upd_ras_tos;
+            else if (i_upd_is_call)            rec_ras_tos = upd_ras_plus1;
+            else if (i_upd_is_ret)             rec_ras_tos = upd_ras_minus1;
+            else                               rec_ras_tos = i_upd_ras_tos;
+        end
+    end
+
     // ------------------------------------------------------------------------
     // Sequential State (Resettable control & small arrays)
     // ------------------------------------------------------------------------
@@ -1460,8 +1490,8 @@ module p8_bpu_gshare_ras #(
             lfsr_q <= {lfsr_q[6:0], lfsr_q[7] ^ lfsr_q[5] ^ lfsr_q[4] ^ lfsr_q[3]};
 
             // 1. IF1 -> IF2 valid bit (4x replicated to cap Stage 2 fanout <= 16)
-            s2_valid_q     <= !i_flush && i_req_valid && !i_redirect_valid && !i_align_redir_valid && !s2_ovr_int;
-            s2_valid_rep_q <= {4{!i_flush && i_req_valid && !i_redirect_valid && !i_align_redir_valid && !s2_ovr_int}};
+            s2_valid_q     <= !i_flush && i_req_valid && !i_align_redir_valid && !s2_ovr_int;
+            s2_valid_rep_q <= {4{!i_flush && i_req_valid && !i_align_redir_valid && !s2_ovr_int}};
             s2_ibtb_v_q    <= !i_flush && ibtb_valid_q[ibtb_req_idx];
 
             if (i_flush) begin
@@ -1621,11 +1651,11 @@ module p8_bpu_gshare_ras #(
         s2_pc_q           <= i_pc;
         s2_blk_hi_plus1_q <= req_blk_hi_plus1;
         s2_l0_off_q       <= l0_sel_off;
-        s2_l0_take_q      <= l0_taken && ((l0_sel_off != 3'd7) || l0_sel_rvc);
-        s2_l0_straddle_q  <= l0_taken && (l0_sel_off == 3'd7) && (!l0_sel_rvc);
+        s2_l0_take_q      <= i_redirect_valid ? 1'b0 : (l0_taken && ((l0_sel_off != 3'd7) || l0_sel_rvc));
+        s2_l0_straddle_q  <= i_redirect_valid ? 1'b0 : (l0_taken && (l0_sel_off == 3'd7) && (!l0_sel_rvc));
         s2_l0_target_q    <= o_pred_target;
-        s2_ghr_pre_q      <= ghr_q;
-        s2_ras_tos_pre_q  <= ras_tos_q;
+        s2_ghr_pre_q      <= rec_ghr;
+        s2_ras_tos_pre_q  <= rec_ras_tos;
 
         s2_t1_tag_q       <= t1_req_tag;
         s2_t2_tag_q       <= t2_req_tag;
@@ -1651,18 +1681,18 @@ module p8_bpu_gshare_ras #(
             //   - On cycle after redirect/mispred (lp_restore_q==1, s2_valid_q==0), pure FF-to-FF
             //     copy from lp_arch_cnt_q[e] (which already reflects the mispredicting branch).
             //   - Otherwise step on IF2 executed conditional hit (both ways supported in 16B block).
-            if (lp_restore_q) begin
-                lp_spec_cnt_q[e] <= lp_arch_cnt_q[e];
-            end
-            else if (lp_s2_upd_w[0] && (s2_lp_idx_w0 == p_lp_idx_w'(e))) begin
+            if (lp_s2_upd_w[0] && (s2_lp_idx_w0 == p_lp_idx_w'(e))) begin
                 lp_spec_cnt_q[e] <= (s2_way_cond_taken[0] == lp_dir_q[e])
-                    ? ((&lp_spec_cnt_q[e]) ? p_lp_max_cnt : lp_e_spec_plus1[e])
+                    ? ((&lp_cur_cnt[e]) ? p_lp_max_cnt : lp_e_spec_plus1[e])
                     : '0;
             end
             else if (lp_s2_upd_w[1] && (s2_lp_idx_w1 == p_lp_idx_w'(e))) begin
                 lp_spec_cnt_q[e] <= (s2_way_cond_taken[1] == lp_dir_q[e])
-                    ? ((&lp_spec_cnt_q[e]) ? p_lp_max_cnt : lp_e_spec_plus1[e])
+                    ? ((&lp_cur_cnt[e]) ? p_lp_max_cnt : lp_e_spec_plus1[e])
                     : '0;
+            end
+            else if (lp_restore_q) begin
+                lp_spec_cnt_q[e] <= lp_arch_cnt_q[e];
             end
         end
     end

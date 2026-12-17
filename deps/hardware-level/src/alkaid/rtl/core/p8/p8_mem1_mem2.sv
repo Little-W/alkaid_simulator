@@ -14,7 +14,7 @@
 module p8_mem1_mem2 #(
     parameter int P_NUM_SETS     = 64,
     parameter int P_NUM_WAYS     = 4,
-    parameter int P_SBUF_DEPTH   = 6,
+    parameter int P_SBUF_DEPTH   = p8_pkg::p_sbuf_depth,
     parameter int P_MSHR_DEPTH   = 4,
     parameter int P_WAITER_DEPTH = 8,
     parameter int P_PA_W         = p8_pkg::p_pa_w,
@@ -942,7 +942,11 @@ module p8_mem1_mem2 #(
         (m2_p0_active && m2_p0_is_store_q && m2_p0_tlb_hit_q && (!m2_p0_tlb_fault_q) && (!m2_p0_st_alloc_ok_q));
 
     assign m2_p0_wb_fire     = m2_p0_fault || m2_p0_ld_hit || m2_p0_st_done;
-    assign m2_p0_wakeup_fire = m2_p0_ld_hit && m2_p0_rd_we_q;
+    logic m2_p0_ld_ok_nokill;
+    assign m2_p0_ld_ok_nokill = m2_p0_ld_ok_ctrl_q && (!i_flush);
+    assign m2_p0_wakeup_fire  = m2_p0_ld_ok_nokill && m2_p0_rd_we_q
+                             && ((sbuf_o_ld0_fwd_valid && (!dcache_o_ld0_s2_is_mmio))
+                                 || ((!sbuf_o_ld0_fwd_valid) && dcache_o_ld0_s2_hit));
 
     // MEM2 Port 1 resolution
     logic m2_p1_active;
@@ -993,7 +997,11 @@ module p8_mem1_mem2 #(
         (m2_p1_active && m2_p1_is_store_q && m2_p1_tlb_hit_q && (!m2_p1_tlb_fault_q) && (!m2_p1_st_alloc_ok_q));
 
     assign m2_p1_wb_fire     = m2_p1_fault || m2_p1_ld_hit || m2_p1_st_done;
-    assign m2_p1_wakeup_fire = m2_p1_ld_hit && m2_p1_rd_we_q;
+    logic m2_p1_ld_ok_nokill;
+    assign m2_p1_ld_ok_nokill = m2_p1_ld_ok_ctrl_q && (!i_flush);
+    assign m2_p1_wakeup_fire  = m2_p1_ld_ok_nokill && m2_p1_rd_we_q
+                             && ((m2_p1_any_fwd && (!dcache_o_ld1_s2_is_mmio))
+                                 || ((!m2_p1_any_fwd) && dcache_o_ld1_s2_hit));
 
     // -------------------------------------------------------------------------
     // Async Return Sub-Word Extraction (MSHR Early Restart / MMIO Load Return)
@@ -1299,7 +1307,7 @@ module p8_mem1_mem2 #(
     assign mshr_i_flush            = i_flush;
     assign mshr_i_kill_valid       = i_kill_valid;
     assign mshr_i_kill_tag_mask    = i_kill_tag_mask;
-    assign mshr_i_pf_allow         = sbuf_o_empty && dcache_o_st_ready && (!sbuf_i_alloc_valid);
+    assign mshr_i_pf_allow         = sbuf_o_empty && dcache_o_st_ready && (!(i_m1_p0_valid && i_m1_p0_is_store)) && (!(i_m1_p1_valid && i_m1_p1_is_store));
     assign mshr_i_miss_valid       = miss_pipe_valid_mshr_q;
     assign mshr_i_miss_pa          = miss_pipe_pa_q;
     assign mshr_i_miss_tag         = miss_pipe_tag_q;
@@ -1329,11 +1337,11 @@ module p8_mem1_mem2 #(
     assign dcache_i_flush          = i_flush;
     assign dcache_i_invalidate_all = i_invalidate_all;
 
-    assign dcache_i_ld0_valid      = i_m1_p0_valid && i_m1_p0_is_load && i_dtlb0_hit && (!i_dtlb0_fault);
+    assign dcache_i_ld0_valid      = i_m1_p0_valid && i_m1_p0_is_load;
     assign dcache_i_ld0_va_idx     = i_m1_p0_va[11:3];
     assign dcache_i_ld0_pa         = i_dtlb0_pa;
 
-    assign dcache_i_ld1_valid      = i_m1_p1_valid && i_m1_p1_is_load && i_dtlb1_hit && (!i_dtlb1_fault);
+    assign dcache_i_ld1_valid      = i_m1_p1_valid && i_m1_p1_is_load;
     assign dcache_i_ld1_va_idx     = i_m1_p1_va[11:3];
     assign dcache_i_ld1_pa         = i_dtlb1_pa;
 

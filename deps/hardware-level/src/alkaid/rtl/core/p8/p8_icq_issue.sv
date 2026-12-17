@@ -37,6 +37,7 @@ module p8_icq_issue #(
     parameter int P_NUM_ALU    = p8_pkg::p_num_alu_def,
     parameter int P_NUM_AGU    = p8_pkg::p_num_agu_def,
     parameter int P_ICQ_DEPTH  = p8_pkg::p_icq_depth,
+    parameter int P_ROB_DEPTH  = p8_pkg::p_rob_depth,
     parameter int P_TAG_W      = p8_pkg::p_tag_w,
     parameter int P_UOP_W      = p8_pkg::p_uop_w,
     parameter int P_NUM_WAKEUP = 7,
@@ -81,6 +82,7 @@ module p8_icq_issue #(
     output logic [1:0]                        o_iss_count,
     output logic [P_ISSUE_W*P_UOP_W-1:0]      o_iss_uop,
     output logic [P_ISSUE_W*P_TAG_W-1:0]      o_iss_tag,
+    output logic [P_TAG_W-1:0]                o_head_tag,
     output logic [P_ISSUE_W*P_XLEN-1:0]       o_iss_rs1_data,
     output logic [P_ISSUE_W*P_XLEN-1:0]       o_iss_rs2_data,
 
@@ -109,17 +111,19 @@ module p8_icq_issue #(
     output logic                              o_late_use_ld1_a,
     output logic                              o_late_use_ld1_b,
 
-    // Early-EX1 ALU0/ALU1 tag wakeup (0-bubble back-to-back across IS->EX1 reg)
+    // Early-EX1 ALU0/ALU1/Late-EX2 tag wakeup (0-bubble back-to-back across IS->EX1 reg)
     input  wire logic                              i_ex1_wk0_valid,
     input  wire logic [P_TAG_W-1:0]                i_ex1_wk0_tag,
     input  wire logic                              i_ex1_wk1_valid,
     input  wire logic [P_TAG_W-1:0]                i_ex1_wk1_tag,
-    output logic [P_ISSUE_W*2-1:0]                 o_iss_rs1_ex1_byp,
-    output logic [P_ISSUE_W*2-1:0]                 o_iss_rs2_ex1_byp,
+    input  wire logic                              i_ex1_wk2_valid,
+    input  wire logic [P_TAG_W-1:0]                i_ex1_wk2_tag,
+    output logic [P_ISSUE_W*3-1:0]                 o_iss_rs1_ex1_byp,
+    output logic [P_ISSUE_W*3-1:0]                 o_iss_rs2_ex1_byp,
 
     // Optional partial rollback interface (safe defaults for backward compat)
     input  wire logic                              i_kill_valid,
-    input  wire logic [P_ICQ_DEPTH-1:0]            i_kill_tag_mask
+    input  wire logic [P_ROB_DEPTH-1:0]            i_kill_tag_mask
 );
 
     localparam int p_win_w       = 4;
@@ -305,12 +309,14 @@ module p8_icq_issue #(
     logic [p_win_w-1:0]      win_is_ex1_byp_ok;
     logic [p_win_w-1:0]      win_r1_ex1_wk0;
     logic [p_win_w-1:0]      win_r1_ex1_wk1;
+    logic [p_win_w-1:0]      win_r1_ex1_wk2;
     logic [p_win_w-1:0]      win_r2_ex1_wk0;
     logic [p_win_w-1:0]      win_r2_ex1_wk1;
+    logic [p_win_w-1:0]      win_r2_ex1_wk2;
     logic [p_win_w-1:0]      win_r1_rdy_ex1;
     logic [p_win_w-1:0]      win_r2_rdy_ex1;
-    logic [1:0]              win_r1_ex1_byp [0:p_win_w-1];
-    logic [1:0]              win_r2_ex1_byp [0:p_win_w-1];
+    logic [2:0]              win_r1_ex1_byp [0:p_win_w-1];
+    logic [2:0]              win_r2_ex1_byp [0:p_win_w-1];
     logic [p_win_w-1:0]      win_norm_rdy;
     logic [p_win_w-1:0]      win_late_rdy;
     logic [p_win_w-1:0]      win_use_late;
@@ -436,11 +442,12 @@ module p8_icq_issue #(
     logic [p_idx_w-1:0]     tail_bin_norm_nxt;
     logic [p_idx_w-1:0]     tail_bin_nxt;
 
-    logic [P_CNT_W-1:0]     occ_plus_enq;
+    logic [P_CNT_W-1:0]     occ_base        [0:4];
+    logic [P_CNT_W-1:0]     occ_base_sel;
+    logic [6:1]             cap_ge_cand     [0:4];
+    logic [6:1]             cap_ge_sel;
     logic                   unused_occ_add_co;
     logic [P_CNT_W-1:0]     win_off         [1:p_win_w-1];
-    logic [P_CNT_W-1:0]     occ_cand        [0:4];
-    logic [2:0]             room_cand       [0:4];
     logic [2:0]             room_kill;
     logic [2:0]             enq_room_norm_nxt;
     logic                   active_norm_nxt;
@@ -505,32 +512,49 @@ module p8_icq_issue #(
         end
     endfunction
 
-    function automatic logic f_mux_depth_bit(
-        input logic [P_ICQ_DEPTH-1:0] vec,
-        input logic [p_idx_w-1:0]     sel
+    function automatic logic f_mux_rob_bit(
+        input logic [P_ROB_DEPTH-1:0] vec,
+        input logic [P_TAG_W-1:0]     sel
     );
-        logic m0, m1, m2, m3, m4, m5;
+        logic [31:0] vec32;
+        logic m0, m1, m2, m3, m4, m5, m6, m7;
         logic q0, q1;
         begin
-            if (P_ICQ_DEPTH == 24) begin
-                m0 = sel[1] ? (sel[0] ? vec[3]  : vec[2])  : (sel[0] ? vec[1]  : vec[0]);
-                m1 = sel[1] ? (sel[0] ? vec[7]  : vec[6])  : (sel[0] ? vec[5]  : vec[4]);
-                m2 = sel[1] ? (sel[0] ? vec[11] : vec[10]) : (sel[0] ? vec[9]  : vec[8]);
-                m3 = sel[1] ? (sel[0] ? vec[15] : vec[14]) : (sel[0] ? vec[13] : vec[12]);
-                m4 = sel[1] ? (sel[0] ? vec[19] : vec[18]) : (sel[0] ? vec[17] : vec[16]);
-                m5 = sel[1] ? (sel[0] ? vec[23] : vec[22]) : (sel[0] ? vec[21] : vec[20]);
+            if (P_ROB_DEPTH == 32) begin
+                vec32 = 32'(vec);
+                m0 = sel[1] ? (sel[0] ? vec32[3]  : vec32[2])  : (sel[0] ? vec32[1]  : vec32[0]);
+                m1 = sel[1] ? (sel[0] ? vec32[7]  : vec32[6])  : (sel[0] ? vec32[5]  : vec32[4]);
+                m2 = sel[1] ? (sel[0] ? vec32[11] : vec32[10]) : (sel[0] ? vec32[9]  : vec32[8]);
+                m3 = sel[1] ? (sel[0] ? vec32[15] : vec32[14]) : (sel[0] ? vec32[13] : vec32[12]);
+                m4 = sel[1] ? (sel[0] ? vec32[19] : vec32[18]) : (sel[0] ? vec32[17] : vec32[16]);
+                m5 = sel[1] ? (sel[0] ? vec32[23] : vec32[22]) : (sel[0] ? vec32[21] : vec32[20]);
+                m6 = sel[1] ? (sel[0] ? vec32[27] : vec32[26]) : (sel[0] ? vec32[25] : vec32[24]);
+                m7 = sel[1] ? (sel[0] ? vec32[31] : vec32[30]) : (sel[0] ? vec32[29] : vec32[28]);
+                q0 = sel[3] ? (sel[2] ? m3 : m2) : (sel[2] ? m1 : m0);
+                q1 = sel[3] ? (sel[2] ? m7 : m6) : (sel[2] ? m5 : m4);
+                f_mux_rob_bit = sel[4] ? q1 : q0;
+            end
+            else if (P_ROB_DEPTH == 24) begin
+                vec32 = 32'(vec);
+                m0 = sel[1] ? (sel[0] ? vec32[3]  : vec32[2])  : (sel[0] ? vec32[1]  : vec32[0]);
+                m1 = sel[1] ? (sel[0] ? vec32[7]  : vec32[6])  : (sel[0] ? vec32[5]  : vec32[4]);
+                m2 = sel[1] ? (sel[0] ? vec32[11] : vec32[10]) : (sel[0] ? vec32[9]  : vec32[8]);
+                m3 = sel[1] ? (sel[0] ? vec32[15] : vec32[14]) : (sel[0] ? vec32[13] : vec32[12]);
+                m4 = sel[1] ? (sel[0] ? vec32[19] : vec32[18]) : (sel[0] ? vec32[17] : vec32[16]);
+                m5 = sel[1] ? (sel[0] ? vec32[23] : vec32[22]) : (sel[0] ? vec32[21] : vec32[20]);
                 q0 = sel[3] ? (sel[2] ? m3 : m2) : (sel[2] ? m1 : m0);
                 q1 = sel[2] ? m5 : m4;
-                f_mux_depth_bit = sel[4] ? q1 : q0;
+                f_mux_rob_bit = sel[4] ? q1 : q0;
             end
-            else if (P_ICQ_DEPTH == 12) begin
-                m0 = sel[1] ? (sel[0] ? vec[3]  : vec[2])  : (sel[0] ? vec[1]  : vec[0]);
-                m1 = sel[1] ? (sel[0] ? vec[7]  : vec[6])  : (sel[0] ? vec[5]  : vec[4]);
-                m2 = sel[1] ? (sel[0] ? vec[11] : vec[10]) : (sel[0] ? vec[9]  : vec[8]);
-                f_mux_depth_bit = sel[3] ? m2 : (sel[2] ? m1 : m0);
+            else if (P_ROB_DEPTH == 12) begin
+                vec32 = 32'(vec);
+                m0 = sel[1] ? (sel[0] ? vec32[3]  : vec32[2])  : (sel[0] ? vec32[1]  : vec32[0]);
+                m1 = sel[1] ? (sel[0] ? vec32[7]  : vec32[6])  : (sel[0] ? vec32[5]  : vec32[4]);
+                m2 = sel[1] ? (sel[0] ? vec32[11] : vec32[10]) : (sel[0] ? vec32[9]  : vec32[8]);
+                f_mux_rob_bit = sel[3] ? m2 : (sel[2] ? m1 : m0);
             end
             else begin
-                f_mux_depth_bit = vec[sel];
+                f_mux_rob_bit = vec[sel];
             end
         end
     endfunction
@@ -730,8 +754,9 @@ module p8_icq_issue #(
     endgenerate
 
     assign enq_raw_0 = i_enq_valid[0] && enq_room_ctrl_q[0];
-    assign enq_raw_1 = enq_raw_0 && i_enq_valid[1] && enq_room_ctrl_q[1];
-    assign enq_raw_2 = enq_raw_1 && i_enq_valid[2] && enq_room_ctrl_q[2];
+    assign enq_raw_1 = i_enq_valid[0] && i_enq_valid[1] && enq_room_ctrl_q[0] && enq_room_ctrl_q[1];
+    assign enq_raw_2 = i_enq_valid[0] && i_enq_valid[1] && i_enq_valid[2]
+                    && enq_room_ctrl_q[0] && enq_room_ctrl_q[1] && enq_room_ctrl_q[2];
 
     assign enq_cnt_raw =
         enq_raw_2 ? 2'd3 :
@@ -816,7 +841,7 @@ module p8_icq_issue #(
     generate
         for (g_e = 0; g_e < P_ICQ_DEPTH; g_e = g_e + 1) begin : g_ent_kill
             logic tag_in_kill;
-            assign tag_in_kill      = f_mux_depth_bit(i_kill_tag_mask, tag_q[g_e][p_idx_w-1:0]);
+            assign tag_in_kill      = f_mux_rob_bit(i_kill_tag_mask, tag_q[g_e]);
             assign ent_survive[g_e] = valid_q[g_e] && (!tag_in_kill);
         end
     endgenerate
@@ -996,23 +1021,29 @@ module p8_icq_issue #(
             assign win_r1_rdy_eff[g_i] = win_rs1_rdy[g_i] || (|win_w_hit_r1[g_i]);
             assign win_r2_rdy_eff[g_i] = win_rs2_rdy[g_i] || (|win_w_hit_r2[g_i]);
 
-            // Early-EX1 ALU0/ALU1 wakeup tag match (EX1-input bypass for ALU/BRU/AGU)
+            // Early-EX1 ALU0/ALU1/Late-EX2 wakeup tag match (EX1-input bypass for ALU/BRU/AGU/MULDIV)
             assign win_is_ex1_byp_ok[g_i] = (!win_is_serial[g_i])
-                                         && (win_is_alu[g_i] || win_is_bru[g_i] || win_is_agu[g_i]);
+                                         && (win_is_alu[g_i] || win_is_bru[g_i]);
             assign win_r1_ex1_wk0[g_i]    = (!win_r1_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
                                          && i_ex1_wk0_valid && (win_rs1_tag[g_i] == i_ex1_wk0_tag);
             assign win_r1_ex1_wk1[g_i]    = (!win_r1_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
                                          && i_ex1_wk1_valid && (win_rs1_tag[g_i] == i_ex1_wk1_tag)
                                          && (!win_r1_ex1_wk0[g_i]);
+            assign win_r1_ex1_wk2[g_i]    = (!win_r1_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
+                                         && i_ex1_wk2_valid && (win_rs1_tag[g_i] == i_ex1_wk2_tag)
+                                         && (!win_r1_ex1_wk0[g_i]) && (!win_r1_ex1_wk1[g_i]);
             assign win_r2_ex1_wk0[g_i]    = (!win_r2_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
                                          && i_ex1_wk0_valid && (win_rs2_tag[g_i] == i_ex1_wk0_tag);
             assign win_r2_ex1_wk1[g_i]    = (!win_r2_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
                                          && i_ex1_wk1_valid && (win_rs2_tag[g_i] == i_ex1_wk1_tag)
                                          && (!win_r2_ex1_wk0[g_i]);
-            assign win_r1_rdy_ex1[g_i]    = win_r1_rdy_eff[g_i] || win_r1_ex1_wk0[g_i] || win_r1_ex1_wk1[g_i];
-            assign win_r2_rdy_ex1[g_i]    = win_r2_rdy_eff[g_i] || win_r2_ex1_wk0[g_i] || win_r2_ex1_wk1[g_i];
-            assign win_r1_ex1_byp[g_i]    = {win_r1_ex1_wk1[g_i], win_r1_ex1_wk0[g_i]};
-            assign win_r2_ex1_byp[g_i]    = {win_r2_ex1_wk1[g_i], win_r2_ex1_wk0[g_i]};
+            assign win_r2_ex1_wk2[g_i]    = (!win_r2_rdy_eff[g_i]) && win_is_ex1_byp_ok[g_i]
+                                         && i_ex1_wk2_valid && (win_rs2_tag[g_i] == i_ex1_wk2_tag)
+                                         && (!win_r2_ex1_wk0[g_i]) && (!win_r2_ex1_wk1[g_i]);
+            assign win_r1_rdy_ex1[g_i]    = win_r1_rdy_eff[g_i] || win_r1_ex1_wk0[g_i] || win_r1_ex1_wk1[g_i] || win_r1_ex1_wk2[g_i];
+            assign win_r2_rdy_ex1[g_i]    = win_r2_rdy_eff[g_i] || win_r2_ex1_wk0[g_i] || win_r2_ex1_wk1[g_i] || win_r2_ex1_wk2[g_i];
+            assign win_r1_ex1_byp[g_i]    = {win_r1_ex1_wk2[g_i], win_r1_ex1_wk1[g_i], win_r1_ex1_wk0[g_i]};
+            assign win_r2_ex1_byp[g_i]    = {win_r2_ex1_wk2[g_i], win_r2_ex1_wk1[g_i], win_r2_ex1_wk0[g_i]};
 
             // Early wakeup tag match (MEM1 load -> Late-ALU / Late-BRU)
             assign win_r1_ewk0[g_i]    = (!win_r1_rdy_eff[g_i]) && i_early_wk0_valid && (win_rs1_tag[g_i] == i_early_wk0_tag);
@@ -1246,19 +1277,21 @@ module p8_icq_issue #(
                 | ({P_TAG_W{pick_meta_tag[g_i][2]}} & win_tag[2])
                 | ({P_TAG_W{pick_meta_tag[g_i][3]}} & win_tag[3]);
 
-            assign o_iss_rs1_ex1_byp[g_i*2 +: 2] =
-                  ({2{pick_meta_tag[g_i][0]}} & win_r1_ex1_byp[0])
-                | ({2{pick_meta_tag[g_i][1]}} & win_r1_ex1_byp[1])
-                | ({2{pick_meta_tag[g_i][2]}} & win_r1_ex1_byp[2])
-                | ({2{pick_meta_tag[g_i][3]}} & win_r1_ex1_byp[3]);
+            assign o_iss_rs1_ex1_byp[g_i*3 +: 3] =
+                  ({3{pick_meta_tag[g_i][0]}} & win_r1_ex1_byp[0])
+                | ({3{pick_meta_tag[g_i][1]}} & win_r1_ex1_byp[1])
+                | ({3{pick_meta_tag[g_i][2]}} & win_r1_ex1_byp[2])
+                | ({3{pick_meta_tag[g_i][3]}} & win_r1_ex1_byp[3]);
 
-            assign o_iss_rs2_ex1_byp[g_i*2 +: 2] =
-                  ({2{pick_meta_tag[g_i][0]}} & win_r2_ex1_byp[0])
-                | ({2{pick_meta_tag[g_i][1]}} & win_r2_ex1_byp[1])
-                | ({2{pick_meta_tag[g_i][2]}} & win_r2_ex1_byp[2])
-                | ({2{pick_meta_tag[g_i][3]}} & win_r2_ex1_byp[3]);
+            assign o_iss_rs2_ex1_byp[g_i*3 +: 3] =
+                  ({3{pick_meta_tag[g_i][0]}} & win_r2_ex1_byp[0])
+                | ({3{pick_meta_tag[g_i][1]}} & win_r2_ex1_byp[1])
+                | ({3{pick_meta_tag[g_i][2]}} & win_r2_ex1_byp[2])
+                | ({3{pick_meta_tag[g_i][3]}} & win_r2_ex1_byp[3]);
         end
     endgenerate
+
+    assign o_head_tag = win_tag[0];
 
     // ------------------------------------------------------------------------
     // Sliced 3-Level MUX2 Tree for o_iss_uop (prevents ABC cross-slice factoring)
@@ -1577,8 +1610,7 @@ module p8_icq_issue #(
     // wakeup/pick (zero dependency on iss_vec), then merges with surviving
     // window entries via a single 5-way one-hot MUX after iss_vec.
     // ------------------------------------------------------------------------
-    assign {unused_occ_add_co, occ_plus_enq} =
-        {1'b0, occ_q} + {{(P_CNT_W - 1){1'b0}}, enq_cnt_raw};
+    // occ_norm_nxt computed after sel_w0 mux via occ_base_sel + enq_cnt_raw
 
     assign in_win_vec = win_oh_q[0] | win_oh_q[1] | win_oh_q[2] | win_oh_q[3];
 
@@ -1690,7 +1722,7 @@ module p8_icq_issue #(
             end
 
             for (g_i = 1; g_i < p_win_w; g_i = g_i + 1) begin : g_next_off_hi
-                assign next_live_off[g_i] = f_oh2bin(pick_rot[g_i]);
+                assign next_live_off[g_i] = p_idx_zero;
             end
         end
         else begin : g_find4_gen
@@ -1719,7 +1751,7 @@ module p8_icq_issue #(
     generate
         for (g_i = 0; g_i < p_win_w; g_i = g_i + 1) begin : g_next_live_rot
             assign next_live_oh[g_i]  = f_rotl_var(pick_rot[g_i], head0_bin_rotl_q[g_i]);
-            assign next_live_bin[g_i] = f_add_mod(head0_bin_nbin_q, {{(P_CNT_W - p_idx_w){1'b0}}, next_live_off[g_i]});
+            assign next_live_bin[g_i] = f_oh2bin(next_live_oh[g_i]);
         end
     endgenerate
 
@@ -1728,13 +1760,13 @@ module p8_icq_issue #(
     assign win_off[2]  = f_sub_mod(win_bin_q[2], head0_bin_q);
     assign win_off[3]  = f_sub_mod(win_bin_q[3], head0_bin_q);
 
-    assign occ_cand[0] = occ_plus_enq;
-    assign occ_cand[1] = occ_plus_enq - win_off[1];
-    assign occ_cand[2] = occ_plus_enq - win_off[2];
-    assign occ_cand[3] = occ_plus_enq - win_off[3];
-    assign occ_cand[4] = next_live_v0
-                         ? (occ_plus_enq - {{(P_CNT_W - p_idx_w){1'b0}}, next_live_off[0]})
-                         : {{(P_CNT_W - 2){1'b0}}, enq_cnt_raw};
+    assign occ_base[0] = occ_q;
+    assign occ_base[1] = occ_q - win_off[1];
+    assign occ_base[2] = occ_q - win_off[2];
+    assign occ_base[3] = occ_q - win_off[3];
+    assign occ_base[4] = next_live_v0
+                         ? (occ_q - {{(P_CNT_W - p_idx_w){1'b0}}, next_live_off[0]})
+                         : p_cnt_zero;
 
     // Fanout-shielded issue buffers (isolated from critical pick_oh / payload path)
     assign iss_clr_buf = iss_vec & active_clr_q;
@@ -1912,12 +1944,15 @@ module p8_icq_issue #(
 
     assign head0_bin_nxt = i_kill_valid ? (surv_none ? p_idx_zero : head0_bin_q) : head0_bin_norm_nxt;
 
-    assign occ_norm_nxt =
-          ({P_CNT_W{sel_w0[0]}} & occ_cand[0])
-        | ({P_CNT_W{sel_w0[1]}} & occ_cand[1])
-        | ({P_CNT_W{sel_w0[2]}} & occ_cand[2])
-        | ({P_CNT_W{sel_w0[3]}} & occ_cand[3])
-        | ({P_CNT_W{sel_w0[4]}} & occ_cand[4]);
+    assign occ_base_sel =
+          ({P_CNT_W{sel_w0[0]}} & occ_base[0])
+        | ({P_CNT_W{sel_w0[1]}} & occ_base[1])
+        | ({P_CNT_W{sel_w0[2]}} & occ_base[2])
+        | ({P_CNT_W{sel_w0[3]}} & occ_base[3])
+        | ({P_CNT_W{sel_w0[4]}} & occ_base[4]);
+
+    assign {unused_occ_add_co, occ_norm_nxt} =
+        {1'b0, occ_base_sel} + {{(P_CNT_W - 1){1'b0}}, enq_cnt_raw};
 
     assign occ_nxt = i_kill_valid ? surv_span : occ_norm_nxt;
 
@@ -1931,25 +1966,39 @@ module p8_icq_issue #(
                                       : (iss_cnt[0] ? live_m1 : live_plus_enq);
     assign live_nxt      = i_kill_valid ? surv_cnt : live_norm_nxt;
 
-    // Pre-compute room and active flags per candidate in parallel with wakeup/pick
+    // Pre-compute free-space thresholds cap_ge_cand[g][m] = (occ_base[g] <= D - m) before enq_oh arrives
     generate
-        for (g_i = 0; g_i < 5; g_i = g_i + 1) begin : g_room_cand
-            assign room_cand[g_i][0] = (occ_cand[g_i] <= P_CNT_W'(P_ICQ_DEPTH - 1));
-            assign room_cand[g_i][1] = (occ_cand[g_i] <= P_CNT_W'(P_ICQ_DEPTH - 2));
-            assign room_cand[g_i][2] = (occ_cand[g_i] <= P_CNT_W'(P_ICQ_DEPTH - 3));
+        for (g_i = 0; g_i < 5; g_i = g_i + 1) begin : g_cap_ge_cand
+            for (genvar g_m = 1; g_m <= 6; g_m = g_m + 1) begin : g_m_cmp
+                assign cap_ge_cand[g_i][g_m] = (occ_base[g_i] <= P_CNT_W'(P_ICQ_DEPTH - g_m));
+            end
         end
     endgenerate
+
+    assign cap_ge_sel =
+          ({6{sel_w0[0]}} & cap_ge_cand[0])
+        | ({6{sel_w0[1]}} & cap_ge_cand[1])
+        | ({6{sel_w0[2]}} & cap_ge_cand[2])
+        | ({6{sel_w0[3]}} & cap_ge_cand[3])
+        | ({6{sel_w0[4]}} & cap_ge_cand[4]);
 
     assign room_kill[0] = (surv_span <= P_CNT_W'(P_ICQ_DEPTH - 1));
     assign room_kill[1] = (surv_span <= P_CNT_W'(P_ICQ_DEPTH - 2));
     assign room_kill[2] = (surv_span <= P_CNT_W'(P_ICQ_DEPTH - 3));
 
-    assign enq_room_norm_nxt =
-          ({3{sel_w0[0]}} & room_cand[0])
-        | ({3{sel_w0[1]}} & room_cand[1])
-        | ({3{sel_w0[2]}} & room_cand[2])
-        | ({3{sel_w0[3]}} & room_cand[3])
-        | ({3{sel_w0[4]}} & room_cand[4]);
+    // Single 4-way one-hot mux on enq_oh[0..3] (zero adders/comparators on enq_valid path)
+    assign enq_room_norm_nxt[0] = (enq_oh[0] && cap_ge_sel[1])
+                               || (enq_oh[1] && cap_ge_sel[2])
+                               || (enq_oh[2] && cap_ge_sel[3])
+                               || (enq_oh[3] && cap_ge_sel[4]);
+    assign enq_room_norm_nxt[1] = (enq_oh[0] && cap_ge_sel[2])
+                               || (enq_oh[1] && cap_ge_sel[3])
+                               || (enq_oh[2] && cap_ge_sel[4])
+                               || (enq_oh[3] && cap_ge_sel[5]);
+    assign enq_room_norm_nxt[2] = (enq_oh[0] && cap_ge_sel[3])
+                               || (enq_oh[1] && cap_ge_sel[4])
+                               || (enq_oh[2] && cap_ge_sel[5])
+                               || (enq_oh[3] && cap_ge_sel[6]);
 
     assign active_norm_nxt = (occ_q != p_cnt_zero) || enq_raw_0;
 

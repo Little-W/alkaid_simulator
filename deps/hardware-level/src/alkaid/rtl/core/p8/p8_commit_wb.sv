@@ -134,6 +134,7 @@ module p8_commit_wb #(
     // ------------------------------------------------------------------------
     input  wire logic                  i_br_mispred,
     input  wire logic [P_TAG_W-1:0]    i_br_tag,
+    input  wire logic                  i_sys_flush,
 
     // ------------------------------------------------------------------------
     // External CLINT Interrupt Request
@@ -231,10 +232,10 @@ module p8_commit_wb #(
     // ========================================================================
     // Local Parameters
     // ========================================================================
-    localparam logic [P_TAG_W-1:0] p_rob_depth_tag = P_TAG_W'(P_ROB_DEPTH);
-    localparam logic [P_TAG_W-1:0] p_rob_last_tag  = p_rob_depth_tag - P_TAG_W'(1);
-    localparam logic [P_TAG_W-1:0] p_rob_last2_tag = p_rob_depth_tag - P_TAG_W'(2);
-    localparam logic [P_TAG_W-1:0] p_rob_last3_tag = p_rob_depth_tag - P_TAG_W'(3);
+    localparam logic [P_TAG_W:0]   p_rob_depth_cnt = (P_TAG_W+1)'(P_ROB_DEPTH);
+    localparam logic [P_TAG_W-1:0] p_rob_last_tag  = P_TAG_W'(P_ROB_DEPTH - 1);
+    localparam logic [P_TAG_W-1:0] p_rob_last2_tag = P_TAG_W'(P_ROB_DEPTH - 2);
+    localparam logic [P_TAG_W-1:0] p_rob_last3_tag = P_TAG_W'(P_ROB_DEPTH - 3);
 
     localparam int p_num_wb_src = 5;
     localparam int p_tree_n     = 1 << P_TAG_W;
@@ -263,7 +264,7 @@ module p8_commit_wb #(
     logic [P_TAG_W-1:0]      tail_q;
     logic [P_TAG_W-1:0]      tail_p1_q;
     logic [P_TAG_W-1:0]      tail_p2_q;
-    logic [P_TAG_W-1:0]      count_q;
+    logic [P_TAG_W:0]        count_q;
 
     localparam int p_xlen_bytes  = P_XLEN / 8;
     localparam int p_xlen_slices = P_XLEN / 16;
@@ -469,6 +470,7 @@ module p8_commit_wb #(
     assign retire0_fire = !trap_fire && !br_rollback_fire && h0_valid && h0_done;
 
     assign retire1_fire = retire0_fire
+                       && !i_sys_flush
                        && !h0_is_serial
                        && h1_valid && h1_done
                        && !h1_exc_valid
@@ -507,7 +509,7 @@ module p8_commit_wb #(
     logic               br_ge_h;
 
     assign br_ge_h          = (i_br_tag >= head_q);
-    assign br_age_wrap      = {1'b0, i_br_tag} + {1'b0, p_rob_depth_tag} - {1'b0, head_q};
+    assign br_age_wrap      = {1'b0, i_br_tag} + p_rob_depth_cnt - {1'b0, head_q};
     assign br_age           = br_ge_h ? (i_br_tag - head_q) : br_age_wrap[P_TAG_W-1:0];
     assign unused_br_age_co = br_age_wrap[P_TAG_W];
 
@@ -533,7 +535,7 @@ module p8_commit_wb #(
     // ========================================================================
     logic alloc_blocked;
 
-    assign alloc_blocked  = trap_fire || br_rollback_fire;
+    assign alloc_blocked  = i_br_mispred;
 
     assign o_alloc0_ready = !alloc_blocked && free_ge1_ctrl_q;
     assign o_alloc1_ready = !alloc_blocked && free_ge2_ctrl_q;
@@ -548,7 +550,7 @@ module p8_commit_wb #(
     logic alloc2_fire;
     logic [1:0] alloc_cnt_c;
 
-    assign alloc0_fire = i_alloc0_valid && o_alloc0_ready;
+    assign alloc0_fire = !trap_fire && !i_sys_flush && i_alloc0_valid && o_alloc0_ready;
     assign alloc1_fire = alloc0_fire && i_alloc1_valid && o_alloc1_ready;
     assign alloc2_fire = alloc1_fire && i_alloc2_valid && o_alloc2_ready;
 
@@ -624,27 +626,25 @@ module p8_commit_wb #(
     logic [P_TAG_W-1:0] tail_next;
     logic [P_TAG_W-1:0] tail_p1_next;
     logic [P_TAG_W-1:0] tail_p2_next;
-    logic [P_TAG_W-1:0] count_next;
+    logic [P_TAG_W:0]   count_next;
     logic [P_TAG_W:0]   count_sum;
-    logic               unused_count_co;
 
-    assign count_sum       = {1'b0, count_q} + {{(P_TAG_W-1){1'b0}}, alloc_cnt_c} - {{(P_TAG_W-1){1'b0}}, retire_cnt_c};
-    assign unused_count_co = count_sum[P_TAG_W];
+    assign count_sum       = count_q + {{(P_TAG_W-1){1'b0}}, alloc_cnt_c} - {{(P_TAG_W-1){1'b0}}, retire_cnt_c};
 
     always_comb begin
         head_next  = head_q;
         tail_next  = tail_q;
-        count_next = count_sum[P_TAG_W-1:0];
+        count_next = count_sum;
 
-        if (trap_fire) begin
+        if (trap_fire || i_sys_flush) begin
             head_next  = P_TAG_W'(0);
             tail_next  = P_TAG_W'(0);
-            count_next = P_TAG_W'(0);
+            count_next = (P_TAG_W+1)'(0);
         end
         else if (br_rollback_fire) begin
             head_next  = head_q;
             tail_next  = br_tag_p1;
-            count_next = br_age + P_TAG_W'(1);
+            count_next = {1'b0, br_age} + (P_TAG_W+1)'(1);
         end
         else begin
             case (retire_cnt_c)
@@ -671,15 +671,15 @@ module p8_commit_wb #(
     assign tail_p2_next = (tail_next == p_rob_last2_tag) ? P_TAG_W'(0) :
                           (tail_next == p_rob_last_tag)  ? P_TAG_W'(1) : (tail_next + P_TAG_W'(2));
 
-    logic [P_TAG_W-1:0] free_slots_next;
+    logic [P_TAG_W:0]   free_slots_next;
     logic               free_ge1_next;
     logic               free_ge2_next;
     logic               free_ge3_next;
 
-    assign free_slots_next = p_rob_depth_tag - count_next;
-    assign free_ge1_next   = (free_slots_next >= P_TAG_W'(1));
-    assign free_ge2_next   = (free_slots_next >= P_TAG_W'(2));
-    assign free_ge3_next   = (free_slots_next >= P_TAG_W'(3));
+    assign free_slots_next = p_rob_depth_cnt - count_next;
+    assign free_ge1_next   = (free_slots_next >= (P_TAG_W+1)'(1));
+    assign free_ge2_next   = (free_slots_next >= (P_TAG_W+1)'(2));
+    assign free_ge3_next   = (free_slots_next >= (P_TAG_W+1)'(3));
 
     logic [P_ROB_DEPTH-1:0] head_ge_mask_next;
     logic [P_ROB_DEPTH-1:0] head0_oh_next;
@@ -692,7 +692,12 @@ module p8_commit_wb #(
     generate
         for (g_idx = 0; g_idx < P_ROB_DEPTH; g_idx = g_idx + 1) begin : g_ptr_dec_next
             localparam logic [P_TAG_W-1:0] p_idx_tag = g_idx[P_TAG_W-1:0];
-            assign head_ge_mask_next[g_idx] = (p_idx_tag >= head_next);
+            if (g_idx == ((1 << P_TAG_W) - 1)) begin : g_hge_max
+                assign head_ge_mask_next[g_idx] = 1'b1;
+            end
+            else begin : g_hge_gen
+                assign head_ge_mask_next[g_idx] = (p_idx_tag >= head_next);
+            end
             assign head0_oh_next[g_idx]     = (head_next    == p_idx_tag);
             assign head1_oh_next[g_idx]     = (head_p1_next == p_idx_tag);
             assign head2_oh_next[g_idx]     = (head_p2_next == p_idx_tag);
@@ -742,7 +747,7 @@ module p8_commit_wb #(
 
             always_comb begin
                 rob_valid_next[g_idx] = rob_valid_q[g_idx];
-                if (trap_fire) begin
+                if (trap_fire || i_sys_flush) begin
                     rob_valid_next[g_idx] = 1'b0;
                 end
                 else if (br_rollback_fire && entry_younger_than_br[g_idx]) begin
@@ -763,7 +768,7 @@ module p8_commit_wb #(
                     rob_done_q[g_idx]      <= 1'b0;
                     rob_exc_valid_q[g_idx] <= 1'b0;
                 end
-                else if (trap_fire) begin
+                else if (trap_fire || i_sys_flush) begin
                     rob_valid_q[g_idx]     <= 1'b0;
                     rob_done_q[g_idx]      <= 1'b0;
                     rob_exc_valid_q[g_idx] <= 1'b0;
@@ -997,7 +1002,7 @@ module p8_commit_wb #(
             tail_q               <= P_TAG_W'(0);
             tail_p1_q            <= P_TAG_W'(1);
             tail_p2_q            <= P_TAG_W'(2);
-            count_q              <= P_TAG_W'(0);
+            count_q              <= (P_TAG_W+1)'(0);
 
             for (int r = 0; r < p_xlen_bytes; r = r + 1) begin
                 head_pc_rep_q[r]    <= P_TAG_W'(0);
@@ -1143,7 +1148,7 @@ module p8_commit_wb #(
             sbuf_commit_valid_q  <= sbuf_commit0_valid_c;
             sbuf_commit1_valid_q <= sbuf_commit1_valid_c;
             sbuf_commit2_valid_q <= sbuf_commit2_valid_c;
-            sbuf_abort_all_q     <= trap_fire;
+            sbuf_abort_all_q     <= trap_fire || i_sys_flush;
             sbuf_abort_younger_q <= br_rollback_fire;
 
             retire_cnt_q         <= retire_cnt_c;
@@ -1226,8 +1231,8 @@ module p8_commit_wb #(
 
     assign o_retire_cnt         = retire_cnt_q;
     assign o_rob_head_id        = head_q;
-    assign o_rob_empty          = (count_q == P_TAG_W'(0));
-    assign o_rob_full           = (count_q == p_rob_depth_tag);
+    assign o_rob_empty          = (count_q == (P_TAG_W+1)'(0));
+    assign o_rob_full           = (count_q == p_rob_depth_cnt);
 
     // 6-port ROB completed-value read for ID operand bypass
     assign o_rob_rdone0 = rob_valid_q[i_rob_rtag0] && rob_done_q[i_rob_rtag0];
@@ -1329,7 +1334,7 @@ module p8_commit_wb #(
 
     // Absorb unused signals for lint cleanliness
     logic unused_meta;
-    assign unused_meta = unused_wb_rd_inputs ^ unused_br_age_co ^ unused_count_co;
+    assign unused_meta = unused_wb_rd_inputs ^ unused_br_age_co;
 
 endmodule
 
