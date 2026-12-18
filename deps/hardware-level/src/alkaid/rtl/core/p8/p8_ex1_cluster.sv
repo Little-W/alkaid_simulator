@@ -253,18 +253,21 @@ module p8_ex1_cluster #(
     logic               btb_upd_is_jalr_q;
     logic               btb_upd_mispred_q;
 
-    logic               agu0_valid_q;
-    logic [p_tag_w-1:0] agu0_tag_q;
-    logic [p_w-1:0]     agu0_va_q;
-    logic               agu0_exc_valid_q;
-    logic [3:0]         agu0_exc_cause_q;
+    // Retimed AGU0/AGU1 input pipeline registers (severs IS-stage 64b CARRY4x16
+    // adder from operand bypass while preserving 0-cycle Load-to-Use latency)
+    logic               agu0_in_valid_q;
+    logic [p_tag_w-1:0] agu0_in_tag_q;
+    logic               agu0_in_is_store_q;
+    logic [2:0]         agu0_in_mem_size_q;
+    logic [p_w-1:0]     agu0_in_base_q;
+    logic [p_w-1:0]     agu0_in_imm_q;
 
-    logic               agu1_valid_q;
-    logic [p_tag_w-1:0] agu1_tag_q;
-    logic [p_w-1:0]     agu1_va_q;
-    logic               agu1_exc_valid_q;
-    logic [3:0]         agu1_exc_cause_q;
-
+    logic               agu1_in_valid_q;
+    logic [p_tag_w-1:0] agu1_in_tag_q;
+    logic               agu1_in_is_store_q;
+    logic [2:0]         agu1_in_mem_size_q;
+    logic [p_w-1:0]     agu1_in_base_q;
+    logic [p_w-1:0]     agu1_in_imm_q;
     logic               agu1_bank_replay_q;
 
     // -------------------------------------------------------------------------
@@ -286,19 +289,19 @@ module p8_ex1_cluster #(
     assign bru_i_pred_taken    = i_bru_pred_taken;
     assign bru_i_pred_target   = i_bru_pred_target;
 
-    assign agu_i_agu0_valid    = i_agu0_valid;
-    assign agu_i_agu0_is_store = i_agu0_is_store;
-    assign agu_i_agu0_mem_size = i_agu0_mem_size;
-    assign agu_i_agu0_base     = i_agu0_base;
-    assign agu_i_agu0_imm      = i_agu0_imm;
+    assign agu_i_agu0_valid    = agu0_in_valid_q;
+    assign agu_i_agu0_is_store = agu0_in_is_store_q;
+    assign agu_i_agu0_mem_size = agu0_in_mem_size_q;
+    assign agu_i_agu0_base     = agu0_in_base_q;
+    assign agu_i_agu0_imm      = agu0_in_imm_q;
 
     generate
         if (P_NUM_AGU >= 2) begin : g_agu1_in
-            assign agu_i_agu1_valid    = i_agu1_valid;
-            assign agu_i_agu1_is_store = i_agu1_is_store;
-            assign agu_i_agu1_mem_size = i_agu1_mem_size;
-            assign agu_i_agu1_base     = i_agu1_base;
-            assign agu_i_agu1_imm      = i_agu1_imm;
+            assign agu_i_agu1_valid    = agu1_in_valid_q;
+            assign agu_i_agu1_is_store = agu1_in_is_store_q;
+            assign agu_i_agu1_mem_size = agu1_in_mem_size_q;
+            assign agu_i_agu1_base     = agu1_in_base_q;
+            assign agu_i_agu1_imm      = agu1_in_imm_q;
         end
         else begin : g_no_agu1_in
             logic unused_agu1_in;
@@ -339,8 +342,7 @@ module p8_ex1_cluster #(
             bru_taken_q        <= 1'b0;
             bru_mispred_q      <= 1'b0;
             btb_upd_valid_q    <= 1'b0;
-            agu0_valid_q       <= 1'b0;
-            agu0_exc_valid_q   <= 1'b0;
+            agu0_in_valid_q    <= 1'b0;
         end
         else begin
             wk0_valid_q        <= p0_wakeup_valid;
@@ -350,8 +352,7 @@ module p8_ex1_cluster #(
             bru_taken_q        <= (!i_flush) && i_bru_valid && bru_o_taken;
             bru_mispred_q      <= (!i_flush) && bru_o_mispred;
             btb_upd_valid_q    <= (!i_flush) && bru_o_btb_upd_valid;
-            agu0_valid_q       <= (!i_flush) && agu_o_agu0_valid;
-            agu0_exc_valid_q   <= (!i_flush) && agu_o_agu0_exc_valid;
+            agu0_in_valid_q    <= (!i_flush) && i_agu0_valid;
         end
     end
 
@@ -375,30 +376,32 @@ module p8_ex1_cluster #(
         btb_upd_is_jalr_q <= bru_o_btb_upd_is_jalr;
         btb_upd_mispred_q <= bru_o_btb_upd_mispred;
 
-        agu0_tag_q        <= i_agu0_tag;
-        agu0_va_q         <= agu_o_agu0_va;
-        agu0_exc_cause_q  <= agu_o_agu0_exc_cause;
+        agu0_in_tag_q      <= i_agu0_tag;
+        agu0_in_is_store_q <= i_agu0_is_store;
+        agu0_in_mem_size_q <= i_agu0_mem_size;
+        agu0_in_base_q     <= i_agu0_base;
+        agu0_in_imm_q      <= i_agu0_imm;
     end
 
     generate
         if (P_NUM_AGU >= 2) begin : g_agu1_regs
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    agu1_valid_q       <= 1'b0;
-                    agu1_exc_valid_q   <= 1'b0;
+                    agu1_in_valid_q    <= 1'b0;
                     agu1_bank_replay_q <= 1'b0;
                 end
                 else begin
-                    agu1_valid_q       <= (!i_flush) && agu_o_agu1_valid;
-                    agu1_exc_valid_q   <= (!i_flush) && agu_o_agu1_exc_valid;
+                    agu1_in_valid_q    <= (!i_flush) && i_agu1_valid;
                     agu1_bank_replay_q <= (!i_flush) && agu_o_agu1_bank_replay;
                 end
             end
 
             always_ff @(posedge clk) begin
-                agu1_tag_q       <= i_agu1_tag;
-                agu1_va_q        <= agu_o_agu1_va;
-                agu1_exc_cause_q <= agu_o_agu1_exc_cause;
+                agu1_in_tag_q      <= i_agu1_tag;
+                agu1_in_is_store_q <= i_agu1_is_store;
+                agu1_in_mem_size_q <= i_agu1_mem_size;
+                agu1_in_base_q     <= i_agu1_base;
+                agu1_in_imm_q      <= i_agu1_imm;
             end
         end
         else begin : g_no_agu1_regs
@@ -406,11 +409,12 @@ module p8_ex1_cluster #(
             assign unused_agu1_out    = agu_o_agu1_valid ^ (^agu_o_agu1_va)
                                       ^ agu_o_agu1_exc_valid ^ (^agu_o_agu1_exc_cause)
                                       ^ agu_o_agu1_bank_replay;
-            assign agu1_valid_q       = 1'b0;
-            assign agu1_tag_q         = '0;
-            assign agu1_va_q          = '0;
-            assign agu1_exc_valid_q   = 1'b0;
-            assign agu1_exc_cause_q   = 4'd0;
+            assign agu1_in_valid_q    = 1'b0;
+            assign agu1_in_tag_q      = '0;
+            assign agu1_in_is_store_q = 1'b0;
+            assign agu1_in_mem_size_q = 3'd0;
+            assign agu1_in_base_q     = '0;
+            assign agu1_in_imm_q      = '0;
             assign agu1_bank_replay_q = 1'b0;
         end
     endgenerate
@@ -720,19 +724,19 @@ module p8_ex1_cluster #(
     assign o_btb_upd_is_jalr  = btb_upd_is_jalr_q;
     assign o_btb_upd_mispred  = btb_upd_mispred_q;
 
-    assign o_agu0_valid       = agu0_valid_q;
-    assign o_agu0_tag         = agu0_tag_q;
-    assign o_agu0_va          = agu0_va_q;
-    assign o_agu0_exc_valid   = agu0_exc_valid_q;
-    assign o_agu0_exc_cause   = agu0_exc_cause_q;
+    assign o_agu0_valid       = agu_o_agu0_valid;
+    assign o_agu0_tag         = agu0_in_tag_q;
+    assign o_agu0_va          = agu_o_agu0_va;
+    assign o_agu0_exc_valid   = agu_o_agu0_exc_valid;
+    assign o_agu0_exc_cause   = agu_o_agu0_exc_cause;
 
-    assign o_agu1_valid       = agu1_valid_q;
-    assign o_agu1_tag         = agu1_tag_q;
-    assign o_agu1_va          = agu1_va_q;
-    assign o_agu1_exc_valid   = agu1_exc_valid_q;
-    assign o_agu1_exc_cause   = agu1_exc_cause_q;
+    assign o_agu1_valid       = (P_NUM_AGU >= 2) ? agu_o_agu1_valid       : 1'b0;
+    assign o_agu1_tag         = (P_NUM_AGU >= 2) ? agu1_in_tag_q          : '0;
+    assign o_agu1_va          = (P_NUM_AGU >= 2) ? agu_o_agu1_va          : '0;
+    assign o_agu1_exc_valid   = (P_NUM_AGU >= 2) ? agu_o_agu1_exc_valid   : 1'b0;
+    assign o_agu1_exc_cause   = (P_NUM_AGU >= 2) ? agu_o_agu1_exc_cause   : 4'd0;
 
-    assign o_agu1_bank_replay = agu1_bank_replay_q;
+    assign o_agu1_bank_replay = (P_NUM_AGU >= 2) ? agu_o_agu1_bank_replay : 1'b0;
 
 endmodule
 

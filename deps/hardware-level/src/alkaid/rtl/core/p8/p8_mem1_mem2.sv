@@ -598,34 +598,28 @@ module p8_mem1_mem2 #(
 
     logic m2_p0_not_killed;
     logic m2_p0_active;
-    logic m2_p0_fault;
     logic m2_p0_tlb_miss;
     logic m2_p0_ld_ok;
-    logic m2_p0_ld_fwd_hit;
-    logic m2_p0_ld_cache_hit;
-    logic m2_p0_ld_hit;
     logic m2_p0_ld_mmio_req;
     logic m2_p0_ld_miss_req;
-    logic m2_p0_st_done;
     logic m2_p0_replay;
-    logic m2_p0_wb_fire;
+    logic m2_p0_active_nokill;
+    logic m2_p0_fault_nokill;
     logic m2_p0_ld_ok_nokill;
+    logic m2_p0_ld_hit_nokill;
+    logic m2_p0_st_done_nokill;
+    logic m2_p0_wb_fire;
     logic m2_p0_wakeup_fire;
 
     assign m2_p0_not_killed   = !(i_kill_valid && i_kill_tag_mask[m2_p0_tag_q]);
     assign m2_p0_active       = m2_p0_valid_q && (!i_flush) && m2_p0_not_killed;
-    assign m2_p0_fault        = m2_p0_active && m2_p0_tlb_hit_q && m2_p0_tlb_fault_q;
     assign m2_p0_tlb_miss     = m2_p0_active && (!m2_p0_tlb_hit_q);
     assign m2_p0_ld_ok        = m2_p0_ld_ok_q && (!i_flush) && m2_p0_not_killed;
 
-    assign m2_p0_ld_fwd_hit   = m2_p0_ld_ok && sbuf_o_ld0_fwd_valid && (!dcache_o_ld0_s2_is_mmio);
-    assign m2_p0_ld_cache_hit = m2_p0_ld_ok && (!sbuf_o_ld0_fwd_valid) && dcache_o_ld0_s2_hit;
-    assign m2_p0_ld_hit       = m2_p0_ld_fwd_hit || m2_p0_ld_cache_hit;
 
     assign m2_p0_ld_mmio_req  = m2_p0_ld_ok && dcache_o_ld0_s2_is_mmio && sbuf_o_empty;
     assign m2_p0_ld_miss_req  = m2_p0_ld_ok && (!sbuf_o_ld0_fwd_valid) && (!sbuf_o_ld0_partial_replay) && dcache_o_ld0_s2_miss;
 
-    assign m2_p0_st_done      = m2_p0_active && m2_p0_is_store_q && m2_p0_tlb_hit_q && (!m2_p0_tlb_fault_q) && m2_p0_st_alloc_ok_q;
 
     assign m2_p0_replay =
         m2_p0_tlb_miss ||
@@ -635,11 +629,17 @@ module p8_mem1_mem2 #(
         (m2_p0_ld_miss_req && (mshr_o_mshr_full || (miss_pipe_valid_q && mshr_o_mshr_busy))) ||
         (m2_p0_active && m2_p0_is_store_q && m2_p0_tlb_hit_q && (!m2_p0_tlb_fault_q) && (!m2_p0_st_alloc_ok_q));
 
-    assign m2_p0_wb_fire     = m2_p0_fault || m2_p0_ld_hit || m2_p0_st_done;
-    assign m2_p0_ld_ok_nokill = m2_p0_ld_ok_q && (!i_flush);
-    assign m2_p0_wakeup_fire  = m2_p0_ld_ok_nokill && m2_p0_rd_we_q
-                             && ((sbuf_o_ld0_fwd_valid && (!dcache_o_ld0_s2_is_mmio))
-                                 || ((!sbuf_o_ld0_fwd_valid) && dcache_o_ld0_s2_hit));
+    // Decouple combinational WB / wakeup / status outputs from i_kill_tag_mask (head_q):
+    // u_commit_wb already discards writebacks & exceptions for killed younger entries.
+    assign m2_p0_active_nokill  = m2_p0_valid_q && (!i_flush);
+    assign m2_p0_fault_nokill   = m2_p0_active_nokill && m2_p0_tlb_hit_q && m2_p0_tlb_fault_q;
+    assign m2_p0_ld_ok_nokill   = m2_p0_ld_ok_q && (!i_flush);
+    assign m2_p0_ld_hit_nokill  = m2_p0_ld_ok_nokill
+                               && ((sbuf_o_ld0_fwd_valid && (!dcache_o_ld0_s2_is_mmio))
+                                   || ((!sbuf_o_ld0_fwd_valid) && dcache_o_ld0_s2_hit));
+    assign m2_p0_st_done_nokill = m2_p0_active_nokill && m2_p0_is_store_q && m2_p0_tlb_hit_q && (!m2_p0_tlb_fault_q) && m2_p0_st_alloc_ok_q;
+    assign m2_p0_wb_fire        = m2_p0_fault_nokill || m2_p0_ld_hit_nokill || m2_p0_st_done_nokill;
+    assign m2_p0_wakeup_fire    = m2_p0_ld_hit_nokill && m2_p0_rd_we_q;
 
     // -------------------------------------------------------------------------
     // Port 1 Pipeline & Arbitration (Optional: gated off when P_NUM_MEM == 1)
@@ -863,19 +863,14 @@ module p8_mem1_mem2 #(
 
             logic m2_p1_not_killed;
             logic m2_p1_active;
-            logic m2_p1_fault;
             logic m2_p1_tlb_miss;
             logic m2_p1_ld_ok;
             logic [7:0] m2_p1_comb_fwd_mask;
             logic       m2_p1_any_fwd;
             logic       m2_p1_sbuf_partial;
             logic       unused_sbuf_ld1_flags;
-            logic m2_p1_ld_fwd_hit;
-            logic m2_p1_ld_cache_hit;
-            logic m2_p1_ld_hit;
             logic m2_p1_ld_mmio_req;
             logic m2_p1_ld_miss_req;
-            logic m2_p1_st_done;
             logic m2_p1_replay;
             logic m2_p1_wb_fire;
             logic m2_p1_ld_ok_nokill;
@@ -884,7 +879,6 @@ module p8_mem1_mem2 #(
             assign unused_sbuf_ld1_flags = sbuf_o_ld1_fwd_valid ^ sbuf_o_ld1_partial_replay;
             assign m2_p1_not_killed      = !(i_kill_valid && i_kill_tag_mask[m2_p1_tag_q]);
             assign m2_p1_active          = m2_p1_valid_q && (!i_flush) && m2_p1_not_killed;
-            assign m2_p1_fault           = m2_p1_active && m2_p1_tlb_hit_q && m2_p1_tlb_fault_q;
             assign m2_p1_tlb_miss        = m2_p1_active && (!m2_p1_tlb_hit_q);
             assign m2_p1_ld_ok           = m2_p1_ld_ok_q && (!i_flush) && m2_p1_not_killed;
 
@@ -892,13 +886,9 @@ module p8_mem1_mem2 #(
             assign m2_p1_any_fwd         = (|m2_p1_comb_fwd_mask) && (m2_p1_comb_fwd_mask == m2_p1_mask_q);
             assign m2_p1_sbuf_partial    = (|m2_p1_comb_fwd_mask) && (m2_p1_comb_fwd_mask != m2_p1_mask_q);
 
-            assign m2_p1_ld_fwd_hit      = m2_p1_ld_ok && m2_p1_any_fwd && (!dcache_o_ld1_s2_is_mmio);
-            assign m2_p1_ld_cache_hit    = m2_p1_ld_ok && (!m2_p1_any_fwd) && dcache_o_ld1_s2_hit;
-            assign m2_p1_ld_hit          = m2_p1_ld_fwd_hit || m2_p1_ld_cache_hit;
 
             assign m2_p1_ld_mmio_req     = m2_p1_ld_ok && dcache_o_ld1_s2_is_mmio && sbuf_o_empty && (!m2_p0_ld_mmio_req);
             assign m2_p1_ld_miss_req     = m2_p1_ld_ok && (!m2_p1_any_fwd) && (!m2_p1_sbuf_partial) && dcache_o_ld1_s2_miss;
-            assign m2_p1_st_done         = m2_p1_active && m2_p1_is_store_q && m2_p1_tlb_hit_q && (!m2_p1_tlb_fault_q) && m2_p1_st_alloc_ok_q;
 
             assign m2_p1_replay =
                 m2_p1_tlb_miss ||
@@ -909,11 +899,20 @@ module p8_mem1_mem2 #(
                 (m2_p1_ld_miss_req && (m2_p0_ld_miss_req || mshr_o_mshr_full || (miss_pipe_valid_q && mshr_o_mshr_busy))) ||
                 (m2_p1_active && m2_p1_is_store_q && m2_p1_tlb_hit_q && (!m2_p1_tlb_fault_q) && (!m2_p1_st_alloc_ok_q));
 
-            assign m2_p1_wb_fire      = m2_p1_fault || m2_p1_ld_hit || m2_p1_st_done;
-            assign m2_p1_ld_ok_nokill = m2_p1_ld_ok_q && (!i_flush);
-            assign m2_p1_wakeup_fire  = m2_p1_ld_ok_nokill && m2_p1_rd_we_q
-                                     && ((m2_p1_any_fwd && (!dcache_o_ld1_s2_is_mmio))
-                                         || ((!m2_p1_any_fwd) && dcache_o_ld1_s2_hit));
+            logic m2_p1_active_nokill;
+            logic m2_p1_fault_nokill;
+            logic m2_p1_ld_hit_nokill;
+            logic m2_p1_st_done_nokill;
+
+            assign m2_p1_active_nokill  = m2_p1_valid_q && (!i_flush);
+            assign m2_p1_fault_nokill   = m2_p1_active_nokill && m2_p1_tlb_hit_q && m2_p1_tlb_fault_q;
+            assign m2_p1_ld_ok_nokill   = m2_p1_ld_ok_q && (!i_flush);
+            assign m2_p1_ld_hit_nokill  = m2_p1_ld_ok_nokill
+                                       && ((m2_p1_any_fwd && (!dcache_o_ld1_s2_is_mmio))
+                                           || ((!m2_p1_any_fwd) && dcache_o_ld1_s2_hit));
+            assign m2_p1_st_done_nokill = m2_p1_active_nokill && m2_p1_is_store_q && m2_p1_tlb_hit_q && (!m2_p1_tlb_fault_q) && m2_p1_st_alloc_ok_q;
+            assign m2_p1_wb_fire        = m2_p1_fault_nokill || m2_p1_ld_hit_nokill || m2_p1_st_done_nokill;
+            assign m2_p1_wakeup_fire    = m2_p1_ld_hit_nokill && m2_p1_rd_we_q;
 
             // MSHR miss mux (P0 > P1)
             assign miss_pipe_enq         = (!i_flush) && (!mshr_o_mshr_full) && (!(miss_pipe_valid_q && mshr_o_mshr_busy))
@@ -961,20 +960,20 @@ module p8_mem1_mem2 #(
             assign o_wb1_valid           = m2_p1_wb_fire;
             assign o_wb1_tag             = m2_p1_tag_q;
             assign o_wb1_rd              = m2_p1_rd_q;
-            assign o_wb1_rd_we           = m2_p1_ld_hit && m2_p1_rd_we_q;
+            assign o_wb1_rd_we           = m2_p1_ld_hit_nokill && m2_p1_rd_we_q;
             assign o_wb1_data            = m2_p1_ext_data;
-            assign o_wb1_exc_valid       = m2_p1_fault;
+            assign o_wb1_exc_valid       = m2_p1_fault_nokill;
             assign o_wb1_exc_cause       = m2_p1_exc_cause_q;
             assign o_wb1_tval            = m2_p1_va_q;
             assign o_replay1_valid       = replay1_valid_q;
             assign o_replay1_tag         = replay1_tag_q;
 
             assign o_early_wakeup1_valid =
-                m2_p1_ld_ok && m2_p1_rd_we_q && (!dcache_o_ld1_s2_is_mmio) && (!dcache_o_ld1_s2_bank_conflict);
+                m2_p1_ld_ok_nokill && m2_p1_rd_we_q && (!dcache_o_ld1_s2_is_mmio) && (!dcache_o_ld1_s2_bank_conflict);
             assign o_early_wakeup1_tag   = m2_p1_tag_q;
             assign o_early_wakeup1_rd    = m2_p1_rd_q;
 
-            assign p1_st_replay_pend     = m2_p1_valid_q && m2_p1_is_store_q && (!m2_p1_st_alloc_ok_q) && (!m2_p1_fault);
+            assign p1_st_replay_pend     = m2_p1_valid_q && m2_p1_is_store_q && (!m2_p1_st_alloc_ok_q) && (!m2_p1_fault_nokill);
         end
         else begin : g_no_p1
             logic unused_p1_inputs;
@@ -1320,9 +1319,9 @@ module p8_mem1_mem2 #(
     assign o_wb0_valid           = m2_p0_wb_fire;
     assign o_wb0_tag             = m2_p0_tag_q;
     assign o_wb0_rd              = m2_p0_rd_q;
-    assign o_wb0_rd_we           = m2_p0_ld_hit && m2_p0_rd_we_q;
+    assign o_wb0_rd_we           = m2_p0_ld_hit_nokill && m2_p0_rd_we_q;
     assign o_wb0_data            = m2_p0_ext_data;
-    assign o_wb0_exc_valid       = m2_p0_fault;
+    assign o_wb0_exc_valid       = m2_p0_fault_nokill;
     assign o_wb0_exc_cause       = m2_p0_exc_cause_q;
     assign o_wb0_tval            = {m2_p0_va_hi_q, m2_p0_pa_q[11:0]};
     assign o_replay0_valid       = replay0_valid_q;
@@ -1343,14 +1342,14 @@ module p8_mem1_mem2 #(
 
     assign o_sbuf_full           = sbuf_o_full;
     assign o_sbuf_empty          = sbuf_o_empty;
-    assign o_st_replay_pend      = (m2_p0_valid_q && m2_p0_is_store_q && (!m2_p0_st_alloc_ok_q) && (!m2_p0_fault))
+    assign o_st_replay_pend      = (m2_p0_valid_q && m2_p0_is_store_q && (!m2_p0_st_alloc_ok_q) && (!m2_p0_fault_nokill))
                                 || p1_st_replay_pend;
     assign o_mshr_full           = mshr_o_mshr_full;
     assign o_mshr_busy           = mshr_o_mshr_busy || refill_pipe_valid_q || miss_pipe_valid_q;
     assign o_mmio_busy           = dcache_o_mmio_busy;
 
     assign o_early_wakeup0_valid =
-        m2_p0_ld_ok && m2_p0_rd_we_q && (!dcache_o_ld0_s2_is_mmio) && (!dcache_o_ld0_s2_bank_conflict);
+        m2_p0_ld_ok_nokill && m2_p0_rd_we_q && (!dcache_o_ld0_s2_is_mmio) && (!dcache_o_ld0_s2_bank_conflict);
     assign o_early_wakeup0_tag   = m2_p0_tag_q;
     assign o_early_wakeup0_rd    = m2_p0_rd_q;
 

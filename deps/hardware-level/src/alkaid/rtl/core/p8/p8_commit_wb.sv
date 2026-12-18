@@ -320,7 +320,13 @@ module p8_commit_wb #(
     logic [P_XLEN-1:0]       exc_sc_tval_q;
 
     // Primary pointers & count (power-of-2 wrap arithmetic)
+    // Pre-register head_p1_q, head_p2_q, head_oh0_q, head_ge_mask_q to cut
+    // head_q_reg fanout and eliminate combinational head_q adders/decoders/comparators.
     logic [P_TAG_W-1:0]      head_q;
+    logic [P_TAG_W-1:0]      head_p1_q;
+    logic [P_TAG_W-1:0]      head_p2_q;
+    logic [P_ROB_DEPTH-1:0]  head_oh0_q;
+    logic [P_ROB_DEPTH-1:0]  head_ge_mask_q;
     logic [P_TAG_W-1:0]      tail_q;
     logic [P_TAG_W:0]        count_q;
 
@@ -332,9 +338,9 @@ module p8_commit_wb #(
     logic [P_TAG_W-1:0]      tail_p3;
     logic [P_TAG_W-1:0]      br_tag_p1;
 
-    assign head_p1   = head_q + P_TAG_W'(1);
-    assign head_p2   = head_q + P_TAG_W'(2);
-    assign head_p3   = head_q + P_TAG_W'(3);
+    assign head_p1   = head_p1_q;
+    assign head_p2   = head_p2_q;
+    assign head_p3   = head_p2_q + P_TAG_W'(1);
     assign tail_p1   = tail_q + P_TAG_W'(1);
     assign tail_p2   = tail_q + P_TAG_W'(2);
     assign tail_p3   = tail_q + P_TAG_W'(3);
@@ -515,12 +521,7 @@ module p8_commit_wb #(
             localparam logic [P_TAG_W-1:0] p_idx_tag = g_idx[P_TAG_W-1:0];
             logic idx_ge_h;
             logic idx_gt_br;
-            if (g_idx == (P_ROB_DEPTH - 1)) begin : g_ge_max
-                assign idx_ge_h = 1'b1;
-            end
-            else begin : g_ge_lt
-                assign idx_ge_h = (p_idx_tag >= head_q);
-            end
+            assign idx_ge_h = head_ge_mask_q[g_idx];
             if (g_idx == 0) begin : g_gt_zero
                 assign idx_gt_br = 1'b0;
             end
@@ -1056,54 +1057,100 @@ module p8_commit_wb #(
     logic [P_CAUSE_W-1:0] sc_upd_cause;
     logic [P_XLEN-1:0]    sc_upd_tval;
 
-    always_comb begin
-        logic [P_TAG_W-1:0] best_age;
-        logic [P_TAG_W-1:0] cand_age;
-        logic               cur_valid;
+    // Balanced 3-level binary reduction tree for oldest exception sidecar (slot 0 = cur, slots 1..5 = wb[0..4])
+    logic               sc_slot_v   [0:5];
+    logic [P_TAG_W-1:0] sc_slot_age [0:5];
+    logic [2:0]         sc_slot_id  [0:5];
 
-        best_age  = exc_sc_tag_q - head_q;
-        cur_valid = exc_sc_valid_q && !(br_rollback_fire && (best_age > br_age));
-        sc_nxt_valid = cur_valid;
-        sc_upd       = 1'b0;
-        sc_use_wb    = 1'b0;
-        sc_wb_sel    = 3'd0;
+    always_comb begin
+        logic               l1_v   [0:2];
+        logic [P_TAG_W-1:0] l1_age [0:2];
+        logic [2:0]         l1_id  [0:2];
+        logic               l2_v;
+        logic [P_TAG_W-1:0] l2_age;
+        logic [2:0]         l2_id;
+        logic               win_v;
+        logic [2:0]         win_id;
+
+        sc_slot_v[0]   = exc_sc_valid_q && !(br_rollback_fire && entry_younger_than_br[exc_sc_tag_q]);
+        sc_slot_age[0] = exc_sc_tag_q - head_q;
+        sc_slot_id[0]  = 3'd0;
+
+        for (int k = 0; k < 5; k = k + 1) begin
+            sc_slot_v[k+1]   = 1'b0;
+            sc_slot_age[k+1] = {P_TAG_W{1'b0}};
+            sc_slot_id[k+1]  = 3'(k + 1);
+        end
+        for (int k = 0; k < p_num_wb_src; k = k + 1) begin
+            sc_slot_v[k+1]   = wb_valid[k] && wb_exc_valid[k]
+                            && rob_valid_q[wb_tag[k]] && !rob_done_q[wb_tag[k]]
+                            && !(br_rollback_fire && entry_younger_than_br[wb_tag[k]]);
+            sc_slot_age[k+1] = wb_tag[k] - head_q;
+            sc_slot_id[k+1]  = 3'(k + 1);
+        end
+
+        // Level 1: 3 parallel 2-way comparisons (left wins on tie, right wins on strict <)
+        for (int p = 0; p < 3; p = p + 1) begin
+            if (sc_slot_v[2*p+1] && (!sc_slot_v[2*p] || (sc_slot_age[2*p+1] < sc_slot_age[2*p]))) begin
+                l1_v[p]   = 1'b1;
+                l1_age[p] = sc_slot_age[2*p+1];
+                l1_id[p]  = sc_slot_id[2*p+1];
+            end
+            else begin
+                l1_v[p]   = sc_slot_v[2*p];
+                l1_age[p] = sc_slot_age[2*p];
+                l1_id[p]  = sc_slot_id[2*p];
+            end
+        end
+
+        // Level 2: pair (0 vs 1)
+        if (l1_v[1] && (!l1_v[0] || (l1_age[1] < l1_age[0]))) begin
+            l2_v   = 1'b1;
+            l2_age = l1_age[1];
+            l2_id  = l1_id[1];
+        end
+        else begin
+            l2_v   = l1_v[0];
+            l2_age = l1_age[0];
+            l2_id  = l1_id[0];
+        end
+
+        // Level 3: ((0,1) vs 2)
+        if (l1_v[2] && (!l2_v || (l1_age[2] < l2_age))) begin
+            win_v  = 1'b1;
+            win_id = l1_id[2];
+        end
+        else begin
+            win_v  = l2_v;
+            win_id = l2_id;
+        end
+
+        sc_nxt_valid = win_v;
+        sc_upd       = win_v && (win_id != 3'd0);
+        sc_use_wb    = win_v && (win_id != 3'd0);
+        sc_wb_sel    = (win_id != 3'd0) ? (win_id - 3'd1) : 3'd0;
         sc_al_sel    = 2'd0;
-        cand_age     = {P_TAG_W{1'b0}};
 
         if (trap_fire || i_sys_flush) begin
             sc_nxt_valid = 1'b0;
+            sc_upd       = 1'b0;
+            sc_use_wb    = 1'b0;
         end
-        else begin
-            for (int k = 0; k < p_num_wb_src; k = k + 1) begin
-                cand_age = wb_tag[k] - head_q;
-                if (wb_valid[k] && wb_exc_valid[k] && rob_valid_q[wb_tag[k]] && !rob_done_q[wb_tag[k]] &&
-                    !(br_rollback_fire && (cand_age > br_age))) begin
-                    if (!sc_nxt_valid || (cand_age < best_age)) begin
-                        sc_nxt_valid = 1'b1;
-                        sc_upd       = 1'b1;
-                        sc_use_wb    = 1'b1;
-                        sc_wb_sel    = 3'(k);
-                        best_age     = cand_age;
-                    end
-                end
+        else if (!win_v) begin
+            if (alloc0_fire && i_alloc0_exc_valid && !(P_ENABLE_ZMV && i_alloc_done0)) begin
+                sc_nxt_valid = 1'b1;
+                sc_upd       = 1'b1;
+                sc_al_sel    = 2'd0;
             end
-
-            if (!sc_nxt_valid) begin
-                if (alloc0_fire && i_alloc0_exc_valid && !(P_ENABLE_ZMV && i_alloc_done0)) begin
-                    sc_nxt_valid = 1'b1;
-                    sc_upd       = 1'b1;
-                    sc_al_sel    = 2'd0;
-                end
-                else if (alloc1_fire && i_alloc1_exc_valid && !(P_ENABLE_ZMV && i_alloc_done1)) begin
-                    sc_nxt_valid = 1'b1;
-                    sc_upd       = 1'b1;
-                    sc_al_sel    = 2'd1;
-                end
-                else if (p_has_c2 && alloc2_fire && i_alloc2_exc_valid && !(P_ENABLE_ZMV && i_alloc_done2)) begin
-                    sc_nxt_valid = 1'b1;
-                    sc_upd       = 1'b1;
-                    sc_al_sel    = 2'd2;
-                end
+            else if (alloc1_fire && i_alloc1_exc_valid && !(P_ENABLE_ZMV && i_alloc_done1)) begin
+                sc_nxt_valid = 1'b1;
+                sc_upd       = 1'b1;
+                sc_al_sel    = 2'd1;
+            end
+            else if (p_has_c2 && alloc2_fire && i_alloc2_exc_valid && !(P_ENABLE_ZMV && i_alloc_done2)) begin
+                sc_nxt_valid = 1'b1;
+                sc_upd       = 1'b1;
+                sc_al_sel    = 2'd2;
             end
         end
     end
@@ -1193,7 +1240,7 @@ module p8_commit_wb #(
     assign tail_oh0         = ({{(P_ROB_DEPTH-1){1'b0}}, 1'b1} << tail_q);
     assign tail_oh1         = {tail_oh0[P_ROB_DEPTH-2:0], tail_oh0[P_ROB_DEPTH-1]};
     assign tail_oh2         = {tail_oh0[P_ROB_DEPTH-3:0], tail_oh0[P_ROB_DEPTH-1:P_ROB_DEPTH-2]};
-    assign head_oh0         = ({{(P_ROB_DEPTH-1){1'b0}}, 1'b1} << head_q);
+    assign head_oh0         = head_oh0_q;
     assign head_oh1         = {head_oh0[P_ROB_DEPTH-2:0], head_oh0[P_ROB_DEPTH-1]};
     assign head_oh2         = {head_oh0[P_ROB_DEPTH-3:0], head_oh0[P_ROB_DEPTH-1:P_ROB_DEPTH-2]};
     assign alloc0_init_done = i_alloc0_exc_valid || (P_ENABLE_ZMV && i_alloc_done0);
@@ -1356,6 +1403,10 @@ module p8_commit_wb #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             head_q               <= '0;
+            head_p1_q            <= P_TAG_W'(1);
+            head_p2_q            <= P_TAG_W'(2);
+            head_oh0_q           <= {{(P_ROB_DEPTH-1){1'b0}}, 1'b1};
+            head_ge_mask_q       <= {P_ROB_DEPTH{1'b1}};
             tail_q               <= '0;
             count_q              <= '0;
             exc_sc_valid_q       <= 1'b0;
@@ -1374,6 +1425,10 @@ module p8_commit_wb #(
         end
         else begin
             head_q               <= head_next;
+            head_p1_q            <= head_next + P_TAG_W'(1);
+            head_p2_q            <= head_next + P_TAG_W'(2);
+            head_oh0_q           <= ({{(P_ROB_DEPTH-1){1'b0}}, 1'b1} << head_next);
+            head_ge_mask_q       <= ({P_ROB_DEPTH{1'b1}} << head_next);
             tail_q               <= tail_next;
             count_q              <= count_next;
             exc_sc_valid_q       <= sc_nxt_valid;
@@ -1575,14 +1630,8 @@ module p8_commit_wb #(
             logic [P_ROB_DEPTH-1:0] surv_cand_ge;
 
             for (g_idx = 0; g_idx < P_ROB_DEPTH; g_idx = g_idx + 1) begin : g_surv_cand
-                localparam logic [P_TAG_W-1:0] p_idx_tag = g_idx[P_TAG_W-1:0];
                 logic idx_ge_h;
-                if (g_idx == (P_ROB_DEPTH - 1)) begin : g_sge_max
-                    assign idx_ge_h = 1'b1;
-                end
-                else begin : g_sge_lt
-                    assign idx_ge_h = (p_idx_tag >= head_q);
-                end
+                assign idx_ge_h            = head_ge_mask_q[g_idx];
                 assign surv_cand[g_idx]    = rob_valid_q[g_idx] && (!entry_younger_than_br[g_idx]) && rob_rd_we_q[g_idx];
                 assign surv_cand_lt[g_idx] = surv_cand[g_idx] && (!idx_ge_h);
                 assign surv_cand_ge[g_idx] = surv_cand[g_idx] && idx_ge_h;

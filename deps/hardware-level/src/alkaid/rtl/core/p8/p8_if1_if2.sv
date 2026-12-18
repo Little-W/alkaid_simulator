@@ -370,6 +370,7 @@ module p8_if1_if2 #(
     // ------------------------------------------------------------------------
     logic                     if2_valid_q;
     logic [P_XLEN-1:0]        if2_pc_q;
+    logic [P_XLEN-1:4]        if2_seq_pc_hi_q;
     logic                     if2_pred_taken_q;
     logic [p_tgt_w-1:0]       if2_pred_target_q;
     logic [2:0]               if2_pred_br_offset_q;
@@ -500,39 +501,44 @@ module p8_if1_if2 #(
     assign pc_adv_en = !align_redir_valid_q && icache_o_if1_ready && i_itlb_req_ready;
     assign pc_we     = i_redirect_valid || align_redir_valid_q || s2_ovr_for_if2 || pc_adv_en;
 
-    logic [p_tgt_w:0]       pc_nxt_lo;
-    logic                   pc_use_if2_base;
-    logic [P_XLEN-1:4]      pc_inc_base;
-    logic                   pc_use_seq_hi;
-    logic [p_tgt_w-4:0]     eff_pc_lo_sum;
-    logic                   eff_pc_lo_cout;
+    logic [P_XLEN-1:4]      eff_pc_seq_hi;
+    logic                   unused_eff_pc_seq_co;
+    logic                   redir_if1_fire;
+    logic [P_XLEN-1:0]      straddle_tgt_full;
+    logic [P_XLEN-1:0]      s2_ovr_tgt_full;
+    logic [P_XLEN-1:0]      pc_nxt_no_ovr;
+    logic [P_XLEN-1:0]      pc_nxt_s2_ovr;
 
-    assign pc_use_if2_base = (!i_redirect_valid) && (s2_ovr_for_if2 || straddle_redir_valid_q);
-    assign pc_inc_base     = pc_use_if2_base ? if2_pc_q[P_XLEN-1:4] : eff_pc[P_XLEN-1:4];
-    assign {eff_pc_lo_cout, eff_pc_lo_sum} = {1'b0, pc_inc_base[p_tgt_w:4]} + {{(p_tgt_w-3){1'b0}}, 1'b1};
-    assign pc_use_seq_hi = i_redirect_valid       ? if1_fire :
-                           s2_ovr_for_if2         ? (!bpu_s2_take) :
-                           straddle_redir_valid_q ? 1'b0 :
-                                                    (!eff_pred_taken);
+    assign {unused_eff_pc_seq_co, eff_pc_seq_hi} = {1'b0, eff_pc[P_XLEN-1:4]} + {{(P_XLEN-4){1'b0}}, 1'b1};
+    assign redir_if1_fire = (!i_fence_i) && i_itlb_req_ready && icache_o_if1_ready;
+
+    generate
+        if (P_XLEN > (p_tgt_w + 1)) begin : g_pc_tgt_win
+            assign straddle_tgt_full = {if2_pc_q[P_XLEN-1:p_tgt_w+1], eff_if2_pred_target, 1'b0};
+            assign s2_ovr_tgt_full   = {if2_pc_q[P_XLEN-1:p_tgt_w+1], bpu_o_s2_pred_target[p_tgt_w:1], 1'b0};
+        end
+        else begin : g_pc_tgt_full
+            assign straddle_tgt_full = {eff_if2_pred_target, 1'b0};
+            assign s2_ovr_tgt_full   = {bpu_o_s2_pred_target[p_tgt_w:1], 1'b0};
+        end
+    endgenerate
 
     always_comb begin
         if (i_redirect_valid) begin
-            pc_nxt_lo = if1_fire ? {eff_pc_lo_sum, 4'b0000} : i_redirect_pc[p_tgt_w:0];
-        end
-        else if (s2_ovr_for_if2) begin
-            pc_nxt_lo = bpu_s2_take ? {bpu_o_s2_pred_target[p_tgt_w:1], 1'b0} : {eff_pc_lo_sum, 4'b0000};
+            pc_nxt_no_ovr = redir_if1_fire ? {eff_pc_seq_hi, 4'b0000} : i_redirect_pc;
         end
         else if (straddle_redir_valid_q) begin
-            pc_nxt_lo = {eff_if2_pred_target, 1'b0};
+            pc_nxt_no_ovr = straddle_tgt_full;
         end
         else if (eff_pred_taken) begin
-            pc_nxt_lo = eff_pred_target[p_tgt_w:0];
+            pc_nxt_no_ovr = eff_pred_target;
         end
         else begin
-            pc_nxt_lo = {eff_pc_lo_sum, 4'b0000};
+            pc_nxt_no_ovr = {eff_pc_seq_hi, 4'b0000};
         end
 
-        pc_nxt = {pc_inc_base[P_XLEN-1:p_tgt_w+1] + {{(P_XLEN-p_tgt_w-2){1'b0}}, (pc_use_seq_hi && eff_pc_lo_cout)}, pc_nxt_lo};
+        pc_nxt_s2_ovr = bpu_s2_take ? s2_ovr_tgt_full : {if2_seq_pc_hi_q, 4'b0000};
+        pc_nxt        = ((!i_redirect_valid) && s2_ovr_for_if2) ? pc_nxt_s2_ovr : pc_nxt_no_ovr;
     end
     assign if2_resp_exc_valid = i_itlb_resp_exc_valid || icache_o_if2_err;
     assign if2_resp_exc_cause = i_itlb_resp_exc_valid ? i_itlb_resp_exc_cause : p_exc_inst_acc;
@@ -1044,6 +1050,7 @@ module p8_if1_if2 #(
 
         if (if1_fire) begin
             if2_pc_q             <= eff_pc;
+            if2_seq_pc_hi_q      <= eff_pc_seq_hi;
             if2_pred_taken_q     <= i_redirect_valid ? 1'b0 : (straddle_redir_valid_q ? 1'b1 : eff_pred_taken);
             if2_pred_br_offset_q <= straddle_redir_valid_q ? 3'd0 : eff_pred_br_offset;
         end

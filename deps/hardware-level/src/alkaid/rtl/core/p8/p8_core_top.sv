@@ -3583,8 +3583,18 @@ module p8_core_top #(
             iss_md_tag_q        <= md_tag;
             iss_md_rd_q         <= md_uop.rd;
             iss_md_rd_we_q      <= md_uop.rd_we;
-            iss_md_rs1_q        <= md_rs1;
-            iss_md_rs2_q        <= md_rs2;
+        end
+    end
+
+    // Async-reset slice FFs prevent FPGA synthesis from packing iss_md_rs1/2_q into DSP48 AREG/BREG
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            iss_md_rs1_q <= {P_XLEN{1'b0}};
+            iss_md_rs2_q <= {P_XLEN{1'b0}};
+        end
+        else if (icq_o_muldiv_valid && ((!iss_md_valid_q) || muldiv_o_ready)) begin
+            iss_md_rs1_q <= md_rs1;
+            iss_md_rs2_q <= md_rs2;
         end
     end
 
@@ -4131,15 +4141,17 @@ module p8_core_top #(
     logic            late_wb_ready;
     logic            late_wb_req_valid;
     p8_pkg::wb_pkt_t late_wb_req_pkt;
+    logic            late_in_raw;
     logic            late_in_valid;
     logic            late_e0_keep;
     logic            late_e1_keep;
     logic            late_push_new;
 
     assign late_wb_ready     = slow_arb_ready && (!async_eff_valid);
-    assign late_in_valid     = P_ENABLE_LATE_ALU && late_alu_o_wb.valid && (!late_alu_o_br_valid)
+    assign late_in_raw       = P_ENABLE_LATE_ALU && late_alu_o_wb.valid && (!late_alu_o_br_valid);
+    assign late_in_valid     = late_in_raw
                             && !(partial_rollback_fire && sb_i_kill_tag_mask[late_alu_o_wb.tag]);
-    assign late_wb_req_valid = (late_skid_cnt_q != 2'd0) || late_in_valid;
+    assign late_wb_req_valid = (late_skid_cnt_q != 2'd0) || late_in_raw;
     assign late_wb_req_pkt   = (late_skid_cnt_q != 2'd0) ? late_skid_q[0] : late_alu_o_wb;
     assign late_e0_keep      = (late_skid_cnt_q >= 2'd1)
                             && (!late_wb_ready)
@@ -4334,13 +4346,12 @@ module p8_core_top #(
             assign unused_wb_slow_rdy  = wb_o_wb_slow_ready;
             assign slow_arb_ready      = slow_steer_mem0 || slow_steer_alu1 || slow_steer_alu0;
             assign async_fifo_nonempty = (af_cnt_q != 3'd0);
-            assign af_head_live        = async_fifo_nonempty && af_valid_q[af_head_q]
-                                      && !(partial_rollback_fire && sb_i_kill_tag_mask[af_tag_q[af_head_q]]);
+            assign af_head_live        = async_fifo_nonempty && af_valid_q[af_head_q];
             assign af_in_killed        = partial_rollback_fire && sb_i_kill_tag_mask[mem_o_async_wb_tag];
             assign af_rd_pay           = af_ram[af_head_q];
 
             assign async_eff_valid     = async_fifo_nonempty ? af_head_live
-                                                             : (mem_o_async_wb_valid && (!af_in_killed));
+                                                             : mem_o_async_wb_valid;
             assign async_eff_tag       = async_fifo_nonempty ? af_tag_q[af_head_q]                 : mem_o_async_wb_tag;
             assign async_eff_rd        = async_fifo_nonempty ? af_rd_pay[p_af_pay_w-1 -: 5]        : mem_o_async_wb_rd;
             assign async_eff_rd_we     = async_fifo_nonempty ? af_rd_pay[P_XLEN+5]                 : mem_o_async_wb_rd_we;
