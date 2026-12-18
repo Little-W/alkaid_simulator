@@ -315,10 +315,18 @@ module p8_l1_dcache_4bank #(
     assign st_can_accept_bwait = (axi_state_q == AXI_ST_BWAIT) && i_axi_bvalid
                               && ((!st_cache_wr_pend_q) || st_bank_wr_grant);
 
-    // Defer store probe by 1 cycle on collision with refill beat 0 or refill last beat
+    logic                     ld0_cache_req;
+    logic [2:0] st_probe_starve_q;
+    logic       st_probe_force;
+    logic       st_probe_req;
+
+    assign st_probe_force  = (st_probe_starve_q == 3'd7);
+
+    // Defer store probe by 1 cycle on collision with refill beat 0, refill last beat, or active load (1R mode)
     assign o_st_ready      = (!inv_active_q)
                           && (((axi_state_q == AXI_IDLE) && (!st_cache_wr_pend_q)) || st_can_accept_bwait)
-                          && (!refill_beat0_req) && (!(i_refill_valid && i_refill_last));
+                          && (!refill_beat0_req) && (!(i_refill_valid && i_refill_last))
+                          && ((P_NUM_RD > 1) || i_st_is_mmio || (!ld0_cache_req) || st_probe_force);
     assign o_mmio_ld_ready = (!inv_active_q) && (axi_state_q == AXI_IDLE) && (!st_cache_wr_pend_q) && (!i_st_valid);
     assign o_mmio_busy     =
         (axi_state_q == AXI_MMIO_AR) ||
@@ -326,6 +334,7 @@ module p8_l1_dcache_4bank #(
         (((axi_state_q == AXI_ST_ISSUE) || (axi_state_q == AXI_ST_BWAIT)) && st_is_mmio_q);
 
     assign st_accept      = i_st_valid && o_st_ready;
+    assign st_probe_req   = (P_NUM_RD == 1) && st_accept && (!i_st_is_mmio);
     assign mmio_ld_accept = i_mmio_ld_valid && o_mmio_ld_ready && (!i_flush);
 
     assign st_aw_fire   = o_axi_awvalid && i_axi_awready;
@@ -402,7 +411,6 @@ module p8_l1_dcache_4bank #(
     // Port A (1RW): refill (priority 1) > store update (priority 2) > ld0 (read)
     // Port B (1R, P_NUM_RD > 1): ld1 (read, collision guard against Port A)
     // -------------------------------------------------------------------------
-    logic                     ld0_cache_req;
     logic                     ld0_conflict;
     logic                     ld0_grant;
 
@@ -456,7 +464,7 @@ module p8_l1_dcache_4bank #(
             assign port_a_wr    = (i_refill_valid && (!inv_active_q)) || st_bank_wr_grant;
             assign wr_line_addr = i_refill_valid ? refill_line_addr : st_wr_line_addr;
 
-            assign ld0_conflict = ld0_cache_req && (inv_active_q || i_refill_valid || st_wr_force);
+            assign ld0_conflict = ld0_cache_req && (inv_active_q || i_refill_valid || st_wr_force || st_probe_req);
             assign ld0_grant    = ld0_cache_req && (!ld0_conflict);
 
             assign ld1_conflict = ld1_cache_req && (inv_active_q || (port_a_wr && (ld1_line_addr == wr_line_addr)));
@@ -476,7 +484,7 @@ module p8_l1_dcache_4bank #(
             assign port_a_wr    = (i_refill_valid && (!inv_active_q)) || st_bank_wr_grant;
             assign wr_line_addr = i_refill_valid ? refill_line_addr : st_wr_line_addr;
 
-            assign ld0_conflict = ld0_cache_req && (inv_active_q || i_refill_valid || st_wr_force);
+            assign ld0_conflict = ld0_cache_req && (inv_active_q || i_refill_valid || st_wr_force || st_probe_req);
             assign ld0_grant    = ld0_cache_req && (!ld0_conflict);
             assign ld1_conflict = 1'b0;
             assign ld1_grant    = 1'b0;
@@ -583,28 +591,26 @@ module p8_l1_dcache_4bank #(
             logic [p_set_w-1:0]    inv_cnt_q;
             logic [P_NUM_WAYS-1:0] valid_ram [0:P_NUM_SETS-1];
             logic [p_set_w-1:0]    ld0_tag_addr;
-            logic [p_set_w-1:0]    st_probe_set;
             logic [P_NUM_WAYS-1:0] ld0_valid_rd;
-            logic [P_NUM_WAYS-1:0] st_probe_valid_rd;
+            logic [P_NUM_WAYS-1:0] st_probe_valid_q;
             logic [P_NUM_WAYS-1:0] refill_valid_nxt;
             logic [p_set_w-1:0]    valid_wr_addr;
             logic                  valid_wr_en;
             logic [P_NUM_WAYS-1:0] valid_wr_data;
             logic [p_tag_w-1:0]    ld0_tag_q      [0:P_NUM_WAYS-1];
-            logic [p_tag_w-1:0]    st_probe_tag   [0:P_NUM_WAYS-1];
             logic [p_tag_w-1:0]    shared_cmp_tag;
             logic [P_NUM_WAYS-1:0] shared_cmp_valid;
             logic [P_NUM_WAYS-1:0] shared_tag_hit_vec;
+            logic                  is_st_probe_cyc;
 
-            // ld0 is always conflicted when i_refill_valid is asserted, so refill beat0
-            // and refill last safely share port 1 address without extra muxing on ld0 path.
+            // Single 1R1W tag/valid read port time-shared across refill, store probe, and ld0.
+            // Store probe only steals a cycle when ld0 is idle (or after starvation timeout).
             assign ld0_tag_addr =
                 ((!inv_active_q) && i_refill_valid && (i_refill_last || (i_refill_beat == 3'd0)))
-                ? refill_set : ld0_set;
-            assign st_probe_set = st_pa_q[p_tag_lsb-1:6];
+                ? refill_set
+                : (st_probe_req ? i_st_pa[p_tag_lsb-1:6] : ld0_set);
 
             assign ld0_valid_rd          = valid_ram[ld0_tag_addr];
-            assign st_probe_valid_rd     = valid_ram[st_probe_set];
             assign refill_set_valid_comb = ld0_valid_rd;
             assign ld1_valid_comb        = '0;
 
@@ -617,6 +623,9 @@ module p8_l1_dcache_4bank #(
                 if (valid_wr_en) begin
                     valid_ram[valid_wr_addr] <= valid_wr_data;
                 end
+                if (st_probe_req) begin
+                    st_probe_valid_q <= ld0_valid_rd;
+                end
             end
 
             always_ff @(posedge clk or negedge rst_n) begin
@@ -627,9 +636,17 @@ module p8_l1_dcache_4bank #(
                     refill_probe_check_q <= 1'b0;
                     refill_probe_valid_q <= '0;
                     refill_dup_vec_q     <= '0;
+                    st_probe_starve_q    <= 3'd0;
                 end
                 else begin
                     refill_probe_check_q <= (!i_invalidate_all) && refill_beat0_req;
+
+                    if (st_accept || (!i_st_valid) || i_st_is_mmio) begin
+                        st_probe_starve_q <= 3'd0;
+                    end
+                    else if (ld0_cache_req && (st_probe_starve_q != 3'd7)) begin
+                        st_probe_starve_q <= st_probe_starve_q + 3'd1;
+                    end
 
                     if (i_invalidate_all) begin
                         inv_active_q         <= 1'b1;
@@ -682,7 +699,7 @@ module p8_l1_dcache_4bank #(
                 end
             end
 
-            // Per-way 1W+2R RAM64M tag_ram
+            // Per-way 1W+1R RAM64M tag_ram (halves LUTRAM vs 2R1W!)
             for (genvar g_tw1 = 0; g_tw1 < P_NUM_WAYS; g_tw1 = g_tw1 + 1) begin : g_tag_way_1r
                 logic [p_tag_w-1:0] tag_ram [0:P_NUM_SETS-1];
                 logic               way_tag_we;
@@ -697,13 +714,17 @@ module p8_l1_dcache_4bank #(
                     ld0_tag_q[g_tw1] <= tag_ram[ld0_tag_addr];
                 end
 
-                assign st_probe_tag[g_tw1]  = tag_ram[st_probe_set];
                 assign s2_ld1_way_tag[g_tw1] = '0;
             end
 
-            // Shared 3-bit-grouped CARRY4 tag comparators (ld0 / refill_dup) + st_probe
-            assign shared_cmp_tag   = refill_probe_check_q ? refill_tag_d1_q      : s2_ld0_pa_tag_q;
-            assign shared_cmp_valid = refill_probe_check_q ? refill_probe_valid_q : s2_ld0_way_valid_q;
+            // Single shared 3-bit-grouped CARRY4 tag comparator (ld0 / refill_dup / st_probe)
+            assign is_st_probe_cyc  = (axi_state_q == AXI_ST_PROBE);
+            assign shared_cmp_tag   = is_st_probe_cyc      ? st_pa_q[P_PA_W-1:p_tag_lsb]
+                                    : refill_probe_check_q ? refill_tag_d1_q
+                                                           : s2_ld0_pa_tag_q;
+            assign shared_cmp_valid = is_st_probe_cyc      ? st_probe_valid_q
+                                    : refill_probe_check_q ? refill_probe_valid_q
+                                                           : s2_ld0_way_valid_q;
 
             for (genvar g_tc = 0; g_tc < P_NUM_WAYS; g_tc = g_tc + 1) begin : g_tag_cmp_1r
                 logic [p_tcmp_w-1:0]    sh_a;
@@ -711,29 +732,19 @@ module p8_l1_dcache_4bank #(
                 logic [p_tcmp_grps-1:0] sh_grp_eq;
                 logic [p_tcmp_grps:0]   sh_sum;
 
-                logic [p_tcmp_w-1:0]    sp_a;
-                logic [p_tcmp_w-1:0]    sp_b;
-                logic [p_tcmp_grps-1:0] sp_grp_eq;
-                logic [p_tcmp_grps:0]   sp_sum;
-
                 assign sh_a = {shared_cmp_valid[g_tc], ld0_tag_q[g_tc]};
                 assign sh_b = {1'b1,                   shared_cmp_tag};
-
-                assign sp_a = {st_probe_valid_rd[g_tc], st_probe_tag[g_tc]};
-                assign sp_b = {1'b1,                    st_pa_q[P_PA_W-1:p_tag_lsb]};
 
                 for (genvar g_k = 0; g_k < p_tcmp_grps; g_k = g_k + 1) begin : g_grp
                     localparam int p_lsb = g_k * 3;
                     localparam int p_gw  = ((p_lsb + 3) <= p_tcmp_w) ? 3 : (p_tcmp_w - p_lsb);
                     assign sh_grp_eq[g_k] = (sh_a[p_lsb +: p_gw] == sh_b[p_lsb +: p_gw]);
-                    assign sp_grp_eq[g_k] = (sp_a[p_lsb +: p_gw] == sp_b[p_lsb +: p_gw]);
                 end
 
                 assign sh_sum = {1'b0, sh_grp_eq} + (p_tcmp_grps + 1)'(1);
-                assign sp_sum = {1'b0, sp_grp_eq} + (p_tcmp_grps + 1)'(1);
 
                 assign shared_tag_hit_vec[g_tc] = sh_sum[p_tcmp_grps];
-                assign st_probe_hit_vec[g_tc]   = sp_sum[p_tcmp_grps];
+                assign st_probe_hit_vec[g_tc]   = shared_tag_hit_vec[g_tc];
                 assign s2_ld0_hit_vec[g_tc]     = shared_tag_hit_vec[g_tc];
                 assign refill_dup_vec[g_tc]     = shared_tag_hit_vec[g_tc] && (p_way_w'(g_tc) != refill_way_q);
             end
@@ -787,6 +798,7 @@ module p8_l1_dcache_4bank #(
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
+                    st_probe_starve_q    <= 3'd0;
                     refill_way_q         <= '0;
                     refill_probe_check_q <= 1'b0;
                     refill_probe_valid_q <= '0;

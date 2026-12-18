@@ -202,8 +202,15 @@ module p8_csr_file #(
     logic [P_XLEN-1:0]  stval_q;
     logic [P_XLEN-1:0]  satp_q;
 
-    // 4xXLEN 1W+2R distributed RAM bank (RAM32M): 0=mtvec, 1=stvec, 2=mscratch, 3=sscratch
-    logic [P_XLEN-1:0]  tvec_scr_ram [0:3];
+    // 8xXLEN 1W+2R distributed RAM bank (RAM32M): 0=mtvec,1=stvec,2=mscratch,3=sscratch,4=mepc,5=sepc
+    logic [P_XLEN-1:0]  tvec_scr_ram [0:7];
+    logic [P_XLEN-1:0]  tval_ram     [0:1];
+`ifndef SYNTHESIS
+    initial begin
+        for (int i = 0; i < 8; i = i + 1) tvec_scr_ram[i] = '0;
+        for (int i = 0; i < 2; i = i + 1) tval_ram[i]     = '0;
+    end
+`endif
     logic [P_XLEN-1:0]  tvec_scr_rdata;
     logic [P_XLEN-1:0]  epc_csr_rdata;
     logic [P_XLEN-1:0]  tval_csr_rdata;
@@ -217,11 +224,9 @@ module p8_csr_file #(
     logic               irq_valid_q;
     logic [3:0]         irq_cause_q;
 
-    // 64-bit hardware performance counters + registered low-half wrap flags
+    // 64-bit hardware performance counters
     logic [63:0]        mcycle_q;
-    logic               mcycle_lo_max_q;
     logic [63:0]        minstret_q;
-    logic               minstret_lo_top30_q;
 
     // ========================================================================
     // Local Combinational Signals
@@ -254,22 +259,11 @@ module p8_csr_file #(
     logic               trap_deleg_s;
     logic               csr_wr_en;
 
-    // Split 32b/32b counters with registered carry-out for low LUT depth
-    logic [31:0]        mcycle_lo_inc;
-    logic [31:0]        mcycle_hi_inc;
-    logic [31:0]        mcycle_lo_nxt;
-    logic [31:0]        mcycle_hi_nxt;
-    logic               unused_cyc_lo_co;
-    logic               unused_cyc_hi_co;
-
-    logic [31:0]        minstret_lo_inc;
-    logic [31:0]        minstret_hi_inc;
-    logic [31:0]        minstret_lo_nxt;
-    logic [31:0]        minstret_hi_nxt;
-    logic [2:0]         inst_low2_sum;
-    logic               inst_lo_carry;
-    logic               unused_inst_lo_co;
-    logic               unused_inst_hi_co;
+    // 64-bit counter write strobes
+    logic               csr_wr_mcycle;
+    logic               csr_wr_minstret;
+    logic               csr_wr_mcycleh;
+    logic               csr_wr_minstreth;
 
     // ========================================================================
     // Composed Status & Interrupt Views (RV64 vs RV32 via generate)
@@ -443,64 +437,17 @@ module p8_csr_file #(
     logic [P_XLEN-1:0] tvec_sel;
     logic [3:0]        tvec_off;
 
-    assign tvec_sel  = tvec_scr_ram[{1'b0, trap_deleg_s}];
+    assign tvec_sel  = tvec_scr_ram[{2'b00, trap_deleg_s}];
     assign tvec_off  = (trap_is_irq && (tvec_sel[1:0] == 2'b01)) ? trap_code : 4'd0;
     assign o_trap_pc = {tvec_sel[P_XLEN-1:2], 2'b00} + {{(P_XLEN - 6){1'b0}}, tvec_off, 2'b00};
 
     // ========================================================================
-    // Split 32-Bit/32-Bit 64-Bit Counters (Exact 64-Bit Semantics)
-    // Invariants:
-    //   mcycle_lo_max_q     == (mcycle_q[31:0]    == 32'hFFFF_FFFF)
-    //   minstret_lo_top30_q == (minstret_q[31:2]  == 30'h3FFF_FFFF)
+    // Native 64-Bit Counters (CARRY4 incrementer + FDRE clock-enable)
     // ========================================================================
-    assign {unused_cyc_lo_co, mcycle_lo_inc} = {1'b0, mcycle_q[31:0]}  + 33'd1;
-    assign {unused_cyc_hi_co, mcycle_hi_inc} = {1'b0, mcycle_q[63:32]} + 33'd1;
-
-    assign {unused_inst_lo_co, minstret_lo_inc} = {1'b0, minstret_q[31:0]}  + {31'd0, i_commit_count};
-    assign {unused_inst_hi_co, minstret_hi_inc} = {1'b0, minstret_q[63:32]} + 33'd1;
-    assign inst_low2_sum = {1'b0, minstret_q[1:0]} + {1'b0, i_commit_count};
-    logic [1:0] unused_inst_low2;
-    assign unused_inst_low2 = inst_low2_sum[1:0];
-    assign inst_lo_carry    = minstret_lo_top30_q && inst_low2_sum[2];
-
-    logic csr_wr_mcycle;
-    logic csr_wr_minstret;
-    assign csr_wr_mcycle   = csr_wr_en && (i_csr_waddr == p_csr_mcycle);
-    assign csr_wr_minstret = csr_wr_en && (i_csr_waddr == p_csr_minstret);
-
-    assign mcycle_lo_nxt = csr_wr_mcycle         ? i_csr_wdata[31:0] :
-                           (!mcountinhibit_q[0]) ? mcycle_lo_inc     :
-                                                   mcycle_q[31:0];
-
-    assign minstret_lo_nxt = csr_wr_minstret                                    ? i_csr_wdata[31:0] :
-                             ((!mcountinhibit_q[2]) && (i_commit_count != 2'd0)) ? minstret_lo_inc  :
-                                                                                   minstret_q[31:0];
-
-    generate
-        if (P_XLEN == 64) begin : g_cnt_hi_rv64
-            assign mcycle_hi_nxt = csr_wr_mcycle                              ? i_csr_wdata[63:32] :
-                                   ((!mcountinhibit_q[0]) && mcycle_lo_max_q) ? mcycle_hi_inc      :
-                                                                                mcycle_q[63:32];
-
-            assign minstret_hi_nxt = csr_wr_minstret                                                     ? i_csr_wdata[63:32] :
-                                     ((!mcountinhibit_q[2]) && (i_commit_count != 2'd0) && inst_lo_carry) ? minstret_hi_inc   :
-                                                                                                           minstret_q[63:32];
-        end
-        else begin : g_cnt_hi_rv32
-            logic csr_wr_mcycleh;
-            logic csr_wr_minstreth;
-            assign csr_wr_mcycleh   = csr_wr_en && (i_csr_waddr == p_csr_mcycleh);
-            assign csr_wr_minstreth = csr_wr_en && (i_csr_waddr == p_csr_minstreth);
-
-            assign mcycle_hi_nxt = csr_wr_mcycleh                                                ? i_csr_wdata[31:0] :
-                                   ((!csr_wr_mcycle) && (!mcountinhibit_q[0]) && mcycle_lo_max_q) ? mcycle_hi_inc    :
-                                                                                                    mcycle_q[63:32];
-
-            assign minstret_hi_nxt = csr_wr_minstreth                                                                          ? i_csr_wdata[31:0] :
-                                     ((!csr_wr_minstret) && (!mcountinhibit_q[2]) && (i_commit_count != 2'd0) && inst_lo_carry) ? minstret_hi_inc  :
-                                                                                                                                  minstret_q[63:32];
-        end
-    endgenerate
+    assign csr_wr_mcycle    = csr_wr_en && (i_csr_waddr == p_csr_mcycle);
+    assign csr_wr_minstret  = csr_wr_en && (i_csr_waddr == p_csr_minstret);
+    assign csr_wr_mcycleh   = (P_XLEN == 32) && csr_wr_en && (i_csr_waddr == p_csr_mcycleh);
+    assign csr_wr_minstreth = (P_XLEN == 32) && csr_wr_en && (i_csr_waddr == p_csr_minstreth);
 
     // ========================================================================
     // Optional WARL PMP CSRs (pmpcfg0 + pmpaddr0..3), gated by P_ENABLE_PMP
@@ -660,48 +607,89 @@ module p8_csr_file #(
                 endcase
             end
 
-            always_comb begin
-                case (i_csr_rsel)
-                    6'd1, 6'd3:                        wide_sel = 4'd0;
-                    6'd5, 6'd26:                       wide_sel = 4'd1;
-                    6'd7, 6'd12, 6'd30, 6'd33:         wide_sel = 4'd2;
-                    6'd9, 6'd34:                       wide_sel = 4'd3;
-                    6'd21, 6'd36:                      wide_sel = 4'd4;
-                    6'd24:                             wide_sel = 4'd5;
-                    6'd38:                             wide_sel = (P_ENABLE_SUPERVISOR && p_enable_mmu) ? 4'd6 : 4'd7;
-                    6'd40, 6'd41, 6'd42, 6'd43, 6'd44: wide_sel = P_ENABLE_PMP ? 4'd6 : 4'd7;
-                    default:                           wide_sel = 4'd7;
-                endcase
+            if (!p_enable_mmu && !P_ENABLE_PMP) begin : g_wide_compact
+                // 4-way RAM32M-backed wide mux + mtime/narrow (cuts 64b 8:1 mux in half)
+                logic [P_XLEN-1:0] wide_g0;
+                logic [P_XLEN-1:0] wide_g1;
+                logic              unused_wide_misc;
+
+                assign unused_wide_misc = wide_sel[3] ^ (^pmp_val) ^ (^epc_csr_rdata) ^ (^csr_satp_val);
+
+                always_comb begin
+                    case (i_csr_rsel)
+                        6'd1, 6'd3:                            wide_sel = 4'd0;
+                        6'd5, 6'd26:                           wide_sel = 4'd1;
+                        6'd7, 6'd12, 6'd30, 6'd33, 6'd9, 6'd34: wide_sel = 4'd2;
+                        6'd21, 6'd36:                          wide_sel = 4'd3;
+                        6'd24:                                 wide_sel = 4'd4;
+                        default:                               wide_sel = 4'd5;
+                    endcase
+                end
+
+                assign wide_tbl[0] = mcycle_q;
+                assign wide_tbl[1] = minstret_q;
+                assign wide_tbl[2] = tvec_scr_rdata;
+                assign wide_tbl[3] = tval_csr_rdata;
+                assign wide_tbl[4] = i_mtime;
+                assign wide_tbl[5] = narrow_val;
+                assign wide_tbl[6] = {P_XLEN{1'b0}};
+                assign wide_tbl[7] = {P_XLEN{1'b0}};
+
+                always_comb begin
+                    case (wide_sel[1:0])
+                        2'd0:    wide_g0 = wide_tbl[0];
+                        2'd1:    wide_g0 = wide_tbl[1];
+                        2'd2:    wide_g0 = wide_tbl[2];
+                        default: wide_g0 = wide_tbl[3];
+                    endcase
+                    wide_g1     = wide_sel[0] ? wide_tbl[5] : wide_tbl[4];
+                    o_csr_rdata = wide_sel[2] ? wide_g1 : wide_g0;
+                end
             end
+            else begin : g_wide_full
+                always_comb begin
+                    case (i_csr_rsel)
+                        6'd1, 6'd3:                        wide_sel = 4'd0;
+                        6'd5, 6'd26:                       wide_sel = 4'd1;
+                        6'd7, 6'd12, 6'd30, 6'd33:         wide_sel = 4'd2;
+                        6'd9, 6'd34:                       wide_sel = 4'd3;
+                        6'd21, 6'd36:                      wide_sel = 4'd4;
+                        6'd24:                             wide_sel = 4'd5;
+                        6'd38:                             wide_sel = (P_ENABLE_SUPERVISOR && p_enable_mmu) ? 4'd6 : 4'd7;
+                        6'd40, 6'd41, 6'd42, 6'd43, 6'd44: wide_sel = P_ENABLE_PMP ? 4'd6 : 4'd7;
+                        default:                           wide_sel = 4'd7;
+                    endcase
+                end
 
-            assign wide_tbl[0]  = mcycle_q;
-            assign wide_tbl[1]  = minstret_q;
-            assign wide_tbl[2]  = tvec_scr_rdata;
-            assign wide_tbl[3]  = epc_csr_rdata;
-            assign wide_tbl[4]  = tval_csr_rdata;
-            assign wide_tbl[5]  = i_mtime;
-            assign wide_tbl[6]  = P_ENABLE_PMP ? ((i_csr_rsel == 6'd38) ? csr_satp_val : pmp_val) : csr_satp_val;
-            assign wide_tbl[7]  = narrow_val;
+                assign wide_tbl[0]  = mcycle_q;
+                assign wide_tbl[1]  = minstret_q;
+                assign wide_tbl[2]  = tvec_scr_rdata;
+                assign wide_tbl[3]  = epc_csr_rdata;
+                assign wide_tbl[4]  = tval_csr_rdata;
+                assign wide_tbl[5]  = i_mtime;
+                assign wide_tbl[6]  = P_ENABLE_PMP ? ((i_csr_rsel == 6'd38) ? csr_satp_val : pmp_val) : csr_satp_val;
+                assign wide_tbl[7]  = narrow_val;
 
-            logic [P_XLEN-1:0] wide_g0;
-            logic [P_XLEN-1:0] wide_g1;
-            logic              unused_wide_sel_hi;
-            assign unused_wide_sel_hi = wide_sel[3];
+                logic [P_XLEN-1:0] wide_g0;
+                logic [P_XLEN-1:0] wide_g1;
+                logic              unused_wide_sel_hi;
+                assign unused_wide_sel_hi = wide_sel[3];
 
-            always_comb begin
-                case (wide_sel[1:0])
-                    2'd0:    wide_g0 = wide_tbl[0];
-                    2'd1:    wide_g0 = wide_tbl[1];
-                    2'd2:    wide_g0 = wide_tbl[2];
-                    default: wide_g0 = wide_tbl[3];
-                endcase
-                case (wide_sel[1:0])
-                    2'd0:    wide_g1 = wide_tbl[4];
-                    2'd1:    wide_g1 = wide_tbl[5];
-                    2'd2:    wide_g1 = wide_tbl[6];
-                    default: wide_g1 = wide_tbl[7];
-                endcase
-                o_csr_rdata = wide_sel[2] ? wide_g1 : wide_g0;
+                always_comb begin
+                    case (wide_sel[1:0])
+                        2'd0:    wide_g0 = wide_tbl[0];
+                        2'd1:    wide_g0 = wide_tbl[1];
+                        2'd2:    wide_g0 = wide_tbl[2];
+                        default: wide_g0 = wide_tbl[3];
+                    endcase
+                    case (wide_sel[1:0])
+                        2'd0:    wide_g1 = wide_tbl[4];
+                        2'd1:    wide_g1 = wide_tbl[5];
+                        2'd2:    wide_g1 = wide_tbl[6];
+                        default: wide_g1 = wide_tbl[7];
+                    endcase
+                    o_csr_rdata = wide_sel[2] ? wide_g1 : wide_g0;
+                end
             end
         end
         else begin : g_rdata_rv32
@@ -818,16 +806,46 @@ module p8_csr_file #(
             irq_cause_q     <= 4'd0;
 
             mcycle_q            <= 64'd0;
-            mcycle_lo_max_q     <= 1'b0;
             minstret_q          <= 64'd0;
-            minstret_lo_top30_q <= 1'b0;
         end
         else begin
-            // Hardware performance counters (split 32b/32b with exact wrap flags)
-            mcycle_q            <= {mcycle_hi_nxt, mcycle_lo_nxt};
-            mcycle_lo_max_q     <= (&mcycle_lo_nxt);
-            minstret_q          <= {minstret_hi_nxt, minstret_lo_nxt};
-            minstret_lo_top30_q <= (&minstret_lo_nxt[31:2]);
+            // Hardware performance counters (native 64-bit with FDRE CE)
+            if (P_XLEN == 64) begin
+                if (csr_wr_mcycle) begin
+                    mcycle_q <= i_csr_wdata[63:0];
+                end
+                else if (!mcountinhibit_q[0]) begin
+                    mcycle_q <= mcycle_q + 64'd1;
+                end
+
+                if (csr_wr_minstret) begin
+                    minstret_q <= i_csr_wdata[63:0];
+                end
+                else if ((!mcountinhibit_q[2]) && (i_commit_count != 2'd0)) begin
+                    minstret_q <= minstret_q + {62'd0, i_commit_count};
+                end
+            end
+            else begin
+                if (csr_wr_mcycle) begin
+                    mcycle_q[31:0] <= i_csr_wdata[31:0];
+                end
+                else if (csr_wr_mcycleh) begin
+                    mcycle_q[63:32] <= i_csr_wdata[31:0];
+                end
+                else if (!mcountinhibit_q[0]) begin
+                    mcycle_q <= mcycle_q + 64'd1;
+                end
+
+                if (csr_wr_minstret) begin
+                    minstret_q[31:0] <= i_csr_wdata[31:0];
+                end
+                else if (csr_wr_minstreth) begin
+                    minstret_q[63:32] <= i_csr_wdata[31:0];
+                end
+                else if ((!mcountinhibit_q[2]) && (i_commit_count != 2'd0)) begin
+                    minstret_q <= minstret_q + {62'd0, i_commit_count};
+                end
+            end
 
             // Suppress irq_valid_q for 1 cycle on trap/ret/CSR-write to avoid stale requests
             if (i_trap_valid || i_sys_mret || i_sys_sret || i_csr_we) begin
@@ -1003,56 +1021,84 @@ module p8_csr_file #(
     assign epc_wdata  = i_trap_valid ? {i_trap_pc[P_XLEN-1:1], 1'b0} : {i_csr_wdata[P_XLEN-1:1], 1'b0};
     assign tval_wdata = i_trap_valid ? i_trap_tval : i_csr_wdata;
 
+    logic upd_mepc;
+    logic upd_sepc;
+    logic upd_mtval;
+    logic upd_stval;
+
+    assign upd_mepc  = (i_trap_valid && (!trap_deleg_s)) || wr_mepc;
+    assign upd_sepc  = (i_trap_valid && trap_deleg_s)    || wr_sepc;
+    assign upd_mtval = (i_trap_valid && (!trap_deleg_s)) || wr_mtval;
+    assign upd_stval = (i_trap_valid && trap_deleg_s)    || wr_stval;
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            satp_q  <= '0;
-            mepc_q  <= '0;
-            sepc_q  <= '0;
-            mtval_q <= '0;
+            satp_q          <= '0;
+            mepc_q          <= '0;
+            sepc_q          <= '0;
+            mtval_q         <= '0;
             stval_q <= '0;
         end
         else begin
-            if (wr_satp) satp_q <= i_csr_wdata;
-
-            if ((i_trap_valid && (!trap_deleg_s)) || wr_mepc)  mepc_q  <= epc_wdata;
-            if ((i_trap_valid && trap_deleg_s)    || wr_sepc)  sepc_q  <= epc_wdata;
-            if ((i_trap_valid && (!trap_deleg_s)) || wr_mtval) mtval_q <= tval_wdata;
-            if ((i_trap_valid && trap_deleg_s)    || wr_stval) stval_q <= tval_wdata;
+            if (wr_satp)   satp_q  <= i_csr_wdata;
+            if (upd_mepc)  mepc_q  <= epc_wdata;
+            if (upd_sepc)  sepc_q  <= epc_wdata;
+            if (upd_mtval) mtval_q <= tval_wdata;
+            if (upd_stval) stval_q <= tval_wdata;
         end
     end
 
     assign epc_csr_rdata  = i_csr_rsel[5] ? (P_ENABLE_SUPERVISOR ? sepc_q  : {P_XLEN{1'b0}}) : mepc_q;
-    assign tval_csr_rdata = i_csr_rsel[5] ? (P_ENABLE_SUPERVISOR ? stval_q : {P_XLEN{1'b0}}) : mtval_q;
+
+    logic              tval_ram_we;
+    logic              tval_ram_waddr;
+    logic              tval_ram_raddr;
+    assign tval_ram_we    = upd_mtval || upd_stval;
+    assign tval_ram_waddr = upd_stval;
+    assign tval_ram_raddr = i_csr_rsel[5];
+    assign tval_csr_rdata = (tval_ram_raddr && (!P_ENABLE_SUPERVISOR))
+                          ? {P_XLEN{1'b0}}
+                          : tval_ram[tval_ram_raddr];
 
     logic              tvec_scr_we;
-    logic [1:0]        tvec_scr_waddr;
+    logic [2:0]        tvec_scr_waddr;
     logic [P_XLEN-1:0] tvec_scr_wdata;
-    logic [1:0]        tvec_scr_raddr;
+    logic [2:0]        tvec_scr_raddr;
 
     always_comb begin
         case (i_csr_rsel)
-            6'd7:    tvec_scr_raddr = 2'd0;
-            6'd30:   tvec_scr_raddr = 2'd1;
-            6'd12:   tvec_scr_raddr = 2'd2;
-            default: tvec_scr_raddr = 2'd3;
+            6'd7:    tvec_scr_raddr = 3'd0;
+            6'd30:   tvec_scr_raddr = 3'd1;
+            6'd12:   tvec_scr_raddr = 3'd2;
+            6'd33:   tvec_scr_raddr = 3'd3;
+            6'd9:    tvec_scr_raddr = 3'd4;
+            default: tvec_scr_raddr = 3'd5;
         endcase
     end
     assign tvec_scr_rdata = (tvec_scr_raddr[0] && (!P_ENABLE_SUPERVISOR))
                           ? {P_XLEN{1'b0}}
                           : tvec_scr_ram[tvec_scr_raddr];
 
-    assign tvec_scr_we    = wr_mtvec || wr_stvec || wr_mscratch || wr_sscratch;
-    assign tvec_scr_waddr = wr_sscratch ? 2'd3 :
-                            wr_mscratch ? 2'd2 :
-                            wr_stvec    ? 2'd1 :
-                                          2'd0;
-    assign tvec_scr_wdata = {i_csr_wdata[P_XLEN-1:2],
-                             (wr_mtvec || wr_stvec) ? 1'b0 : i_csr_wdata[1],
-                             i_csr_wdata[0]};
+    assign tvec_scr_we    = wr_mtvec || wr_stvec || wr_mscratch || wr_sscratch || upd_mepc || upd_sepc;
+    assign tvec_scr_waddr = upd_sepc    ? 3'd5 :
+                            upd_mepc    ? 3'd4 :
+                            wr_sscratch ? 3'd3 :
+                            wr_mscratch ? 3'd2 :
+                            wr_stvec    ? 3'd1 :
+                                          3'd0;
+    // Note: epc_wdata[XLEN-1:1] == i_csr_wdata[XLEN-1:1] whenever i_trap_valid==0 (zero extra 63b mux!)
+    assign tvec_scr_wdata = {
+        epc_wdata[P_XLEN-1:2],
+        (wr_mtvec || wr_stvec) ? 1'b0 : epc_wdata[1],
+        (upd_mepc || upd_sepc) ? 1'b0 : i_csr_wdata[0]
+    };
 
     always_ff @(posedge clk) begin
         if (tvec_scr_we) begin
             tvec_scr_ram[tvec_scr_waddr] <= tvec_scr_wdata;
+        end
+        if (tval_ram_we) begin
+            tval_ram[tval_ram_waddr] <= tval_wdata;
         end
     end
 

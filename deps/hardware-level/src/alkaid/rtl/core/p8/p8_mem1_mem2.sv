@@ -1068,7 +1068,7 @@ module p8_mem1_mem2 #(
     logic               async_src_err;
 
     assign async_src_valid        = mshr_o_wakeup_valid || dcache_o_mmio_ld_resp_valid;
-    assign async_src_data         = mshr_o_wakeup_valid ? mshr_o_wakeup_data         : dcache_o_mmio_ld_resp_data;
+    assign async_src_data         = '0;
     assign async_src_tag          = mshr_o_wakeup_valid ? mshr_o_wakeup_tag          : dcache_o_mmio_ld_resp_tag;
     assign async_src_rd           = mshr_o_wakeup_valid ? mshr_o_wakeup_rd           : dcache_o_mmio_ld_resp_rd;
     assign async_src_rd_we        = mshr_o_wakeup_valid ? mshr_o_wakeup_rd_we        : dcache_o_mmio_ld_resp_rd_we;
@@ -1078,27 +1078,39 @@ module p8_mem1_mem2 #(
     assign async_src_err          = mshr_o_wakeup_valid ? mshr_o_wakeup_err          : dcache_o_mmio_ld_resp_err;
 
     logic unused_async_mem_size_hi;
-    assign unused_async_mem_size_hi = async_src_mem_size[2];
+    assign unused_async_mem_size_hi = async_src_mem_size[2] ^ (^async_src_data);
 
     logic [31:0]       async_ext_word;
     logic [15:0]       async_ext_half;
     logic [7:0]        async_ext_byte;
     logic              async_sign_bit;
+    logic              async_is_dw;
     logic [P_XLEN-1:0] async_ext_data;
 
-    assign async_ext_word = async_src_byte_offset[2] ? async_src_data[63:32] : async_src_data[31:0];
+    // Fuse MSHR/MMIO select + word-lane select into 1 LUT6/bit (saves 64 LUTs)
+    always_comb begin
+        case ({mshr_o_wakeup_valid, async_src_byte_offset[2]})
+            2'b11:   async_ext_word = mshr_o_wakeup_data[63:32];
+            2'b10:   async_ext_word = mshr_o_wakeup_data[31:0];
+            2'b01:   async_ext_word = dcache_o_mmio_ld_resp_data[63:32];
+            default: async_ext_word = dcache_o_mmio_ld_resp_data[31:0];
+        endcase
+    end
     assign async_ext_half = async_src_byte_offset[1] ? async_ext_word[31:16] : async_ext_word[15:0];
     assign async_ext_byte = async_src_byte_offset[0] ? async_ext_half[15:8]  : async_ext_half[7:0];
     assign async_sign_bit = (!async_src_mem_unsigned) &&
                             (async_src_mem_size[1] ? async_ext_word[31] :
                              async_src_mem_size[0] ? async_ext_half[15] : async_ext_byte[7]);
+    assign async_is_dw    = (async_src_mem_size[1:0] == 2'd3);
 
     generate
         if (P_XLEN == 64) begin : g_async_ext_64
             assign async_ext_data[7:0]   = async_ext_byte;
             assign async_ext_data[15:8]  = (async_src_mem_size[1:0] == 2'd0) ? {8{async_sign_bit}}  : async_ext_half[15:8];
             assign async_ext_data[31:16] = async_src_mem_size[1]             ? async_ext_word[31:16] : {16{async_sign_bit}};
-            assign async_ext_data[63:32] = (async_src_mem_size[1:0] == 2'd3) ? async_src_data[63:32] : {32{async_sign_bit}};
+            assign async_ext_data[63:32] = async_is_dw
+                ? (mshr_o_wakeup_valid ? mshr_o_wakeup_data[63:32] : dcache_o_mmio_ld_resp_data[63:32])
+                : {32{async_sign_bit}};
         end
         else begin : g_async_ext_32
             assign async_ext_data[7:0]   = async_ext_byte;

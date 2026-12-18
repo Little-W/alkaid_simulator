@@ -142,7 +142,6 @@ module p8_icq_issue #(
         logic [62:0]               overlay63;
         logic                      is_rvc;
         p8_pkg::fu_type_t          fu;
-        p8_pkg::bru_op_t           bru_op;
         logic                      is_word_op;
         logic                      is_store;
         logic                      is_amo;
@@ -155,21 +154,27 @@ module p8_icq_issue #(
         logic                      rd_we;
         logic                      use_imm;
         logic [31:0]               imm32;
-        logic                      pred_taken;
         logic                      exc_valid;
     } icq_uop_t;
 
-    // Compact per-entry metadata stored in Distributed RAM (23b when P_TAG_W=5)
+    localparam int p_cls_w = P_ENABLE_LATE_ALU ? 4 : 3;
+
+    // Compact per-entry window metadata stored in Distributed RAM (13b when P_TAG_W=5, LATE_ALU=0)
     typedef struct packed {
-        logic [P_TAG_W-1:0] tag;
-        logic [3:0]         cls;
+        logic [p_cls_w-1:0] cls;
+        logic [P_TAG_W-1:0] rs1_tag;
+        logic [P_TAG_W-1:0] rs2_tag;
+    } icq_meta_t;
+
+    // Compact FIFO-pop readiness metadata (14b when P_TAG_W=5)
+    typedef struct packed {
         logic [P_TAG_W-1:0] rs1_tag;
         logic [P_TAG_W-1:0] rs2_tag;
         logic               rs1_epoch;
         logic               rs2_epoch;
         logic               rs1_init_rdy;
         logic               rs2_init_rdy;
-    } icq_meta_t;
+    } fpop_meta_t;
 
     // 7-bit Active Window pointer into Direct-Lane 32-row Banked RAM
     typedef struct packed {
@@ -185,8 +190,9 @@ module p8_icq_issue #(
 
     localparam int p_ram_uop_w = p_pack_uop ? $bits(icq_uop_t) : P_UOP_W;
     localparam int p_meta_w    = $bits(icq_meta_t);
+    localparam int p_fmeta_w   = $bits(fpop_meta_t);
     localparam int p_ptr_w     = $bits(rb_ptr_t);
-    localparam int p_istags_w  = 3 * P_TAG_W + 2;
+    localparam int p_istags_w  = 2 * P_TAG_W + 4;
 
     localparam logic [P_CNT_W-1:0]     p_depth_cnt = P_CNT_W'(P_ICQ_DEPTH);
     localparam logic [P_CNT_W-1:0]     p_cnt_zero  = '0;
@@ -208,20 +214,20 @@ module p8_icq_issue #(
             c.overlay63      = is_bru_pack ? bru_ovl : non_bru_ovl;
             c.is_rvc         = u.is_rvc;
             c.fu             = u.fu;
-            c.bru_op         = u.bru_op;
-            c.is_word_op     = u.is_word_op;
-            c.is_store       = u.is_store;
-            c.is_amo         = u.is_amo;
-            c.is_serial      = u.is_serial;
+            // Overlay {bru_op[3:0], pred_taken} onto {is_store, is_amo, is_word_op, use_imm, is_serial}
+            // for BRU uops (BRU never uses those 5 flags; non-BRU never uses bru_op/pred_taken).
+            c.is_store       = is_bru_pack ? u.bru_op[3]  : u.is_store;
+            c.is_amo         = is_bru_pack ? u.bru_op[2]  : u.is_amo;
+            c.is_word_op     = is_bru_pack ? u.bru_op[1]  : u.is_word_op;
+            c.use_imm        = is_bru_pack ? u.bru_op[0]  : u.use_imm;
+            c.is_serial      = is_bru_pack ? u.pred_taken : u.is_serial;
             c.rs1            = u.rs1;
             c.rs2            = u.rs2;
             c.rd             = u.rd;
             c.rs1_re         = u.rs1_re;
             c.rs2_re         = u.rs2_re;
             c.rd_we          = u.rd_we;
-            c.use_imm        = u.use_imm;
             c.imm32          = u.imm[31:0];
-            c.pred_taken     = u.pred_taken;
             c.exc_valid      = u.exc_valid;
             f_pack_uop       = c;
         end
@@ -236,7 +242,7 @@ module p8_icq_issue #(
             u.is_rvc       = c.is_rvc;
             u.fu           = c.fu;
             u.alu_op       = p8_pkg::alu_op_t'(c.overlay63[18:15]);
-            u.bru_op       = c.bru_op;
+            u.bru_op       = p8_pkg::bru_op_t'({c.is_store, c.is_amo, c.is_word_op, c.use_imm});
             u.is_word_op   = c.is_word_op;
             u.is_load      = c.overlay63[0];
             u.is_store     = c.is_store;
@@ -256,7 +262,7 @@ module p8_icq_issue #(
             u.rd_we        = c.rd_we;
             u.use_imm      = c.use_imm;
             u.imm          = p8_pkg::p_xlen'($signed(c.imm32));
-            u.pred_taken   = c.pred_taken;
+            u.pred_taken   = c.is_serial;
             u.pred_target  = {c.overlay63[p8_pkg::p_xlen-2:0], 1'b0};
             u.exc_valid    = c.exc_valid;
             u.exc_cause    = c.overlay63[11:8];
@@ -300,7 +306,6 @@ module p8_icq_issue #(
     // ------------------------------------------------------------------------
     // Minimal FF State
     // ------------------------------------------------------------------------
-    logic [p_row_w-1:0]     b_tail_q [0:p_num_banks-1];
     frb_ptr_t               ftail_q;
     frb_ptr_t               fhead_q;
     logic [P_CNT_W-1:0]     fifo_cnt_q;
@@ -310,6 +315,8 @@ module p8_icq_issue #(
 
     // Active Issue Window: ONLY 7-bit (row[4:0], bank[1:0]) pointers in FFs!
     logic [p_win_w-1:0]     win_valid_q;
+    logic [p_win_w-1:0]     win_r1_rdy_q;
+    logic [p_win_w-1:0]     win_r2_rdy_q;
     logic [p_win_cnt_w-1:0] win_cnt_q;
     rb_ptr_t                win_ptr_q [0:p_win_w-1];
 
@@ -342,7 +349,7 @@ module p8_icq_issue #(
     logic [P_ISSUE_W-1:0]   enq_is_amo;
     logic [P_ISSUE_W-1:0]   enq_is_muldiv;
     logic [P_ISSUE_W-1:0]   enq_is_late_ok;
-    logic [3:0]             enq_uop_cls [0:P_ISSUE_W-1];
+    logic [p_cls_w-1:0]     enq_uop_cls [0:P_ISSUE_W-1];
 
     genvar g_k;
     genvar g_b;
@@ -406,13 +413,25 @@ module p8_icq_issue #(
                 assign enq_is_muldiv[g_k]  = enq_uop_vec[g_k][9];
                 assign enq_is_late_ok[g_k] = P_ENABLE_LATE_ALU && enq_uop_vec[g_k][10];
             end
-            assign enq_uop_cls[g_k] = enq_is_serial[g_k] ? 4'b1100 :
-                                      enq_is_muldiv[g_k] ? 4'b1000 :
-                                      enq_is_amo[g_k]    ? 4'b0111 :
-                                      enq_is_store[g_k]  ? 4'b0101 :
-                                      enq_is_load[g_k]   ? 4'b0100 :
-                                      enq_is_bru[g_k]    ? (enq_is_late_ok[g_k] ? 4'b0011 : 4'b0010) :
-                                                           (enq_is_late_ok[g_k] ? 4'b0001 : 4'b0000);
+            if (P_ENABLE_LATE_ALU) begin : g_cls4
+                assign enq_uop_cls[g_k] = enq_is_serial[g_k] ? 4'b1100 :
+                                          enq_is_muldiv[g_k] ? 4'b1000 :
+                                          enq_is_amo[g_k]    ? 4'b0111 :
+                                          enq_is_store[g_k]  ? 4'b0101 :
+                                          enq_is_load[g_k]   ? 4'b0100 :
+                                          enq_is_bru[g_k]    ? (enq_is_late_ok[g_k] ? 4'b0011 : 4'b0010) :
+                                                               (enq_is_late_ok[g_k] ? 4'b0001 : 4'b0000);
+            end
+            else begin : g_cls3
+                // 3-bit compact class: 000=ALU, 001=BRU, 010=LOAD, 011=STORE, 100=AMO, 110=MULDIV, 111=SERIAL
+                assign enq_uop_cls[g_k] = enq_is_serial[g_k] ? 3'b111 :
+                                          enq_is_muldiv[g_k] ? 3'b110 :
+                                          enq_is_amo[g_k]    ? 3'b100 :
+                                          enq_is_store[g_k]  ? 3'b011 :
+                                          enq_is_load[g_k]   ? 3'b010 :
+                                          enq_is_bru[g_k]    ? 3'b001 :
+                                                               3'b000;
+            end
         end
     endgenerate
 
@@ -494,13 +513,20 @@ module p8_icq_issue #(
     end
 
     // Pack per-lane metadata & direct-lane 7-bit RAM pointer (ZERO write mux!)
-    icq_meta_t            enq_meta [0:P_ISSUE_W-1];
+    icq_meta_t            enq_meta  [0:P_ISSUE_W-1];
+    fpop_meta_t           enq_fmeta [0:P_ISSUE_W-1];
     logic [P_ISSUE_W-1:0] enq_r1_init_rob;
     logic [P_ISSUE_W-1:0] enq_r2_init_rob;
-    rb_ptr_t              enq_ptr  [0:P_ISSUE_W-1];
+    logic [P_ISSUE_W-1:0] enq_r1_rdy_now;
+    logic [P_ISSUE_W-1:0] enq_r2_rdy_now;
+    rb_ptr_t              enq_ptr   [0:P_ISSUE_W-1];
     logic                 enq_ret_hit0, enq_ret_hit1;
-    assign enq_ret_hit0 = ret_mask[enq_tag[0]];
-    assign enq_ret_hit1 = ret_mask[enq_tag[1]];
+    assign enq_ret_hit0 = (i_ret_valid[0] && (enq_tag[0] == ret_tag[0]))
+                       || (i_ret_valid[1] && (enq_tag[0] == ret_tag[1]))
+                       || (p_has_w3 && i_ret_valid[2] && (enq_tag[0] == ret_tag[2]));
+    assign enq_ret_hit1 = (i_ret_valid[0] && (enq_tag[1] == ret_tag[0]))
+                       || (i_ret_valid[1] && (enq_tag[1] == ret_tag[1]))
+                       || (p_has_w3 && i_ret_valid[2] && (enq_tag[1] == ret_tag[2]));
 
     generate
         for (g_k = 0; g_k < P_ISSUE_W; g_k = g_k + 1) begin : g_enq_meta
@@ -520,18 +546,30 @@ module p8_icq_issue #(
                              || (enq_raw_1 && enq_ret_hit1 && (enq_rs2_tag[2] == enq_tag[1]));
             end
 
-            assign enq_meta[g_k].tag          = enq_tag[g_k];
-            assign enq_meta[g_k].cls          = enq_uop_cls[g_k];
-            assign enq_meta[g_k].rs1_tag      = enq_rs1_tag[g_k];
-            assign enq_meta[g_k].rs2_tag      = enq_rs2_tag[g_k];
-            assign enq_meta[g_k].rs1_epoch    = tag_epoch_q[enq_rs1_tag[g_k]] ^ r1_tog;
-            assign enq_meta[g_k].rs2_epoch    = tag_epoch_q[enq_rs2_tag[g_k]] ^ r2_tog;
-            assign enq_meta[g_k].rs1_init_rdy = enq_rs1_unused[g_k] || i_enq_rs1_rdy[g_k];
-            assign enq_meta[g_k].rs2_init_rdy = enq_rs2_unused[g_k] || i_enq_rs2_rdy[g_k];
-            assign enq_r1_init_rob[g_k]       = (!enq_rs1_unused[g_k]) && (i_enq_rs1_from_rob[g_k] || (!i_enq_rs1_rdy[g_k]));
-            assign enq_r2_init_rob[g_k]       = (!enq_rs2_unused[g_k]) && (i_enq_rs2_from_rob[g_k] || (!i_enq_rs2_rdy[g_k]));
+            logic r1_enq_wk, r2_enq_wk;
+            always_comb begin
+                r1_enq_wk = 1'b0;
+                r2_enq_wk = 1'b0;
+                for (int w = 0; w < P_NUM_WAKEUP; w = w + 1) begin
+                    if (i_wk_valid[w] && (enq_rs1_tag[g_k] == i_wk_tag[w*P_TAG_W +: P_TAG_W])) r1_enq_wk = 1'b1;
+                    if (i_wk_valid[w] && (enq_rs2_tag[g_k] == i_wk_tag[w*P_TAG_W +: P_TAG_W])) r2_enq_wk = 1'b1;
+                end
+            end
+            assign enq_meta[g_k].cls           = enq_uop_cls[g_k];
+            assign enq_meta[g_k].rs1_tag       = enq_rs1_tag[g_k];
+            assign enq_meta[g_k].rs2_tag       = enq_rs2_tag[g_k];
+            assign enq_fmeta[g_k].rs1_tag      = enq_rs1_tag[g_k];
+            assign enq_fmeta[g_k].rs2_tag      = enq_rs2_tag[g_k];
+            assign enq_fmeta[g_k].rs1_epoch    = tag_epoch_q[enq_rs1_tag[g_k]] ^ r1_tog;
+            assign enq_fmeta[g_k].rs2_epoch    = tag_epoch_q[enq_rs2_tag[g_k]] ^ r2_tog;
+            assign enq_fmeta[g_k].rs1_init_rdy = enq_rs1_unused[g_k] || i_enq_rs1_rdy[g_k];
+            assign enq_fmeta[g_k].rs2_init_rdy = enq_rs2_unused[g_k] || i_enq_rs2_rdy[g_k];
+            assign enq_r1_rdy_now[g_k]         = enq_fmeta[g_k].rs1_init_rdy || r1_enq_wk;
+            assign enq_r2_rdy_now[g_k]         = enq_fmeta[g_k].rs2_init_rdy || r2_enq_wk;
+            assign enq_r1_init_rob[g_k]        = (!enq_rs1_unused[g_k]) && (i_enq_rs1_from_rob[g_k] || (!i_enq_rs1_rdy[g_k]));
+            assign enq_r2_init_rob[g_k]        = (!enq_rs2_unused[g_k]) && (i_enq_rs2_from_rob[g_k] || (!i_enq_rs2_rdy[g_k]));
 
-            assign enq_ptr[g_k].row           = b_tail_q[g_k];
+            assign enq_ptr[g_k].row           = p_row_w'(enq_tag[g_k]);
             assign enq_ptr[g_k].bank          = 2'(g_k);
         end
     endgenerate
@@ -541,32 +579,40 @@ module p8_icq_issue #(
     // Lane g_b ALWAYS writes directly to Bank g_b at b_tail_q[g_b]!
     // ------------------------------------------------------------------------
     logic [p_row_w-1:0]     lane_rd_row    [0:P_ISSUE_W-1];
+    logic [p_row_w-1:0]     fpop_rd_row    [0:P_ISSUE_W-1];
     logic [p_ram_uop_w-1:0] lane_rd_uop_b  [0:p_num_banks-1][0:P_ISSUE_W-1];
     logic [p_istags_w-1:0]  lane_rd_tags_b [0:p_num_banks-1][0:P_ISSUE_W-1];
+    logic [p_fmeta_w-1:0]   fpop_rd_meta_b [0:p_num_banks-1][0:P_ISSUE_W-1];
     logic [p_meta_w-1:0]    win_rd_meta_b  [0:p_num_banks-1][0:p_win_w-1];
 
     generate
         for (g_b = 0; g_b < p_num_banks; g_b = g_b + 1) begin : g_ram_bank
-            logic [p_ram_uop_w-1:0] uop_mem    [0:p_bank_depth-1];
-            logic [p_istags_w-1:0]  tags_mem   [0:p_bank_depth-1];
-            logic [p_meta_w-1:0]    meta_mem_a [0:p_bank_depth-1];
-            logic [p_meta_w-1:0]    meta_mem_b [0:p_bank_depth-1];
-            logic [p_meta_w-1:0]    meta_mem_c [0:p_bank_depth-1];
+            logic [p_ram_uop_w-1:0] uop_mem       [0:p_bank_depth-1];
+            logic [p_istags_w-1:0]  tags_mem      [0:p_bank_depth-1];
+            logic [p_fmeta_w-1:0]   fpop_meta_mem [0:p_bank_depth-1];
+            logic [p_meta_w-1:0]    meta_mem_a    [0:p_bank_depth-1];
+            logic [p_meta_w-1:0]    meta_mem_b    [0:p_bank_depth-1];
+            logic [p_meta_w-1:0]    meta_mem_c    [0:p_bank_depth-1];
 
+            logic [p_row_w-1:0] wrow;
+            assign wrow = p_row_w'(enq_tag[g_b]);
             always_ff @(posedge clk) begin
                 if (enq_raw[g_b] && (!i_flush) && (!i_kill_valid)) begin
-                    uop_mem[b_tail_q[g_b]]    <= enq_uop_ram[g_b];
-                    tags_mem[b_tail_q[g_b]]   <= {enq_r1_init_rob[g_b], enq_r2_init_rob[g_b],
-                                                  enq_meta[g_b].tag, enq_meta[g_b].rs1_tag, enq_meta[g_b].rs2_tag};
-                    meta_mem_a[b_tail_q[g_b]] <= enq_meta[g_b];
-                    meta_mem_b[b_tail_q[g_b]] <= enq_meta[g_b];
-                    meta_mem_c[b_tail_q[g_b]] <= enq_meta[g_b];
+                    uop_mem[wrow]       <= enq_uop_ram[g_b];
+                    tags_mem[wrow]      <= {enq_fmeta[g_b].rs1_epoch, enq_fmeta[g_b].rs2_epoch,
+                                            enq_r1_init_rob[g_b], enq_r2_init_rob[g_b],
+                                            enq_fmeta[g_b].rs1_tag, enq_fmeta[g_b].rs2_tag};
+                    fpop_meta_mem[wrow] <= enq_fmeta[g_b];
+                    meta_mem_a[wrow]    <= enq_meta[g_b];
+                    meta_mem_b[wrow]    <= enq_meta[g_b];
+                    meta_mem_c[wrow]    <= enq_meta[g_b];
                 end
             end
 
             for (g_i = 0; g_i < P_ISSUE_W; g_i = g_i + 1) begin : g_uop_rd
                 assign lane_rd_uop_b[g_b][g_i]  = uop_mem[lane_rd_row[g_i]];
                 assign lane_rd_tags_b[g_b][g_i] = tags_mem[lane_rd_row[g_i]];
+                assign fpop_rd_meta_b[g_b][g_i] = fpop_meta_mem[fpop_rd_row[g_i]];
             end
             for (g_i = 0; g_i < p_win_w; g_i = g_i + 1) begin : g_meta_rd
                 if (g_i < 3) begin : g_ma
@@ -659,6 +705,25 @@ module p8_icq_issue #(
         end
     endgenerate
 
+    logic [P_ISSUE_W-1:0] fpop_r1_rdy;
+    logic [P_ISSUE_W-1:0] fpop_r2_rdy;
+    generate
+        for (g_k = 0; g_k < P_ISSUE_W; g_k = g_k + 1) begin : g_fpop_rdy
+            fpop_meta_t fm;
+            assign fpop_rd_row[g_k] = fifo_pop_ptr[g_k].row;
+            if (p_has_w3) begin : g_fm3
+                assign fm = (fifo_pop_ptr[g_k].bank == 2'd2) ? fpop_rd_meta_b[2][g_k] :
+                            (fifo_pop_ptr[g_k].bank == 2'd1) ? fpop_rd_meta_b[1][g_k] :
+                                                               fpop_rd_meta_b[0][g_k];
+            end
+            else begin : g_fm2
+                assign fm = fifo_pop_ptr[g_k].bank[0] ? fpop_rd_meta_b[1][g_k] : fpop_rd_meta_b[0][g_k];
+            end
+            assign fpop_r1_rdy[g_k] = fm.rs1_init_rdy || (tag_epoch_eff[fm.rs1_tag] != fm.rs1_epoch) || tag_rdy_eff[fm.rs1_tag];
+            assign fpop_r2_rdy[g_k] = fm.rs2_init_rdy || (tag_epoch_eff[fm.rs2_tag] != fm.rs2_epoch) || tag_rdy_eff[fm.rs2_tag];
+        end
+    endgenerate
+
     // Bank-select Active Window metadata from RAM32M
     icq_meta_t win_meta [0:p_win_w-1];
     generate
@@ -674,7 +739,7 @@ module p8_icq_issue #(
         end
     endgenerate
 
-    assign o_head_tag = win_meta[0].tag;
+    assign o_head_tag = win_ptr_q[0].row[P_TAG_W-1:0];
 
     // ------------------------------------------------------------------------
     // Active Window Class Decode, Retire-Epoch Ready & EX1/Late Bypass
@@ -690,8 +755,8 @@ module p8_icq_issue #(
     logic [p_win_w-1:0] win_is_late_ok;
     logic [p_win_w-1:0] win_r1_rdy_eff;
     logic [p_win_w-1:0] win_r2_rdy_eff;
-    logic [p_win_w-1:0] win_r1_ret;
-    logic [p_win_w-1:0] win_r2_ret;
+    logic [2:0]         win_r1_byp [0:p_win_w-1];
+    logic [2:0]         win_r2_byp [0:p_win_w-1];
     logic [p_win_w-1:0] win_r1_ewk0;
     logic [p_win_w-1:0] win_r1_ewk1;
     logic [p_win_w-1:0] win_r2_ewk0;
@@ -704,7 +769,7 @@ module p8_icq_issue #(
 
     generate
         for (g_i = 0; g_i < p_win_w; g_i = g_i + 1) begin : g_win_rdy
-            logic [3:0]         cls;
+            logic [p_cls_w-1:0] cls;
             logic [P_TAG_W-1:0] r1t, r2t;
             logic               r1_retired, r2_retired;
             logic               is_ex1_ok;
@@ -714,25 +779,44 @@ module p8_icq_issue #(
             assign cls                   = win_meta[g_i].cls;
             assign r1t                   = win_meta[g_i].rs1_tag;
             assign r2t                   = win_meta[g_i].rs2_tag;
-            assign win_is_alu[g_i]       = (cls[3:1] == 3'b000);
-            assign win_is_bru[g_i]       = (cls[3:1] == 3'b001);
-            assign win_is_late_ok[g_i]   = P_ENABLE_LATE_ALU && (cls[3:2] == 2'b00) && cls[0];
-            assign win_is_agu[g_i]       = (cls[3:2] == 2'b01);
-            assign win_is_load[g_i]      = win_is_agu[g_i] && (!cls[0]);
-            assign win_is_store[g_i]     = win_is_agu[g_i] && cls[0];
-            assign win_is_amo[g_i]       = win_is_agu[g_i] && cls[1];
-            assign win_is_muldiv[g_i]    = cls[3] && (!cls[2]);
-            assign win_is_serial[g_i]    = cls[3] && cls[2];
+            if (P_ENABLE_LATE_ALU) begin : g_dec4
+                assign win_is_alu[g_i]       = (cls[3:1] == 3'b000);
+                assign win_is_bru[g_i]       = (cls[3:1] == 3'b001);
+                assign win_is_late_ok[g_i]   = (cls[3:2] == 2'b00) && cls[0];
+                assign win_is_agu[g_i]       = (cls[3:2] == 2'b01);
+                assign win_is_load[g_i]      = win_is_agu[g_i] && (!cls[0]);
+                assign win_is_store[g_i]     = win_is_agu[g_i] && cls[0];
+                assign win_is_amo[g_i]       = win_is_agu[g_i] && cls[1];
+                assign win_is_muldiv[g_i]    = cls[3] && (!cls[2]);
+                assign win_is_serial[g_i]    = cls[3] && cls[2];
+                assign is_ex1_ok             = (cls[3:2] == 2'b00);
+            end
+            else begin : g_dec3
+                // 000=ALU, 001=BRU, 010=LOAD, 011=STORE, 100=AMO, 110=MULDIV, 111=SERIAL
+                assign win_is_alu[g_i]       = (cls == 3'b000);
+                assign win_is_bru[g_i]       = (cls == 3'b001);
+                assign win_is_late_ok[g_i]   = 1'b0;
+                assign win_is_load[g_i]      = (cls == 3'b010);
+                assign win_is_amo[g_i]       = (cls == 3'b100);
+                assign win_is_store[g_i]     = (cls == 3'b011) || (cls == 3'b100);
+                assign win_is_agu[g_i]       = (cls[2:1] == 2'b01) || (cls == 3'b100);
+                assign win_is_muldiv[g_i]    = (cls == 3'b110);
+                assign win_is_serial[g_i]    = (cls == 3'b111);
+                assign is_ex1_ok             = (cls[2:1] == 2'b00);
+            end
 
-            assign r1_retired            = (tag_epoch_eff[r1t] != win_meta[g_i].rs1_epoch);
-            assign r2_retired            = (tag_epoch_eff[r2t] != win_meta[g_i].rs2_epoch);
-            assign win_r1_rdy_eff[g_i]   = win_meta[g_i].rs1_init_rdy || r1_retired || tag_rdy_eff[r1t];
-            assign win_r2_rdy_eff[g_i]   = win_meta[g_i].rs2_init_rdy || r2_retired || tag_rdy_eff[r2t];
-            assign win_r1_ret[g_i]       = (tag_epoch_q[r1t] != win_meta[g_i].rs1_epoch);
-            assign win_r2_ret[g_i]       = (tag_epoch_q[r2t] != win_meta[g_i].rs2_epoch);
-
-            assign is_ex1_ok             = (cls[3:2] == 2'b00);
+            always_comb begin
+                r1_retired = 1'b0;
+                r2_retired = 1'b0;
+                for (int w = 0; w < P_NUM_WAKEUP; w = w + 1) begin
+                    if (i_wk_valid[w] && (r1t == i_wk_tag[w*P_TAG_W +: P_TAG_W])) r1_retired = 1'b1;
+                    if (i_wk_valid[w] && (r2t == i_wk_tag[w*P_TAG_W +: P_TAG_W])) r2_retired = 1'b1;
+                end
+            end
+            assign win_r1_rdy_eff[g_i]   = win_r1_rdy_q[g_i] || r1_retired;
+            assign win_r2_rdy_eff[g_i]   = win_r2_rdy_q[g_i] || r2_retired;
             if (g_i < p_ex1_win_w) begin : g_ex1_win
+                logic r1_nr_ex1, r2_nr_ex1;
                 assign win_is_ex1_ok[g_i] = is_ex1_ok;
                 assign r1e0               = i_ex1_wk0_valid && (r1t == i_ex1_wk0_tag);
                 assign r1e1               = (P_NUM_ALU >= 2) && i_ex1_wk1_valid && (r1t == i_ex1_wk1_tag);
@@ -740,6 +824,14 @@ module p8_icq_issue #(
                 assign r2e0               = i_ex1_wk0_valid && (r2t == i_ex1_wk0_tag);
                 assign r2e1               = (P_NUM_ALU >= 2) && i_ex1_wk1_valid && (r2t == i_ex1_wk1_tag);
                 assign r2e2               = P_ENABLE_LATE_ALU && (g_i < p_ex1_wk2_w) && i_ex1_wk2_valid && (r2t == i_ex1_wk2_tag);
+                assign r1_nr_ex1          = (!win_r1_rdy_eff[g_i]) && is_ex1_ok;
+                assign r2_nr_ex1          = (!win_r2_rdy_eff[g_i]) && is_ex1_ok;
+                assign win_r1_byp[g_i]    = {r1_nr_ex1 && r1e2 && !r1e0 && !r1e1,
+                                             r1_nr_ex1 && r1e1 && !r1e0,
+                                             r1_nr_ex1 && r1e0};
+                assign win_r2_byp[g_i]    = {r2_nr_ex1 && r2e2 && !r2e0 && !r2e1,
+                                             r2_nr_ex1 && r2e1 && !r2e0,
+                                             r2_nr_ex1 && r2e0};
                 assign win_norm_rdy[g_i]  =
                     (win_r1_rdy_eff[g_i] || (is_ex1_ok && (r1e0 || r1e1 || r1e2))) &&
                     (win_r2_rdy_eff[g_i] || (is_ex1_ok && (r2e0 || r2e1 || r2e2)));
@@ -752,6 +844,8 @@ module p8_icq_issue #(
                 assign r2e0               = 1'b0;
                 assign r2e1               = 1'b0;
                 assign r2e2               = 1'b0;
+                assign win_r1_byp[g_i]    = 3'b000;
+                assign win_r2_byp[g_i]    = 3'b000;
                 assign win_norm_rdy[g_i]  = win_r1_rdy_eff[g_i] && win_r2_rdy_eff[g_i];
             end
 
@@ -857,12 +951,9 @@ module p8_icq_issue #(
             );
             assign ook = win_valid_q[g_i]
                       && !older_serial[g_i]
-                      && !(win_is_bru[g_i] && older_bru[g_i])
-                      && !(win_is_store[g_i] && older_store[g_i])
-                      && !(win_is_store[g_i] && older_load[g_i])
-                      && !(win_is_load[g_i] && older_store[g_i])
-                      && !(win_is_store[g_i] && older_bru[g_i])
-                      && !(win_is_muldiv[g_i] && older_bru[g_i]);
+                      && !((win_is_bru[g_i] || win_is_store[g_i] || win_is_muldiv[g_i]) && older_bru[g_i])
+                      && !(win_is_store[g_i] && (older_store[g_i] || older_load[g_i]))
+                      && !(win_is_load[g_i] && older_store[g_i]);
             assign cand_hi[g_i] = ook && ((bok && win_norm_rdy[g_i]) || win_use_late[g_i]);
         end
     endgenerate
@@ -1008,8 +1099,7 @@ module p8_icq_issue #(
             logic [p_ram_uop_w-1:0] raw_ram_uop;
             logic [p_istags_w-1:0]  raw_tags;
             logic [P_TAG_W-1:0]     l_r1t, l_r2t;
-            logic                   l_ex1_ok, l_r1_nr, l_r2_nr;
-            logic                   lr1e0, lr1e1, lr1e2, lr2e0, lr2e1, lr2e2;
+            logic                   l_r1_ret, l_r2_ret;
 
             assign sl               = iss_slot[g_i];
             assign bnk              = win_ptr_q[sl].bank;
@@ -1039,45 +1129,41 @@ module p8_icq_issue #(
 
             assign l_r1t                                 = raw_tags[P_TAG_W +: P_TAG_W];
             assign l_r2t                                 = raw_tags[0 +: P_TAG_W];
-            assign o_iss_tag[g_i*P_TAG_W +: P_TAG_W]     = raw_tags[2*P_TAG_W +: P_TAG_W];
+            assign l_r1_ret                              = (tag_epoch_q[l_r1t] != raw_tags[2*P_TAG_W + 3]);
+            assign l_r2_ret                              = (tag_epoch_q[l_r2t] != raw_tags[2*P_TAG_W + 2]);
+            assign o_iss_tag[g_i*P_TAG_W +: P_TAG_W]     = lane_rd_row[g_i][P_TAG_W-1:0];
             assign o_iss_rs1_tag[g_i*P_TAG_W +: P_TAG_W] = l_r1t;
             assign o_iss_rs2_tag[g_i*P_TAG_W +: P_TAG_W] = l_r2t;
-            assign o_iss_rs1_from_rob[g_i]               = raw_tags[3*P_TAG_W + 1] && (!win_r1_ret[sl]);
-            assign o_iss_rs2_from_rob[g_i]               = raw_tags[3*P_TAG_W]     && (!win_r2_ret[sl]);
+            assign o_iss_rs1_from_rob[g_i]               = raw_tags[2*P_TAG_W + 1] && (!l_r1_ret);
+            assign o_iss_rs2_from_rob[g_i]               = raw_tags[2*P_TAG_W]     && (!l_r2_ret);
 
-            assign l_ex1_ok = win_is_ex1_ok[sl];
-            assign l_r1_nr  = (!win_r1_rdy_eff[sl]) && l_ex1_ok;
-            assign l_r2_nr  = (!win_r2_rdy_eff[sl]) && l_ex1_ok;
-            assign lr1e0    = i_ex1_wk0_valid && (l_r1t == i_ex1_wk0_tag);
-            assign lr1e1    = (P_NUM_ALU >= 2) && i_ex1_wk1_valid && (l_r1t == i_ex1_wk1_tag);
-            assign lr1e2    = P_ENABLE_LATE_ALU && i_ex1_wk2_valid && (l_r1t == i_ex1_wk2_tag);
-            assign lr2e0    = i_ex1_wk0_valid && (l_r2t == i_ex1_wk0_tag);
-            assign lr2e1    = (P_NUM_ALU >= 2) && i_ex1_wk1_valid && (l_r2t == i_ex1_wk1_tag);
-            assign lr2e2    = P_ENABLE_LATE_ALU && i_ex1_wk2_valid && (l_r2t == i_ex1_wk2_tag);
-
-            assign o_iss_rs1_ex1_byp[g_i*3 +: 3] = {l_r1_nr && lr1e2 && !lr1e0 && !lr1e1,
-                                                    l_r1_nr && lr1e1 && !lr1e0,
-                                                    l_r1_nr && lr1e0};
-            assign o_iss_rs2_ex1_byp[g_i*3 +: 3] = {l_r2_nr && lr2e2 && !lr2e0 && !lr2e1,
-                                                    l_r2_nr && lr2e1 && !lr2e0,
-                                                    l_r2_nr && lr2e0};
+            assign o_iss_rs1_ex1_byp[g_i*3 +: 3]         = win_r1_byp[sl];
+            assign o_iss_rs2_ex1_byp[g_i*3 +: 3]         = win_r2_byp[sl];
         end
     endgenerate
 
     // ------------------------------------------------------------------------
-    // Functional Unit Routing
+    // Functional Unit Routing (3-lane scan over iss_slot[0..P_ISSUE_W-1])
     // ------------------------------------------------------------------------
-    logic [p_win_w-1:0] alu_fire;
-    logic [p_win_w-1:0] bru_fire;
-    logic [p_win_w-1:0] agu_fire;
-    logic [p_win_w-1:0] md_fire;
-    logic [p_win_w-1:0] late_fire;
+    logic [P_ISSUE_W-1:0] lane_ns_valid;
+    logic [P_ISSUE_W-1:0] lane_is_alu;
+    logic [P_ISSUE_W-1:0] lane_is_bru;
+    logic [P_ISSUE_W-1:0] lane_is_agu;
+    logic [P_ISSUE_W-1:0] lane_is_md;
+    logic [P_ISSUE_W-1:0] lane_is_late;
 
-    assign alu_fire  = pick_use & win_is_ex1_alu;
-    assign bru_fire  = pick_use & win_is_ex1_bru;
-    assign agu_fire  = pick_use & win_is_agu;
-    assign md_fire   = pick_use & win_is_muldiv;
-    assign late_fire = P_ENABLE_LATE_ALU ? (pick_use & win_use_late) : {p_win_w{1'b0}};
+    generate
+        for (g_i = 0; g_i < P_ISSUE_W; g_i = g_i + 1) begin : g_lane_fu
+            logic [p_win_idx_w-1:0] sl;
+            assign sl                 = iss_slot[g_i];
+            assign lane_ns_valid[g_i] = (!win_is_serial_v0) && (tot_cnt > 2'(g_i));
+            assign lane_is_alu[g_i]   = lane_ns_valid[g_i] && win_is_ex1_alu[sl];
+            assign lane_is_bru[g_i]   = lane_ns_valid[g_i] && win_is_ex1_bru[sl];
+            assign lane_is_agu[g_i]   = lane_ns_valid[g_i] && win_is_agu[sl];
+            assign lane_is_md[g_i]    = lane_ns_valid[g_i] && win_is_muldiv[sl];
+            assign lane_is_late[g_i]  = P_ENABLE_LATE_ALU && lane_ns_valid[g_i] && win_use_late[sl];
+        end
+    endgenerate
 
     logic       alu1v, alu2v, agu1v, agu2v;
     logic [1:0] alu1s, alu2s, agu1s, agu2s, bru_s, late_s, md_s;
@@ -1090,32 +1176,32 @@ module p8_icq_issue #(
         agu1s      = 2'd0; agu2s      = 2'd0;
         bru_s      = 2'd0; late_s     = 2'd0; md_s = 2'd0;
         found_alu1 = 1'b0; found_agu1 = 1'b0;
-        for (int w = 0; w < p_win_w; w = w + 1) begin
-            if (alu_fire[w]) begin
+        for (int l = 0; l < P_ISSUE_W; l = l + 1) begin
+            if (lane_is_alu[l]) begin
                 if (!found_alu1) begin
                     alu1v      = 1'b1;
-                    alu1s      = slot_lane[w];
+                    alu1s      = 2'(l);
                     found_alu1 = 1'b1;
                 end
                 else if (!alu2v) begin
                     alu2v = 1'b1;
-                    alu2s = slot_lane[w];
+                    alu2s = 2'(l);
                 end
             end
-            if (agu_fire[w]) begin
+            if (lane_is_agu[l]) begin
                 if (!found_agu1) begin
                     agu1v      = 1'b1;
-                    agu1s      = slot_lane[w];
+                    agu1s      = 2'(l);
                     found_agu1 = 1'b1;
                 end
                 else if (!agu2v) begin
                     agu2v = 1'b1;
-                    agu2s = slot_lane[w];
+                    agu2s = 2'(l);
                 end
             end
-            if (bru_fire[w])  bru_s  = slot_lane[w];
-            if (late_fire[w]) late_s = slot_lane[w];
-            if (md_fire[w])   md_s   = slot_lane[w];
+            if (lane_is_bru[l])  bru_s  = 2'(l);
+            if (lane_is_late[l]) late_s = 2'(l);
+            if (lane_is_md[l])   md_s   = 2'(l);
         end
     end
 
@@ -1137,15 +1223,15 @@ module p8_icq_issue #(
         end
     endgenerate
 
-    assign o_bru_valid      = no_flush_kill && (|bru_fire);
+    assign o_bru_valid      = no_flush_kill && (|lane_is_bru);
     assign o_bru_slot       = bru_s;
-    assign o_late_valid     = P_ENABLE_LATE_ALU ? (no_flush_kill && (|late_fire)) : 1'b0;
+    assign o_late_valid     = P_ENABLE_LATE_ALU ? (no_flush_kill && (|lane_is_late)) : 1'b0;
     assign o_late_slot      = P_ENABLE_LATE_ALU ? late_s : 2'd0;
-    assign o_late_use_ld0_a = P_ENABLE_LATE_ALU ? (|(late_fire & win_r1_ewk0)) : 1'b0;
-    assign o_late_use_ld1_a = P_ENABLE_LATE_ALU ? (|(late_fire & win_r1_ewk1)) : 1'b0;
-    assign o_late_use_ld0_b = P_ENABLE_LATE_ALU ? (|(late_fire & win_r2_ewk0)) : 1'b0;
-    assign o_late_use_ld1_b = P_ENABLE_LATE_ALU ? (|(late_fire & win_r2_ewk1)) : 1'b0;
-    assign o_muldiv_valid   = no_flush_kill && (|md_fire);
+    assign o_late_use_ld0_a = P_ENABLE_LATE_ALU ? (|(pick_use & win_use_late & win_r1_ewk0)) : 1'b0;
+    assign o_late_use_ld1_a = P_ENABLE_LATE_ALU ? (|(pick_use & win_use_late & win_r1_ewk1)) : 1'b0;
+    assign o_late_use_ld0_b = P_ENABLE_LATE_ALU ? (|(pick_use & win_use_late & win_r2_ewk0)) : 1'b0;
+    assign o_late_use_ld1_b = P_ENABLE_LATE_ALU ? (|(pick_use & win_use_late & win_r2_ewk1)) : 1'b0;
+    assign o_muldiv_valid   = no_flush_kill && (|lane_is_md);
     assign o_muldiv_slot    = md_s;
     assign o_csrsys_valid   = no_flush_kill && iss0 && win_is_serial[0];
 
@@ -1153,20 +1239,40 @@ module p8_icq_issue #(
     // 7-Bit Pointer Compaction (Thermometer Shift-Down + FIFO/Enq Refill)
     // & Active-Window-Only Partial Rollback
     // ------------------------------------------------------------------------
-    rb_ptr_t refill_ptr [0:P_ISSUE_W-1];
+    rb_ptr_t              refill_ptr [0:P_ISSUE_W-1];
+    logic [P_ISSUE_W-1:0] refill_r1_rdy;
+    logic [P_ISSUE_W-1:0] refill_r2_rdy;
     generate
         if (p_has_w3) begin : g_ref_3w
-            assign refill_ptr[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fifo_pop_ptr[0] : enq_ptr[0];
-            assign refill_ptr[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fifo_pop_ptr[1] :
-                                   (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[0]      : enq_ptr[1];
-            assign refill_ptr[2] = (fifo_cnt_q >= P_CNT_W'(3)) ? fifo_pop_ptr[2] :
-                                   (fifo_cnt_q == P_CNT_W'(2)) ? enq_ptr[0]      :
-                                   (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[1]      : enq_ptr[2];
+            assign refill_ptr[0]    = (fifo_cnt_q >= P_CNT_W'(1)) ? fifo_pop_ptr[0] : enq_ptr[0];
+            assign refill_ptr[1]    = (fifo_cnt_q >= P_CNT_W'(2)) ? fifo_pop_ptr[1] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[0]      : enq_ptr[1];
+            assign refill_ptr[2]    = (fifo_cnt_q >= P_CNT_W'(3)) ? fifo_pop_ptr[2] :
+                                      (fifo_cnt_q == P_CNT_W'(2)) ? enq_ptr[0]      :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[1]      : enq_ptr[2];
+            assign refill_r1_rdy[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fpop_r1_rdy[0] : enq_r1_rdy_now[0];
+            assign refill_r1_rdy[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fpop_r1_rdy[1] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r1_rdy_now[0] : enq_r1_rdy_now[1];
+            assign refill_r1_rdy[2] = (fifo_cnt_q >= P_CNT_W'(3)) ? fpop_r1_rdy[2] :
+                                      (fifo_cnt_q == P_CNT_W'(2)) ? enq_r1_rdy_now[0] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r1_rdy_now[1] : enq_r1_rdy_now[2];
+            assign refill_r2_rdy[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fpop_r2_rdy[0] : enq_r2_rdy_now[0];
+            assign refill_r2_rdy[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fpop_r2_rdy[1] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r2_rdy_now[0] : enq_r2_rdy_now[1];
+            assign refill_r2_rdy[2] = (fifo_cnt_q >= P_CNT_W'(3)) ? fpop_r2_rdy[2] :
+                                      (fifo_cnt_q == P_CNT_W'(2)) ? enq_r2_rdy_now[0] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r2_rdy_now[1] : enq_r2_rdy_now[2];
         end
         else begin : g_ref_2w
-            assign refill_ptr[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fifo_pop_ptr[0] : enq_ptr[0];
-            assign refill_ptr[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fifo_pop_ptr[1] :
-                                   (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[0]      : enq_ptr[1];
+            assign refill_ptr[0]    = (fifo_cnt_q >= P_CNT_W'(1)) ? fifo_pop_ptr[0] : enq_ptr[0];
+            assign refill_ptr[1]    = (fifo_cnt_q >= P_CNT_W'(2)) ? fifo_pop_ptr[1] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[0]      : enq_ptr[1];
+            assign refill_r1_rdy[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fpop_r1_rdy[0] : enq_r1_rdy_now[0];
+            assign refill_r1_rdy[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fpop_r1_rdy[1] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r1_rdy_now[0] : enq_r1_rdy_now[1];
+            assign refill_r2_rdy[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fpop_r2_rdy[0] : enq_r2_rdy_now[0];
+            assign refill_r2_rdy[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fpop_r2_rdy[1] :
+                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r2_rdy_now[0] : enq_r2_rdy_now[1];
         end
     endgenerate
 
@@ -1187,7 +1293,9 @@ module p8_icq_issue #(
         fill_cnt = (sp_cap < av_cap) ? sp_cap : av_cap;
     end
 
-    rb_ptr_t                win_norm_nxt [0:p_win_w-1];
+    rb_ptr_t                win_norm_nxt    [0:p_win_w-1];
+    logic [p_win_w-1:0]     win_r1_norm_nxt;
+    logic [p_win_w-1:0]     win_r2_norm_nxt;
     logic [p_win_cnt_w-1:0] win_norm_cnt;
     logic [p_win_w-1:0]     win_norm_v;
 
@@ -1197,6 +1305,8 @@ module p8_icq_issue #(
         for (g_i = 0; g_i < p_win_w; g_i = g_i + 1) begin : g_win_compact
             rb_ptr_t                comp_src;
             rb_ptr_t                ref_src;
+            logic                   comp_r1, comp_r2;
+            logic                   ref_r1, ref_r2;
             logic                   take_ref;
             logic [p_win_cnt_w-1:0] ref_off;
             logic                   ge0, ge1, ge2;
@@ -1222,9 +1332,23 @@ module p8_icq_issue #(
 
             always_comb begin
                 comp_src = win_ptr_q[g_i];
-                if ((g_i + 3 < p_win_w) && ge2)      comp_src = win_ptr_q[g_i + 3];
-                else if ((g_i + 2 < p_win_w) && ge1) comp_src = win_ptr_q[g_i + 2];
-                else if ((g_i + 1 < p_win_w) && ge0) comp_src = win_ptr_q[g_i + 1];
+                comp_r1  = win_r1_rdy_eff[g_i];
+                comp_r2  = win_r2_rdy_eff[g_i];
+                if ((g_i + 3 < p_win_w) && ge2) begin
+                    comp_src = win_ptr_q[g_i + 3];
+                    comp_r1  = win_r1_rdy_eff[g_i + 3];
+                    comp_r2  = win_r2_rdy_eff[g_i + 3];
+                end
+                else if ((g_i + 2 < p_win_w) && ge1) begin
+                    comp_src = win_ptr_q[g_i + 2];
+                    comp_r1  = win_r1_rdy_eff[g_i + 2];
+                    comp_r2  = win_r2_rdy_eff[g_i + 2];
+                end
+                else if ((g_i + 1 < p_win_w) && ge0) begin
+                    comp_src = win_ptr_q[g_i + 1];
+                    comp_r1  = win_r1_rdy_eff[g_i + 1];
+                    comp_r2  = win_r2_rdy_eff[g_i + 1];
+                end
             end
 
             assign take_ref = (p_win_cnt_w'(g_i) >= win_surv_cnt);
@@ -1232,34 +1356,47 @@ module p8_icq_issue #(
 
             if (g_i == 0) begin : g_ref_sel0
                 assign ref_src = refill_ptr[0];
+                assign ref_r1  = refill_r1_rdy[0];
+                assign ref_r2  = refill_r2_rdy[0];
                 logic unused_ref_off0;
                 assign unused_ref_off0 = ^ref_off;
             end
             else if (g_i == 1) begin : g_ref_sel1
                 assign ref_src = ref_off[0] ? refill_ptr[1] : refill_ptr[0];
+                assign ref_r1  = ref_off[0] ? refill_r1_rdy[1] : refill_r1_rdy[0];
+                assign ref_r2  = ref_off[0] ? refill_r2_rdy[1] : refill_r2_rdy[0];
             end
             else if (p_has_w3) begin : g_ref_sel3
                 assign ref_src = (ref_off[1:0] == 2'd2) ? refill_ptr[2] :
                                  (ref_off[1:0] == 2'd1) ? refill_ptr[1] :
                                                           refill_ptr[0];
+                assign ref_r1  = (ref_off[1:0] == 2'd2) ? refill_r1_rdy[2] :
+                                 (ref_off[1:0] == 2'd1) ? refill_r1_rdy[1] :
+                                                          refill_r1_rdy[0];
+                assign ref_r2  = (ref_off[1:0] == 2'd2) ? refill_r2_rdy[2] :
+                                 (ref_off[1:0] == 2'd1) ? refill_r2_rdy[1] :
+                                                          refill_r2_rdy[0];
             end
             else begin : g_ref_sel2
                 assign ref_src = ref_off[0] ? refill_ptr[1] : refill_ptr[0];
+                assign ref_r1  = ref_off[0] ? refill_r1_rdy[1] : refill_r1_rdy[0];
+                assign ref_r2  = ref_off[0] ? refill_r2_rdy[1] : refill_r2_rdy[0];
             end
 
-            assign win_norm_nxt[g_i] = take_ref ? ref_src : comp_src;
-            assign win_norm_v[g_i]   = (p_win_cnt_w'(g_i) < win_norm_cnt);
+            assign win_norm_nxt[g_i]    = take_ref ? ref_src : comp_src;
+            assign win_r1_norm_nxt[g_i] = take_ref ? ref_r1  : comp_r1;
+            assign win_r2_norm_nxt[g_i] = take_ref ? ref_r2  : comp_r2;
+            assign win_norm_v[g_i]      = (p_win_cnt_w'(g_i) < win_norm_cnt);
         end
     endgenerate
 
-    // Partial Rollback: Active-Window-only kill check + per-bank tail recovery
+    // Partial Rollback: Active-Window-only kill check directly on win_ptr_q[w].row (== rob_tag)
     logic [p_win_w-1:0]     win_surv_kill;
     logic [p_win_cnt_w-1:0] surv_win_cnt;
-    logic [p_row_w-1:0]     b_tail_kill [0:p_num_banks-1];
 
     generate
         for (g_i = 0; g_i < p_win_w; g_i = g_i + 1) begin : g_win_kill
-            assign win_surv_kill[g_i] = win_valid_q[g_i] && (!i_kill_tag_mask[win_meta[g_i].tag]);
+            assign win_surv_kill[g_i] = win_valid_q[g_i] && (!i_kill_tag_mask[win_ptr_q[g_i].row[P_TAG_W-1:0]]);
         end
     endgenerate
 
@@ -1271,24 +1408,6 @@ module p8_icq_issue #(
             end
         end
     end
-
-    generate
-        for (g_b = 0; g_b < p_num_banks; g_b = g_b + 1) begin : g_btail_kill
-            always_comb begin
-                logic               has_surv;
-                logic [p_row_w-1:0] last_row;
-                has_surv = 1'b0;
-                last_row = {p_row_w{1'b0}};
-                for (int w = 0; w < p_win_w; w = w + 1) begin
-                    if (win_surv_kill[w] && (win_ptr_q[w].bank == 2'(g_b))) begin
-                        has_surv = 1'b1;
-                        last_row = win_ptr_q[w].row;
-                    end
-                end
-                b_tail_kill[g_b] = has_surv ? (last_row + p_row_w'(1)) : {p_row_w{1'b0}};
-            end
-        end
-    endgenerate
 
     // ------------------------------------------------------------------------
     // Next-State Pointers & Exact Live Occupancy (ZERO circular span logic!)
@@ -1318,7 +1437,6 @@ module p8_icq_issue #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            for (int b = 0; b < p_num_banks; b = b + 1) b_tail_q[b] <= '0;
             ftail_q     <= '0;
             fhead_q     <= '0;
             fifo_cnt_q  <= p_cnt_zero;
@@ -1329,7 +1447,6 @@ module p8_icq_issue #(
             win_cnt_q   <= p_win_zero;
         end
         else if (i_flush) begin
-            for (int b = 0; b < p_num_banks; b = b + 1) b_tail_q[b] <= '0;
             ftail_q     <= '0;
             fhead_q     <= '0;
             fifo_cnt_q  <= p_cnt_zero;
@@ -1340,14 +1457,6 @@ module p8_icq_issue #(
             win_cnt_q   <= p_win_zero;
         end
         else begin
-            for (int b = 0; b < p_num_banks; b = b + 1) begin
-                if (i_kill_valid) begin
-                    b_tail_q[b] <= b_tail_kill[b];
-                end
-                else if (enq_raw[b]) begin
-                    b_tail_q[b] <= b_tail_q[b] + p_row_w'(1);
-                end
-            end
             ftail_q     <= ftail_nxt;
             fhead_q     <= fhead_nxt;
             fifo_cnt_q  <= fifo_cnt_nxt;
@@ -1360,9 +1469,17 @@ module p8_icq_issue #(
     end
 
     always_ff @(posedge clk) begin
-        if (!i_flush && !i_kill_valid) begin
-            for (int w = 0; w < p_win_w; w = w + 1) begin
-                win_ptr_q[w] <= win_norm_nxt[w];
+        if (!i_flush) begin
+            if (!i_kill_valid) begin
+                for (int w = 0; w < p_win_w; w = w + 1) begin
+                    win_ptr_q[w] <= win_norm_nxt[w];
+                end
+                win_r1_rdy_q <= win_r1_norm_nxt;
+                win_r2_rdy_q <= win_r2_norm_nxt;
+            end
+            else begin
+                win_r1_rdy_q <= win_r1_rdy_eff;
+                win_r2_rdy_q <= win_r2_rdy_eff;
             end
         end
     end

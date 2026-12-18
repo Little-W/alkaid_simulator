@@ -81,7 +81,7 @@ module p8_bpu_gshare_ras #(
     localparam int p_ghr_w       = 24;                          // Exact 24b GHR matching core pipeline
     localparam int p_tage_depth  = 2048;
     localparam int p_tage_idx_w  = 11;
-    localparam int p_ttag_w      = 9;
+    localparam int p_ttag_w      = 8;
     // Tagged entry: {valid(1), tag(9), u(1), ctr(3)} = 14b (fits in RAMB36E1 2048x18b)
     localparam int p_tage_e_w    = 1 + p_ttag_w + 1 + 3;
     // Loop Predictor: 32 entries x 25b in 2R1W RAM32M (13 RAM32M)
@@ -92,14 +92,15 @@ module p8_bpu_gshare_ras #(
     localparam int p_lp_cnt_w    = 5;
     localparam int p_lp_w        = p_lp_tag_w + 1 + 2 + p_lp_cnt_w + p_lp_cnt_w;
     localparam int p_ras_ptr_w   = $clog2(P_RAS_ENTRIES);       // 3
-    localparam int p_tgt_w       = P_XLEN - 1;
+    localparam int p_tgt_w       = (P_XLEN > 21) ? 20 : (P_XLEN - 1);
     // BTB entry: {epoch(2), tag(14), tgt(XLEN-1), br_off(3), br_type(2), is_rvc(1)} = 85b (RV64)
-    localparam int p_btb_w       = 2 + P_BTB_TAG_BITS + p_tgt_w + 3 + 2 + 1;
+    localparam int p_btb_tag_w   = (P_BTB_TAG_BITS > 8) ? 8 : P_BTB_TAG_BITS;
+    localparam int p_btb_w       = 2 + p_btb_tag_w + p_tgt_w + 3 + 2 + 1;
     // L0 Micro-BTB: 16 entries in RAM32M: {tag(10), tgt(23), br_off(3), br_type(2), is_rvc(1)} = 39b (7 RAM32M)
     localparam int p_l0_entries  = 16;
     localparam int p_l0_idx_w    = 4;
     localparam int p_l0_tag_w    = 8;
-    localparam int p_l0_tgt_w    = 18;
+    localparam int p_l0_tgt_w    = p_tgt_w;
     localparam int p_l0_w        = p_l0_tag_w + p_l0_tgt_w + 3 + 2 + 1;
 
     localparam logic [1:0] p_br_cond = 2'b00;
@@ -115,8 +116,8 @@ module p8_bpu_gshare_ras #(
         ^ (^i_upd_ghr[P_GHR_BITS-1:p_ghr_w])
         ^ (^i_align_redir_ghr[P_GHR_BITS-1:p_ghr_w])
         ^ (^i_upd_tage_meta[P_TAGE_META_W-1:6])
-        ^ (^i_pc[P_XLEN-1 : 4 + p_btb_idx_w + P_BTB_TAG_BITS])
-        ^ (^i_upd_pc[P_XLEN-1 : 4 + p_btb_idx_w + P_BTB_TAG_BITS])
+        ^ (^i_pc[P_XLEN-1 : 4 + p_btb_idx_w + p_btb_tag_w])
+        ^ (^i_upd_pc[P_XLEN-1 : 4 + p_btb_idx_w + p_btb_tag_w])
         ^ (P_PHT_ENTRIES == 0);
 
     // ------------------------------------------------------------------------
@@ -192,7 +193,7 @@ module p8_bpu_gshare_ras #(
     endfunction
 
     function automatic logic [p_ttag_w-1:0] f_t1_tag(input logic [P_XLEN-1:0] pc, input logic [p_ghr_w-1:0] ghr);
-        f_t1_tag = pc[4 +: p_ttag_w] ^ {ghr[3:0], ghr[3:0], ghr[0]};
+        f_t1_tag = pc[4 +: p_ttag_w] ^ {ghr[3:0], ghr[3:0]};
     endfunction
 
     function automatic logic [p_tage_idx_w-1:0] f_t2_idx(input logic [P_XLEN-1:0] pc, input logic [p_ghr_w-1:0] ghr);
@@ -200,7 +201,7 @@ module p8_bpu_gshare_ras #(
     endfunction
 
     function automatic logic [p_ttag_w-1:0] f_t2_tag(input logic [P_XLEN-1:0] pc, input logic [p_ghr_w-1:0] ghr);
-        f_t2_tag = pc[4 +: p_ttag_w] ^ ghr[8:0] ^ {8'd0, ghr[9]};
+        f_t2_tag = pc[4 +: p_ttag_w] ^ ghr[7:0] ^ {6'd0, ghr[9:8]};
     endfunction
 
     function automatic logic [p_tage_idx_w-1:0] f_t3_idx(input logic [P_XLEN-1:0] pc, input logic [p_ghr_w-1:0] ghr);
@@ -208,7 +209,7 @@ module p8_bpu_gshare_ras #(
     endfunction
 
     function automatic logic [p_ttag_w-1:0] f_t3_tag(input logic [P_XLEN-1:0] pc, input logic [p_ghr_w-1:0] ghr);
-        f_t3_tag = pc[4 +: p_ttag_w] ^ ghr[8:0] ^ ghr[17:9] ^ {ghr[23:18], 3'd0};
+        f_t3_tag = pc[4 +: p_ttag_w] ^ ghr[7:0] ^ ghr[15:8] ^ ghr[23:16];
     endfunction
 
     function automatic logic [p_lp_idx_w-1:0] f_lp_idx(input logic [11:0] pc_hi12);
@@ -232,7 +233,7 @@ module p8_bpu_gshare_ras #(
     // IF1 Combinational L0 Lookup & BRAM Address Generation
     // ------------------------------------------------------------------------
     logic [p_btb_idx_w-1:0]    if1_btb_idx;
-    logic [P_BTB_TAG_BITS-1:0] if1_btb_tag;
+    logic [p_btb_tag_w-1:0] if1_btb_tag;
     logic [p_tage_idx_w-1:0]   if1_t0_idx;
     logic [p_tage_idx_w-1:0]   if1_t1_idx;
     logic [p_ttag_w-1:0]       if1_t1_tag;
@@ -263,7 +264,7 @@ module p8_bpu_gshare_ras #(
                        : ras_tos_q;
 
     assign if1_btb_idx = i_pc[4 +: p_btb_idx_w];
-    assign if1_btb_tag = i_pc[4 + p_btb_idx_w +: P_BTB_TAG_BITS];
+    assign if1_btb_tag = i_pc[4 + p_btb_idx_w +: p_btb_tag_w];
     assign if1_t0_idx  = i_pc[4 +: p_tage_idx_w];
     assign if1_t1_idx  = f_t1_idx(i_pc, eff_ghr);
     assign if1_t1_tag  = f_t1_tag(i_pc, eff_ghr);
@@ -296,8 +297,18 @@ module p8_bpu_gshare_ras #(
                          && (l0_rd_tag == if1_l0_tag) && (l0_rd_off >= i_pc[3:1]);
     assign l0_is_straddle = (l0_rd_off == 3'd7) && (!l0_rd_rvc);
     assign l0_taken       = l0_hit && (!l0_is_straddle);
-    assign l0_target_full = (l0_rd_type == p_br_ret) ? {if1_ras_top, 1'b0}
-                                                     : {i_pc[P_XLEN-1:p_l0_tgt_w+1], l0_rd_tgt, 1'b0};
+    generate
+        if (P_XLEN > (p_tgt_w + 1)) begin : g_l0_tgt_win
+            assign l0_target_full = {
+                i_pc[P_XLEN-1:p_tgt_w+1],
+                ((l0_rd_type == p_br_ret) ? if1_ras_top : l0_rd_tgt),
+                1'b0
+            };
+        end
+        else begin : g_l0_tgt_full
+            assign l0_target_full = {((l0_rd_type == p_br_ret) ? if1_ras_top : l0_rd_tgt), 1'b0};
+        end
+    endgenerate
 
     assign o_pred_hit       = l0_hit;
     assign o_pred_taken     = l0_taken;
@@ -321,7 +332,7 @@ module p8_bpu_gshare_ras #(
     // EX1 Update Write-Side Logic (BTB, 4-table TAGE, LP)
     // ------------------------------------------------------------------------
     logic [p_btb_idx_w-1:0]    upd_btb_idx;
-    logic [P_BTB_TAG_BITS-1:0] upd_btb_tag;
+    logic [p_btb_tag_w-1:0] upd_btb_tag;
     logic                      upd_way;
     logic [p_tage_idx_w-1:0]   upd_t0_idx;
     logic [p_tage_idx_w-1:0]   upd_t1_idx;
@@ -333,7 +344,7 @@ module p8_bpu_gshare_ras #(
     logic [p_ghr_w-1:0]        upd_ghr_24;
 
     assign upd_btb_idx = i_upd_pc[4 +: p_btb_idx_w];
-    assign upd_btb_tag = i_upd_pc[4 + p_btb_idx_w +: P_BTB_TAG_BITS];
+    assign upd_btb_tag = i_upd_pc[4 + p_btb_idx_w +: p_btb_tag_w];
     assign upd_way     = i_upd_pc[3] ^ i_upd_pc[2];
     assign upd_ghr_24  = i_upd_ghr[p_ghr_w-1:0];
     assign upd_t0_idx  = i_upd_pc[4 +: p_tage_idx_w];
@@ -481,11 +492,21 @@ module p8_bpu_gshare_ras #(
                        : i_upd_is_cond ? p_br_cond
                        : p_br_jal;
 
+    logic upd_in_tgt_win;
+    generate
+        if (P_XLEN > (p_tgt_w + 1)) begin : g_upd_tgt_win
+            assign upd_in_tgt_win = (i_upd_target[P_XLEN-1:p_tgt_w+1] == i_upd_pc[P_XLEN-1:p_tgt_w+1]);
+        end
+        else begin : g_upd_tgt_win_all
+            assign upd_in_tgt_win = 1'b1;
+        end
+    endgenerate
+
     logic [p_btb_w-1:0] upd_btb_entry;
     assign upd_btb_entry = {
         btb_epoch_q,
         upd_btb_tag,
-        i_upd_target[P_XLEN-1:1],
+        i_upd_target[p_tgt_w:1],
         i_upd_pc[3:1],
         upd_br_type,
         i_upd_is_rvc
@@ -496,7 +517,7 @@ module p8_bpu_gshare_ras #(
     // ------------------------------------------------------------------------
     logic                      s2_valid_q;
     logic [P_XLEN-1:4]         s2_pc_hi_q;
-    logic [P_BTB_TAG_BITS-1:0] s2_tag_q;
+    logic [p_btb_tag_w-1:0] s2_tag_q;
     logic [2:0]                s2_min_off_q;
     logic [p_ghr_w-1:0]        s2_ghr_q;
     logic [p_ras_ptr_w-1:0]    s2_ras_tos_q;
@@ -578,7 +599,7 @@ module p8_bpu_gshare_ras #(
     // IF2 L1 BTB 2-Way Match, Single-Port Loop Predictor, & L0 Override
     // ------------------------------------------------------------------------
     logic [1:0]                w0_ep, w1_ep;
-    logic [P_BTB_TAG_BITS-1:0] w0_t,  w1_t;
+    logic [p_btb_tag_w-1:0] w0_t,  w1_t;
     logic [p_tgt_w-1:0]        w0_tgt, w1_tgt;
     logic [2:0]                w0_off, w1_off;
     logic [1:0]                w0_type, w1_type;
@@ -664,10 +685,19 @@ module p8_bpu_gshare_ras #(
     assign s2_ovr_gate    = (!i_flush) && (!i_redirect_valid) && (!i_align_redir_valid)
                          && (!(i_upd_valid && i_upd_mispred));
     assign s2_is_ret      = (s2_type == p_br_ret);
-    assign s2_target_full = s2_is_ret ? {s2_ras_top_q, 1'b0} : (sel_w1 ? {w1_tgt, 1'b0} : {w0_tgt, 1'b0});
+    logic [p_tgt_w-1:0] s2_tgt_eff;
+    assign s2_tgt_eff = s2_is_ret ? s2_ras_top_q : s2_tgt;
+    generate
+        if (P_XLEN > (p_tgt_w + 1)) begin : g_s2_tgt_win
+            assign s2_target_full = {s2_pc_hi_q[P_XLEN-1:p_tgt_w+1], s2_tgt_eff, 1'b0};
+        end
+        else begin : g_s2_tgt_full
+            assign s2_target_full = {s2_tgt_eff, 1'b0};
+        end
+    endgenerate
     assign s2_l1_act_taken = s2_taken && (!s2_is_straddle);
 
-    assign s2_tgt_in_win      = (s2_tgt[p_tgt_w-1:p_l0_tgt_w] == s2_pc_hi_q[P_XLEN-1:p_l0_tgt_w+1]);
+    assign s2_tgt_in_win      = 1'b1;
     assign s2_l0_tgt_mismatch = (s2_l0_is_ret_q != s2_is_ret)
                              || ((!s2_is_ret) && ((!s2_tgt_in_win) || (s2_tgt[p_l0_tgt_w-1:0] != s2_l0_tgt_q)));
     assign s2_disagree    = (s2_l1_act_taken != s2_l0_taken_q)
@@ -703,20 +733,23 @@ module p8_bpu_gshare_ras #(
                            && (!(i_upd_valid && i_upd_mispred)) && (!s2_ovr_valid)
                            && l0_taken && (l0_rd_type == p_br_call);
 
-    assign ras_link_base    = upd_call_mispred ? i_upd_pc[P_XLEN-1:1]
-                            : s2_call_ovr_push ? {s2_pc_hi_q, s2_off}
-                            :                    {i_pc[P_XLEN-1:4], l0_rd_off};
+    assign ras_link_base    = upd_call_mispred ? i_upd_pc[p_tgt_w:1]
+                            : s2_call_ovr_push ? {s2_pc_hi_q[p_tgt_w:4], s2_off}
+                            :                    {i_pc[p_tgt_w:4], l0_rd_off};
     assign ras_link_rvc     = upd_call_mispred ? i_upd_is_rvc
                             : s2_call_ovr_push ? s2_is_rvc
                             :                    l0_rd_rvc;
-    assign ras_link_calc    = ras_link_base + (ras_link_rvc ? p_tgt_w'(1) : p_tgt_w'(2));
+    assign ras_link_calc    = {
+        ras_link_base[p_tgt_w-1:1] + {{(p_tgt_w-2){1'b0}}, (!ras_link_rvc) || ras_link_base[0]},
+        ras_link_base[0] ^ ras_link_rvc
+    };
 
     assign ras_wr_en   = upd_call_mispred || align_call_push || s2_call_ovr_push || if1_l0_call_push;
     assign ras_wr_idx  = upd_call_mispred ? (i_upd_ras_tos + p_ras_ptr_w'(1))
                        : align_call_push  ? (i_align_redir_ras_tos + p_ras_ptr_w'(1))
                        : s2_call_ovr_push ? (s2_ras_tos_q + p_ras_ptr_w'(1))
                        :                    (ras_tos_q + p_ras_ptr_w'(1));
-    assign ras_wr_data = align_call_push  ? i_align_redir_link_pc[P_XLEN-1:1] : ras_link_calc;
+    assign ras_wr_data = align_call_push  ? i_align_redir_link_pc[p_tgt_w:1] : ras_link_calc;
 
     // ------------------------------------------------------------------------
     // L0 Micro-BTB update (intra-16MB window or RET)
@@ -732,7 +765,7 @@ module p8_bpu_gshare_ras #(
     logic [p_l0_w-1:0]     l0_wr_data;
 
     assign l0_s2_in_win  = s2_is_ret || s2_tgt_in_win;
-    assign l0_upd_in_win = (upd_br_type == p_br_ret) || (i_upd_target[P_XLEN-1:p_l0_tgt_w+1] == i_upd_pc[P_XLEN-1:p_l0_tgt_w+1]);
+    assign l0_upd_in_win = (upd_br_type == p_br_ret) || upd_in_tgt_win;
     assign l0_warm_s2    = s2_ovr_valid && s2_l1_act_taken && l0_s2_in_win;
     assign l0_inv_s2     = s2_ovr_valid && (!s2_l1_act_taken || !l0_s2_in_win) && s2_l0_taken_q;
     assign l0_upd_ex1_t  = (!i_flush) && i_upd_valid && i_upd_mispred && i_upd_taken && l0_upd_in_win
@@ -774,7 +807,7 @@ module p8_bpu_gshare_ras #(
             s2_l0_tgt_q    <= l0_rd_tgt;
             s2_l0_off_q    <= l0_rd_off;
         end
-        if ((!i_flush) && i_upd_valid && i_upd_taken) begin
+        if ((!i_flush) && i_upd_valid && i_upd_taken && (upd_in_tgt_win || i_upd_is_ret)) begin
             if (upd_way) begin
                 btb_w1_ram[upd_btb_idx] <= upd_btb_entry;
             end
@@ -897,25 +930,17 @@ module p8_bpu_gshare_ras #(
                 end
             end
 
-            // Speculative 24-bit GHR update
-            if (i_upd_valid && i_upd_mispred) begin
-                ghr_q <= i_upd_is_cond
-                       ? {i_upd_ghr[p_ghr_w-2:0], i_upd_taken}
-                       : i_upd_ghr[p_ghr_w-1:0];
-            end
-            else if (i_align_redir_valid) begin
-                ghr_q <= i_align_redir_ghr[p_ghr_w-1:0];
-            end
-            else if (s2_ovr_valid) begin
+            // Speculative 24-bit GHR update (reuses eff_ghr for mispred/align/s2_nt_cond)
+            if (s2_ovr_valid) begin
                 ghr_q <= (s2_hit && (s2_type == p_br_cond))
                        ? {s2_ghr_q[p_ghr_w-2:0], s2_taken}
                        : s2_ghr_q;
             end
-            else if (l0_taken && (l0_rd_type == p_br_cond)) begin
+            else if ((!(i_upd_valid && i_upd_mispred)) && (!i_align_redir_valid) && l0_taken && (l0_rd_type == p_br_cond)) begin
                 ghr_q <= {eff_ghr[p_ghr_w-2:0], 1'b1};
             end
-            else if (s2_nt_cond) begin
-                ghr_q <= {ghr_q[p_ghr_w-2:0], 1'b0};
+            else begin
+                ghr_q <= eff_ghr;
             end
 
             // Speculative RAS TOS update
@@ -975,7 +1000,20 @@ module p8_bpu_gshare_ras #(
     // ------------------------------------------------------------------------
     assign o_s2_valid            = s2_valid_q;
     assign o_s2_override_valid   = s2_ovr_valid;
-    assign o_s2_override_next_pc = s2_l1_act_taken ? s2_target_full : {s2_pc_hi_q + (P_XLEN-4)'(1), 4'b0000};
+    generate
+        if (P_XLEN > (p_tgt_w + 1)) begin : g_s2_ovr_npc_win
+            logic [p_tgt_w-4:0] s2_seq_lo_sum;
+            logic               s2_seq_lo_cout;
+            assign {s2_seq_lo_cout, s2_seq_lo_sum} = {1'b0, s2_pc_hi_q[p_tgt_w:4]} + {{(p_tgt_w-3){1'b0}}, 1'b1};
+            assign o_s2_override_next_pc = {
+                s2_pc_hi_q[P_XLEN-1:p_tgt_w+1] + {{(P_XLEN-p_tgt_w-2){1'b0}}, ((!s2_l1_act_taken) && s2_seq_lo_cout)},
+                s2_l1_act_taken ? {s2_tgt_eff, 1'b0} : {s2_seq_lo_sum, 4'b0000}
+            };
+        end
+        else begin : g_s2_ovr_npc_full
+            assign o_s2_override_next_pc = s2_l1_act_taken ? s2_target_full : {s2_pc_hi_q + (P_XLEN-4)'(1), 4'b0000};
+        end
+    endgenerate
     assign o_s2_pred_taken       = s2_taken;
     assign o_s2_pred_target      = s2_target_full;
     assign o_s2_pred_br_offset   = s2_off;

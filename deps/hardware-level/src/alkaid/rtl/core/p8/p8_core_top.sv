@@ -200,8 +200,138 @@ module p8_core_top #(
     localparam int p_num_wakeup  = ((P_NUM_ALU >= 2) ? 2 : 1) + ((P_NUM_MEM >= 2) ? 2 : 1) + (P_ENABLE_SLOW_WB ? 1 : 0);
     localparam int p_rob_depth   = p8_pkg::p_rob_depth;
     localparam int p_tag_w       = p8_pkg::p_tag_w;
-    localparam int p_uop_w       = p8_pkg::p_uop_w; // Bit width of p8_pkg::dec_uop_t
-    localparam int p_icq_depth   = p8_pkg::p_icq_depth;
+    localparam int p_pc_comp_w   = (P_XLEN == 64) ? 38 : (P_XLEN - 1);
+    typedef struct packed {
+        logic [p_pc_comp_w-1:0] pc_hi;        // pc[38:1] (Sv39 canonical sign-extended)
+        logic [54:0]            aux;          // BRU: {18'd0, pred_target[38:1]}; else: {raw_inst[31:0], csr_addr[11:0], csr_op[1:0], csr_use_imm, sys_op[3:0], exc_valid, exc_cause[3:0]}
+        logic [31:0]            imm32;        // imm[31:0] sign-extended to P_XLEN
+        logic [3:0]             op_sub;       // BRU: bru_op; else: alu_op
+        logic [4:0]             rs1;
+        logic [4:0]             rs2;
+        logic [4:0]             rd;
+        logic [1:0]             mem_size;
+        logic                   is_csr;       // distinguishes FU_CSR vs FU_SYS when is_serial
+        logic                   is_rvc;
+        logic                   is_word_op;
+        logic                   mem_unsigned;
+        logic                   rs1_re;
+        logic                   rs2_re;
+        logic                   rd_we;
+        logic                   use_imm;
+        logic                   pred_taken;
+        logic                   is_late_ok;   // [10]
+        logic                   is_muldiv;    // [9]
+        logic                   is_load;      // [8]
+        logic                   is_amo;       // [7]
+        logic                   is_store;     // [6]
+        logic                   is_agu;       // [5]
+        logic                   is_alu;       // [4]
+        logic                   is_bru;       // [3]
+        logic                   is_serial;    // [2]
+        logic                   rs2_unused;   // [1]
+        logic                   rs1_unused;   // [0]
+    } icq_uop_t;
+
+    localparam int p_uop_w       = $bits(icq_uop_t); // Compact 167b packed uop for u_icq_issue g_compact_uop
+    localparam int p_icq_depth   = 16;
+
+    function automatic icq_uop_t f_pack_icq_uop(input p8_pkg::dec_uop_t u);
+        icq_uop_t c;
+        logic     st_raw;
+        logic     serial_v;
+        logic     bru_v;
+        logic     agu_v;
+        logic     alu_v;
+        logic     md_v;
+        logic     late_v;
+        st_raw   = u.is_store || u.is_amo;
+        serial_v = u.exc_valid || u.is_serial || (u.fu == p8_pkg::FU_CSR) || (u.fu == p8_pkg::FU_SYS);
+        bru_v    = (!serial_v) && (u.fu == p8_pkg::FU_BRU);
+        alu_v    = (!serial_v) && ((u.fu == p8_pkg::FU_ALU) || (u.fu == p8_pkg::FU_NONE));
+        agu_v    = (!serial_v) && (u.fu == p8_pkg::FU_LSU);
+        md_v     = (!serial_v) && ((u.fu == p8_pkg::FU_MUL) || (u.fu == p8_pkg::FU_DIV));
+        late_v   = P_ENABLE_LATE_ALU && (!serial_v) && (
+            ((u.fu == p8_pkg::FU_ALU) && (
+                (u.alu_op == p8_pkg::ALU_ADD)  || (u.alu_op == p8_pkg::ALU_SUB)  ||
+                (u.alu_op == p8_pkg::ALU_SLT)  || (u.alu_op == p8_pkg::ALU_SLTU) ||
+                (u.alu_op == p8_pkg::ALU_XOR)  || (u.alu_op == p8_pkg::ALU_OR)   ||
+                (u.alu_op == p8_pkg::ALU_AND))) ||
+            ((u.fu == p8_pkg::FU_BRU) && (
+                (u.bru_op == p8_pkg::BR_BEQ)   || (u.bru_op == p8_pkg::BR_BNE)   ||
+                (u.bru_op == p8_pkg::BR_BLT)   || (u.bru_op == p8_pkg::BR_BGE)   ||
+                (u.bru_op == p8_pkg::BR_BLTU)  || (u.bru_op == p8_pkg::BR_BGEU)))
+        );
+        c.pc_hi        = u.pc[p_pc_comp_w:1];
+        c.aux          = bru_v
+                       ? {{(55 - p_pc_comp_w){1'b0}}, u.pred_target[p_pc_comp_w:1]}
+                       : {u.raw_inst, u.csr_addr, u.csr_op, u.csr_use_imm, u.sys_op, u.exc_valid, u.exc_cause};
+        c.imm32        = u.imm[31:0];
+        c.op_sub       = bru_v ? u.bru_op : u.alu_op;
+        c.rs1          = u.rs1;
+        c.rs2          = u.rs2;
+        c.rd           = u.rd;
+        c.mem_size     = u.mem_size[1:0];
+        c.is_csr       = (u.fu == p8_pkg::FU_CSR);
+        c.is_rvc       = u.is_rvc;
+        c.is_word_op   = u.is_word_op;
+        c.mem_unsigned = u.mem_unsigned;
+        c.rs1_re       = u.rs1_re;
+        c.rs2_re       = u.rs2_re;
+        c.rd_we        = u.rd_we;
+        c.use_imm      = u.use_imm;
+        c.pred_taken   = u.pred_taken;
+        c.is_late_ok   = late_v;
+        c.is_muldiv    = md_v;
+        c.is_load      = agu_v && (!st_raw);
+        c.is_amo       = agu_v && u.is_amo;
+        c.is_store     = agu_v && st_raw;
+        c.is_agu       = agu_v;
+        c.is_alu       = alu_v;
+        c.is_bru       = bru_v;
+        c.is_serial    = serial_v;
+        c.rs2_unused   = (!u.rs2_re) || (u.rs2 == 5'd0);
+        c.rs1_unused   = (!u.rs1_re) || (u.rs1 == 5'd0);
+        return c;
+    endfunction
+
+    function automatic p8_pkg::dec_uop_t f_unpack_icq_uop(input icq_uop_t c);
+        p8_pkg::dec_uop_t u;
+        u              = '0;
+        u.valid        = 1'b1;
+        u.pc           = {{(P_XLEN - p_pc_comp_w - 1){c.pc_hi[p_pc_comp_w-1]}}, c.pc_hi, 1'b0};
+        u.raw_inst     = c.aux[54:23];
+        u.is_rvc       = c.is_rvc;
+        u.fu           = c.is_serial ? (c.is_csr ? p8_pkg::FU_CSR : p8_pkg::FU_SYS) :
+                         c.is_bru    ? p8_pkg::FU_BRU :
+                         c.is_agu    ? p8_pkg::FU_LSU :
+                         c.is_muldiv ? p8_pkg::FU_MUL : p8_pkg::FU_ALU;
+        u.alu_op       = p8_pkg::alu_op_t'(c.op_sub);
+        u.bru_op       = p8_pkg::bru_op_t'(c.op_sub);
+        u.is_word_op   = c.is_word_op;
+        u.is_load      = c.is_load;
+        u.is_store     = c.is_store && (!c.is_amo);
+        u.is_amo       = c.is_amo;
+        u.mem_unsigned = c.mem_unsigned;
+        u.mem_size     = p8_pkg::mem_size_t'({1'b0, c.mem_size});
+        u.csr_addr     = c.aux[22:11];
+        u.csr_op       = c.aux[10:9];
+        u.csr_use_imm  = c.aux[8];
+        u.sys_op       = p8_pkg::sys_op_t'(c.aux[7:5]);
+        u.is_serial    = c.is_serial;
+        u.rs1          = c.rs1;
+        u.rs2          = c.rs2;
+        u.rd           = c.rd;
+        u.rs1_re       = c.rs1_re;
+        u.rs2_re       = c.rs2_re;
+        u.rd_we        = c.rd_we;
+        u.use_imm      = c.use_imm;
+        u.imm          = P_XLEN'(signed'(c.imm32));
+        u.pred_taken   = c.pred_taken;
+        u.pred_target  = {{(P_XLEN - p_pc_comp_w - 1){c.aux[p_pc_comp_w-1]}}, c.aux[p_pc_comp_w-1:0], 1'b0};
+        u.exc_valid    = c.aux[4];
+        u.exc_cause    = c.aux[3:0];
+        return u;
+    endfunction
     localparam int p_icq_cnt_w   = $clog2(p_icq_depth + 1);
     localparam int p_itcm_addr_w = 17;
     localparam int p_dtcm_addr_w = 16;
@@ -1258,12 +1388,15 @@ module p8_core_top #(
         logic                rd_we;
     } mem_rpl_entry_t;
 
+    localparam int p_rpl_depth = (P_NUM_MEM >= 2) ? 8 : 4;
+    localparam int p_rpl_ptr_w = (P_NUM_MEM >= 2) ? 3 : 2;
+    localparam int p_rpl_cnt_w = p_rpl_ptr_w + 1;
+
     typedef struct packed {
         logic [P_XLEN-1:0]   va;
         logic                is_load;
-        logic                is_store;
         logic [P_XLEN-1:0]   st_data;
-        logic [2:0]          mem_size;
+        logic [1:0]          mem_size;
         logic                mem_unsigned;
         logic [4:0]          rd;
         logic                rd_we;
@@ -1276,14 +1409,14 @@ module p8_core_top #(
     logic                          m1_trk_p0_s1_v_q;
     logic                          m1_trk_p1_s1_v_q;
 
-    // Distributed RAM for replay payload + 8-entry tag FF array for partial-rollback tag-kill check
+    // Distributed RAM for replay payload + tag FF array for partial-rollback tag-kill check
     mem_rpl_payload_t              mem_rpl_ram_even [0:3];
     mem_rpl_payload_t              mem_rpl_ram_odd  [0:3];
-    mem_rpl_payload_t              mem_rpl_ram_1b   [0:7];
-    logic [p_tag_w-1:0]            mem_rpl_tag_q    [0:7];
-    logic [2:0]                    mem_rpl_head_q;
-    logic [2:0]                    mem_rpl_tail_q;
-    logic [3:0]                    mem_rpl_count_q;
+    mem_rpl_payload_t              mem_rpl_ram_1b   [0:p_rpl_depth-1];
+    logic [p_tag_w-1:0]            mem_rpl_tag_q    [0:p_rpl_depth-1];
+    logic [p_rpl_ptr_w-1:0]        mem_rpl_head_q;
+    logic [p_rpl_ptr_w-1:0]        mem_rpl_tail_q;
+    logic [p_rpl_cnt_w-1:0]        mem_rpl_count_q;
     logic [1:0]                    mem_rpl_wait_q;
     logic                          mem_rpl_busy;
     logic                          mem_rpl_pop;
@@ -1335,39 +1468,28 @@ module p8_core_top #(
                       || global_flush
                       || br_mispred_fire;
 
-    always_comb begin
-        if_i_redirect_valid = 1'b0;
-        if_i_redirect_pc    = i_reset_pc;
+    logic [P_XLEN-1:0] br_redir_pc;
+    assign br_redir_pc = (P_ENABLE_LATE_ALU && late_br_mispred) ? late_br_redirect_pc : ex1_o_bru_redirect_pc;
 
-        if (reset_boot_pending_q) begin
-            if_i_redirect_valid = 1'b1;
-            if_i_redirect_pc    = i_reset_pc;
-        end
-        else if (wb_o_trap_valid) begin
-            if_i_redirect_valid = 1'b1;
-            if_i_redirect_pc    = csr_o_trap_pc;
-        end
-        else if (csrsys_o_sys_mret) begin
-            if_i_redirect_valid = 1'b1;
-            if_i_redirect_pc    = csr_o_mret_pc;
-        end
-        else if (csrsys_o_sys_sret) begin
-            if_i_redirect_valid = 1'b1;
-            if_i_redirect_pc    = csr_o_sret_pc;
-        end
-        else if (fence_redirect_valid) begin
-            if_i_redirect_valid = 1'b1;
-            if_i_redirect_pc    = fence_redirect_pc;
-        end
-        else if (br_mispred_fire) begin
-            if_i_redirect_valid = 1'b1;
-            if_i_redirect_pc    = late_br_mispred ? late_br_redirect_pc : ex1_o_bru_redirect_pc;
-        end
-        else if (brg_o_itlb_miss_replay_valid) begin
-            if_i_redirect_valid = 1'b1;
-            if_i_redirect_pc    = brg_o_itlb_miss_replay_pc;
-        end
-    end
+    logic              sys_redir_valid;
+    logic [P_XLEN-1:0] sys_redir_pc;
+    logic [P_XLEN-1:0] int_redir_pc;
+    logic              itlb_redir_valid;
+
+    assign sys_redir_valid  = wb_o_trap_valid || csrsys_o_sys_mret || csrsys_o_sys_sret;
+    assign sys_redir_pc     = wb_o_trap_valid   ? csr_o_trap_pc :
+                              csrsys_o_sys_mret ? csr_o_mret_pc :
+                                                  csr_o_sret_pc;
+    assign itlb_redir_valid = P_ENABLE_MMU_SV39 && brg_o_itlb_miss_replay_valid;
+    assign int_redir_pc     = fence_redirect_valid ? fence_redirect_pc :
+                              br_mispred_fire      ? br_redir_pc       :
+                                                     (P_ENABLE_MMU_SV39 ? brg_o_itlb_miss_replay_pc : br_redir_pc);
+
+    assign if_i_redirect_valid = reset_boot_pending_q || sys_redir_valid
+                              || fence_redirect_valid || br_mispred_fire || itlb_redir_valid;
+    assign if_i_redirect_pc    = reset_boot_pending_q ? i_reset_pc   :
+                                 sys_redir_valid      ? sys_redir_pc :
+                                                        int_redir_pc;
 
     assign if_i_fence_i          = csrsys_o_fence_i;
 
@@ -1384,9 +1506,7 @@ module p8_core_top #(
         logic        is_rvc;
     } br_meta_entry_t;
 
-    br_meta_entry_t br_meta_rd_bank [0:p_br_meta_banks-1];
     br_meta_entry_t br_meta_rd_sel;
-    logic [1:0]     bm_lvt_q        [0:p_rob_depth-1];
 
     function automatic logic f_is_call_uop(input p8_pkg::dec_uop_t u);
         logic is_j;
@@ -1416,20 +1536,7 @@ module p8_core_top #(
     assign if_i_btb_upd_is_uncond = late_btb_upd_sel ? 1'b0                   : (ex1_o_btb_upd_is_jal || ex1_o_btb_upd_is_jalr);
     assign if_i_btb_upd_target    = late_btb_upd_sel ? late_ex2_br_taken_pc_q : ex1_o_btb_upd_target;
     assign if_i_btb_upd_is_cond   = late_btb_upd_sel ? 1'b1                   : ex1_o_btb_upd_is_cond;
-    generate
-        if (P_CORE_W >= 3) begin : g_bm_rd_3b_lvt
-            always_comb begin
-                case (bm_lvt_q[btb_upd_tag])
-                    2'd0:    br_meta_rd_sel = br_meta_rd_bank[0];
-                    2'd1:    br_meta_rd_sel = br_meta_rd_bank[1];
-                    default: br_meta_rd_sel = br_meta_rd_bank[2];
-                endcase
-            end
-        end
-        else begin : g_bm_rd_2b
-            assign br_meta_rd_sel = br_meta_rd_bank[btb_upd_tag[0]];
-        end
-    endgenerate
+    // br_meta_rd_sel driven directly by single-bank branch-only bm_ram below
     assign if_i_btb_upd_is_call   = br_meta_rd_sel.is_call;
     assign if_i_btb_upd_is_ret    = br_meta_rd_sel.is_ret;
     assign if_i_btb_upd_is_rvc    = br_meta_rd_sel.is_rvc;
@@ -1514,28 +1621,41 @@ module p8_core_top #(
 
     genvar g_idz;
     generate
-        for (g_idz = 0; g_idz < p_issue_w; g_idz = g_idz + 1) begin : g_id_zmv_pre
-            logic [31:0] raw_i;
-            logic [6:0]  raw_opc;
-            logic [2:0]  raw_f3;
-            logic        raw_is_op_imm;
-            logic        raw_is_op_imm32;
-            assign raw_i           = if_o_fb_inst[g_idz*32 +: 32];
-            assign raw_opc         = raw_i[6:0];
-            assign raw_f3          = raw_i[14:12];
-            assign id_raw_rs1[g_idz] = raw_i[19:15];
-            assign id_raw_rs2[g_idz] = raw_i[24:20];
-            assign id_raw_rd[g_idz]  = raw_i[11:7];
-            assign raw_is_op_imm   = (raw_opc == 7'b0010011) && (raw_f3 == 3'b000);
-            assign raw_is_op_imm32 = (P_XLEN == 64) && (raw_opc == 7'b0011011) && (raw_f3 == 3'b000);
+        if (P_ENABLE_ZMV) begin : g_id_zmv_en
+            for (g_idz = 0; g_idz < p_issue_w; g_idz = g_idz + 1) begin : g_id_zmv_pre
+                logic [31:0] raw_i;
+                logic [6:0]  raw_opc;
+                logic [2:0]  raw_f3;
+                logic        raw_is_op_imm;
+                logic        raw_is_op_imm32;
+                assign raw_i           = if_o_fb_inst[g_idz*32 +: 32];
+                assign raw_opc         = raw_i[6:0];
+                assign raw_f3          = raw_i[14:12];
+                assign id_raw_rs1[g_idz] = raw_i[19:15];
+                assign id_raw_rs2[g_idz] = raw_i[24:20];
+                assign id_raw_rd[g_idz]  = raw_i[11:7];
+                assign raw_is_op_imm   = (raw_opc == 7'b0010011) && (raw_f3 == 3'b000);
+                assign raw_is_op_imm32 = (P_XLEN == 64) && (raw_opc == 7'b0011011) && (raw_f3 == 3'b000);
 
-            assign id_zmv_base_ok[g_idz] = if_o_fb_valid[g_idz] && (!if_o_fb_exc_valid[g_idz]);
-            assign id_zmv_is_lui[g_idz]  = id_zmv_base_ok[g_idz] && (raw_opc == 7'b0110111);
-            assign id_zmv_is_addi[g_idz] = id_zmv_base_ok[g_idz]
-                && (raw_is_op_imm || raw_is_op_imm32)
-                && (id_raw_rs1[g_idz] != 5'd0);
-            assign id_zmv_is_const[g_idz] = id_zmv_is_lui[g_idz]
-                || (id_zmv_base_ok[g_idz] && raw_is_op_imm && (id_raw_rs1[g_idz] == 5'd0));
+                assign id_zmv_base_ok[g_idz] = if_o_fb_valid[g_idz] && (!if_o_fb_exc_valid[g_idz]);
+                assign id_zmv_is_lui[g_idz]  = id_zmv_base_ok[g_idz] && (raw_opc == 7'b0110111);
+                assign id_zmv_is_addi[g_idz] = id_zmv_base_ok[g_idz]
+                    && (raw_is_op_imm || raw_is_op_imm32)
+                    && (id_raw_rs1[g_idz] != 5'd0);
+                assign id_zmv_is_const[g_idz] = id_zmv_is_lui[g_idz]
+                    || (id_zmv_base_ok[g_idz] && raw_is_op_imm && (id_raw_rs1[g_idz] == 5'd0));
+            end
+        end
+        else begin : g_id_zmv_dis
+            assign id_zmv_base_ok  = '0;
+            assign id_zmv_is_lui   = '0;
+            assign id_zmv_is_addi  = '0;
+            assign id_zmv_is_const = '0;
+            for (g_idz = 0; g_idz < p_issue_w; g_idz = g_idz + 1) begin : g_id_raw_zero
+                assign id_raw_rs1[g_idz] = 5'd0;
+                assign id_raw_rs2[g_idz] = 5'd0;
+                assign id_raw_rd[g_idz]  = 5'd0;
+            end
         end
     endgenerate
 
@@ -1628,64 +1748,52 @@ module p8_core_top #(
     assign unused_fb_pred_hi = (^if_o_fb_pred_ghr[31:24]) ^ (^if_o_fb_pred_ghr[63:56])
                              ^ (^if_o_fb_pred_tage_meta[11:6]) ^ (^if_o_fb_pred_tage_meta[23:18]);
 
-    genvar g_bm;
-    generate
-        if (P_CORE_W >= 3) begin : g_br_meta_3b_lvt
-            br_meta_entry_t bm_ram0 [0:p_rob_depth-1];
-            br_meta_entry_t bm_ram1 [0:p_rob_depth-1];
-            br_meta_entry_t bm_ram2 [0:p_rob_depth-1];
+    // 2-bank even/odd branch-only metadata RAM (indexed by tag[4:1], selected by tag[0]).
+    // Zero LVT FFs/comparators, 12 RAM32M (vs 18 in 3-bank LVT), handles adjacent dual branches.
+    localparam int p_bm_bank_depth = p_rob_depth / 2;
+    localparam int p_bm_row_w      = p_tag_w - 1;
+    br_meta_entry_t      bm_ram_even [0:p_bm_bank_depth-1];
+    br_meta_entry_t      bm_ram_odd  [0:p_bm_bank_depth-1];
+    logic                bm_br0;
+    logic                bm_br1;
+    logic                bm_br2;
+    logic                bm_e0, bm_e1, bm_e2, bm_we_even;
+    logic                bm_o0, bm_o1, bm_o2, bm_we_odd;
+    logic [p_bm_row_w-1:0] bm_wrow_even;
+    logic [p_bm_row_w-1:0] bm_wrow_odd;
+    br_meta_entry_t      bm_wdata_even;
+    br_meta_entry_t      bm_wdata_odd;
 
-            always_ff @(posedge clk) begin
-                if (disp_fire0) bm_ram0[wb_o_alloc0_id] <= br_meta_wdata[0];
-                if (disp_fire1) bm_ram1[wb_o_alloc1_id] <= br_meta_wdata[1];
-                if (disp_fire2) bm_ram2[wb_o_alloc2_id] <= br_meta_wdata[2];
-            end
+    assign bm_br0 = disp_fire0 && (id_dec_uop[0].fu == p8_pkg::FU_BRU);
+    assign bm_br1 = disp_fire1 && (id_dec_uop[1].fu == p8_pkg::FU_BRU);
+    assign bm_br2 = (P_CORE_W >= 3) && disp_fire2 && (id_dec_uop[2].fu == p8_pkg::FU_BRU);
 
-            for (g_bm = 0; g_bm < p_rob_depth; g_bm = g_bm + 1) begin : g_bm_lvt
-                localparam logic [p_tag_w-1:0] p_bm_tag = g_bm[p_tag_w-1:0];
-                always_ff @(posedge clk) begin
-                    if (disp_fire0 && (wb_o_alloc0_id == p_bm_tag)) begin
-                        bm_lvt_q[g_bm] <= 2'd0;
-                    end
-                    else if (disp_fire1 && (wb_o_alloc1_id == p_bm_tag)) begin
-                        bm_lvt_q[g_bm] <= 2'd1;
-                    end
-                    else if (disp_fire2 && (wb_o_alloc2_id == p_bm_tag)) begin
-                        bm_lvt_q[g_bm] <= 2'd2;
-                    end
-                end
-            end
+    assign bm_e0         = bm_br0 && (!wb_o_alloc0_id[0]);
+    assign bm_e1         = bm_br1 && (!wb_o_alloc1_id[0]);
+    assign bm_e2         = bm_br2 && (!wb_o_alloc2_id[0]);
+    assign bm_we_even    = bm_e0 || bm_e1 || bm_e2;
+    assign bm_wrow_even  = bm_e0 ? wb_o_alloc0_id[p_tag_w-1:1] : (bm_e1 ? wb_o_alloc1_id[p_tag_w-1:1] : wb_o_alloc2_id[p_tag_w-1:1]);
+    assign bm_wdata_even = bm_e0 ? br_meta_wdata[0]            : (bm_e1 ? br_meta_wdata[1]            : br_meta_wdata[2]);
 
-            assign br_meta_rd_bank[0] = bm_ram0[btb_upd_tag];
-            assign br_meta_rd_bank[1] = bm_ram1[btb_upd_tag];
-            assign br_meta_rd_bank[2] = bm_ram2[btb_upd_tag];
-            assign br_meta_rd_bank[3] = '0;
+    assign bm_o0         = bm_br0 && wb_o_alloc0_id[0];
+    assign bm_o1         = bm_br1 && wb_o_alloc1_id[0];
+    assign bm_o2         = bm_br2 && wb_o_alloc2_id[0];
+    assign bm_we_odd     = bm_o0 || bm_o1 || bm_o2;
+    assign bm_wrow_odd   = bm_o0 ? wb_o_alloc0_id[p_tag_w-1:1] : (bm_o1 ? wb_o_alloc1_id[p_tag_w-1:1] : wb_o_alloc2_id[p_tag_w-1:1]);
+    assign bm_wdata_odd  = bm_o0 ? br_meta_wdata[0]            : (bm_o1 ? br_meta_wdata[1]            : br_meta_wdata[2]);
+
+    always_ff @(posedge clk) begin
+        if (bm_we_even) begin
+            bm_ram_even[bm_wrow_even] <= bm_wdata_even;
         end
-        else begin : g_br_meta_2b
-            for (g_bm = 0; g_bm < 2; g_bm = g_bm + 1) begin : g_br_meta_bank
-                br_meta_entry_t ram [0:p_br_meta_bank_depth-1];
-                logic m0, m1, we_b;
-                logic [p_br_meta_row_w-1:0] wrow_b;
-                br_meta_entry_t wdata_b;
-
-                assign m0      = disp_fire0 && (wb_o_alloc0_id[0] == g_bm[0]);
-                assign m1      = disp_fire1 && (wb_o_alloc1_id[0] == g_bm[0]);
-                assign we_b    = m0 || m1;
-                assign wrow_b  = m1 ? wb_o_alloc1_id[p_tag_w-1:1] : wb_o_alloc0_id[p_tag_w-1:1];
-                assign wdata_b = m1 ? br_meta_wdata[1]            : br_meta_wdata[0];
-
-                always_ff @(posedge clk) begin
-                    if (we_b) begin
-                        ram[wrow_b] <= wdata_b;
-                    end
-                end
-
-                assign br_meta_rd_bank[g_bm] = ram[btb_upd_tag[p_tag_w-1:1]];
-            end
-            logic unused_bm2;
-            assign unused_bm2 = ^br_meta_wdata[2];
+        if (bm_we_odd) begin
+            bm_ram_odd[bm_wrow_odd]   <= bm_wdata_odd;
         end
-    endgenerate
+    end
+
+    assign br_meta_rd_sel = btb_upd_tag[0]
+                          ? bm_ram_odd[btb_upd_tag[p_tag_w-1:1]]
+                          : bm_ram_even[btb_upd_tag[p_tag_w-1:1]];
 
     // Scoreboard branch-mispredict kill tag mask (entries younger than br_tag)
     logic [p_tag_w-1:0] br_age;
@@ -1693,13 +1801,17 @@ module p8_core_top #(
     genvar g_kill;
     generate
         if (p_rob_depth == (1 << p_tag_w)) begin : g_sb_kill_pow2
-            assign br_age = wb_i_br_tag - wb_o_rob_head_id;
-            for (g_kill = 0; g_kill < p_rob_depth; g_kill = g_kill + 1) begin : g_sb_kill_mask
-                localparam logic [p_tag_w-1:0] p_idx_tag = g_kill[p_tag_w-1:0];
-                logic [p_tag_w-1:0] e_age;
-                assign e_age = p_idx_tag - wb_o_rob_head_id;
-                assign sb_i_kill_tag_mask[g_kill] = (e_age > br_age);
-            end
+            logic [p_rob_depth-1:0] kill_gt_br;
+            logic [p_rob_depth-1:0] kill_ge_head;
+            logic                   kill_wrap;
+
+            assign br_age       = {p_tag_w{1'b0}};
+            assign kill_gt_br   = ({{(p_rob_depth-1){1'b1}}, 1'b0}) << wb_i_br_tag;
+            assign kill_ge_head = ({p_rob_depth{1'b1}}) << wb_o_rob_head_id;
+            assign kill_wrap    = (wb_i_br_tag < wb_o_rob_head_id);
+            assign sb_i_kill_tag_mask = kill_wrap
+                                      ? (kill_gt_br & (~kill_ge_head))
+                                      : (kill_gt_br | (~kill_ge_head));
         end
         else begin : g_sb_kill_gen
             logic [p_tag_w:0] br_age_wrap;
@@ -1762,13 +1874,14 @@ module p8_core_top #(
 
     // BRU WB Skid FIFO (depth 2) & Late Skid (depth 2); ALU0/ALU1 WB ready is always 1'b1
     typedef struct packed {
-        logic [p_tag_w-1:0] tag;
-        logic [4:0]         rd;
-        logic [P_XLEN-1:0]  data;
+        logic [p_tag_w-1:0]     tag;
+        logic [4:0]             rd;
+        logic [p_pc_comp_w-1:0] data_hi;
     } bru_skid_entry_t;
 
     bru_skid_entry_t bru_skid_q  [0:1];
-    logic [1:0]      bru_skid_cnt_q;
+    logic [1:0]      bru_skid_valid_q;
+    logic            bru_skid_head_q;
     p8_pkg::wb_pkt_t late_skid_q [0:1];
     logic [1:0]      late_skid_cnt_q;
 
@@ -2020,21 +2133,6 @@ module p8_core_top #(
     logic [p_issue_w-1:0]  zmv_is_const_d;
     logic [P_XLEN-1:0]     zmv_auipc_val [0:p_issue_w-1];
 
-    generate
-        for (genvar g_z = 0; g_z < p_issue_w; g_z = g_z + 1) begin : g_zmv_dec
-            assign zmv_ok[g_z]         = P_ENABLE_ZMV && dec_uop[g_z].valid && (!dec_uop[g_z].exc_valid) && (!dec_uop[g_z].is_serial)
-                                      && (dec_uop[g_z].fu == p8_pkg::FU_ALU);
-            assign zmv_is_lui_d[g_z]   = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_LUI);
-            assign zmv_is_auipc_d[g_z] = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_AUIPC);
-            assign zmv_is_li_d[g_z]    = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_ADD)
-                                      && (!dec_uop[g_z].is_word_op) && dec_uop[g_z].use_imm && (dec_uop[g_z].rs1 == 5'd0);
-            assign zmv_is_addi_d[g_z]  = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_ADD)
-                                      && dec_uop[g_z].use_imm && (dec_uop[g_z].rs1 != 5'd0);
-            assign zmv_is_const_d[g_z] = zmv_is_lui_d[g_z] || zmv_is_auipc_d[g_z] || zmv_is_li_d[g_z];
-            assign zmv_auipc_val[g_z]  = dec_uop[g_z].pc + dec_uop[g_z].imm;
-        end
-    endgenerate
-
     logic                  zmv_wr0;
     logic                  zmv_wr1;
     logic                  zmv_pair1_0;
@@ -2046,37 +2144,79 @@ module p8_core_top #(
     logic [P_XLEN-1:0]     zmv_pair2_sum;
     logic [P_XLEN-1:0]     zmv_pair2_data;
 
-    assign zmv_elim0      = zmv_is_const_d[0];
-    assign zmv_data0      = zmv_is_auipc_d[0] ? zmv_auipc_val[0] : dec_uop[0].imm;
-    assign zmv_wr0        = disp_fire0 && dec_uop[0].rd_we && (!dec_uop[0].exc_valid) && (dec_uop[0].rd != 5'd0);
-
-    assign zmv_pair1_0    = zmv_is_addi_d[1] && zmv_wr0 && zmv_elim0 && (dec_uop[1].rs1 == dec_uop[0].rd);
-    assign zmv_pair1_sum  = zmv_data0 + dec_uop[1].imm;
-    assign zmv_pair1_data = dec_uop[1].is_word_op ? {{(P_XLEN-32){zmv_pair1_sum[31]}}, zmv_pair1_sum[31:0]} : zmv_pair1_sum;
-    assign zmv_elim1      = zmv_is_const_d[1] || zmv_pair1_0;
-    assign zmv_data1      = zmv_is_auipc_d[1] ? zmv_auipc_val[1] :
-                            zmv_pair1_0       ? zmv_pair1_data   : dec_uop[1].imm;
-    assign zmv_wr1        = disp_fire1 && dec_uop[1].rd_we && (!dec_uop[1].exc_valid) && (dec_uop[1].rd != 5'd0);
-
     generate
-        if (P_CORE_W >= 3) begin : g_zmv_l2
-            logic raw2_hit1;
-            assign raw2_hit1      = zmv_wr1 && (dec_uop[2].rs1 == dec_uop[1].rd);
-            assign zmv_pair2_1    = zmv_is_addi_d[2] && raw2_hit1 && zmv_elim1;
-            assign zmv_pair2_0    = zmv_is_addi_d[2] && (!raw2_hit1) && zmv_wr0 && zmv_elim0 && (dec_uop[2].rs1 == dec_uop[0].rd);
-            assign zmv_pair2_base = zmv_pair2_1 ? zmv_data1 : zmv_data0;
-            assign zmv_pair2_sum  = zmv_pair2_base + dec_uop[2].imm;
-            assign zmv_pair2_data = dec_uop[2].is_word_op ? {{(P_XLEN-32){zmv_pair2_sum[31]}}, zmv_pair2_sum[31:0]} : zmv_pair2_sum;
-            assign zmv_elim2      = zmv_is_const_d[2] || zmv_pair2_1 || zmv_pair2_0;
-            assign zmv_data2      = zmv_is_auipc_d[2]            ? zmv_auipc_val[2] :
-                                    (zmv_pair2_1 || zmv_pair2_0) ? zmv_pair2_data   : dec_uop[2].imm;
+        if (P_ENABLE_ZMV) begin : g_zmv_all
+            for (genvar g_z = 0; g_z < p_issue_w; g_z = g_z + 1) begin : g_zmv_dec
+                assign zmv_ok[g_z]         = dec_uop[g_z].valid && (!dec_uop[g_z].exc_valid) && (!dec_uop[g_z].is_serial)
+                                          && (dec_uop[g_z].fu == p8_pkg::FU_ALU);
+                assign zmv_is_lui_d[g_z]   = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_LUI);
+                assign zmv_is_auipc_d[g_z] = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_AUIPC);
+                assign zmv_is_li_d[g_z]    = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_ADD)
+                                          && (!dec_uop[g_z].is_word_op) && dec_uop[g_z].use_imm && (dec_uop[g_z].rs1 == 5'd0);
+                assign zmv_is_addi_d[g_z]  = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_ADD)
+                                          && dec_uop[g_z].use_imm && (dec_uop[g_z].rs1 != 5'd0);
+                assign zmv_is_const_d[g_z] = zmv_is_lui_d[g_z] || zmv_is_auipc_d[g_z] || zmv_is_li_d[g_z];
+                assign zmv_auipc_val[g_z]  = dec_uop[g_z].pc + dec_uop[g_z].imm;
+            end
+
+            assign zmv_elim0      = zmv_is_const_d[0];
+            assign zmv_data0      = zmv_is_auipc_d[0] ? zmv_auipc_val[0] : dec_uop[0].imm;
+            assign zmv_wr0        = disp_fire0 && dec_uop[0].rd_we && (!dec_uop[0].exc_valid) && (dec_uop[0].rd != 5'd0);
+
+            assign zmv_pair1_0    = zmv_is_addi_d[1] && zmv_wr0 && zmv_elim0 && (dec_uop[1].rs1 == dec_uop[0].rd);
+            assign zmv_pair1_sum  = zmv_data0 + dec_uop[1].imm;
+            assign zmv_pair1_data = dec_uop[1].is_word_op ? {{(P_XLEN-32){zmv_pair1_sum[31]}}, zmv_pair1_sum[31:0]} : zmv_pair1_sum;
+            assign zmv_elim1      = zmv_is_const_d[1] || zmv_pair1_0;
+            assign zmv_data1      = zmv_is_auipc_d[1] ? zmv_auipc_val[1] :
+                                    zmv_pair1_0       ? zmv_pair1_data   : dec_uop[1].imm;
+            assign zmv_wr1        = disp_fire1 && dec_uop[1].rd_we && (!dec_uop[1].exc_valid) && (dec_uop[1].rd != 5'd0);
+
+            if (P_CORE_W >= 3) begin : g_zmv_l2
+                logic raw2_hit1;
+                assign raw2_hit1      = zmv_wr1 && (dec_uop[2].rs1 == dec_uop[1].rd);
+                assign zmv_pair2_1    = zmv_is_addi_d[2] && raw2_hit1 && zmv_elim1;
+                assign zmv_pair2_0    = zmv_is_addi_d[2] && (!raw2_hit1) && zmv_wr0 && zmv_elim0 && (dec_uop[2].rs1 == dec_uop[0].rd);
+                assign zmv_pair2_base = zmv_pair2_1 ? zmv_data1 : zmv_data0;
+                assign zmv_pair2_sum  = zmv_pair2_base + dec_uop[2].imm;
+                assign zmv_pair2_data = dec_uop[2].is_word_op ? {{(P_XLEN-32){zmv_pair2_sum[31]}}, zmv_pair2_sum[31:0]} : zmv_pair2_sum;
+                assign zmv_elim2      = zmv_is_const_d[2] || zmv_pair2_1 || zmv_pair2_0;
+                assign zmv_data2      = zmv_is_auipc_d[2]            ? zmv_auipc_val[2] :
+                                        (zmv_pair2_1 || zmv_pair2_0) ? zmv_pair2_data   : dec_uop[2].imm;
+            end
+            else begin : g_no_zmv_l2
+                assign zmv_pair2_1    = 1'b0;
+                assign zmv_pair2_0    = 1'b0;
+                assign zmv_pair2_base = {P_XLEN{1'b0}};
+                assign zmv_pair2_sum  = {P_XLEN{1'b0}};
+                assign zmv_pair2_data = {P_XLEN{1'b0}};
+                assign zmv_elim2      = 1'b0;
+                assign zmv_data2      = {P_XLEN{1'b0}};
+            end
         end
-        else begin : g_no_zmv_l2
+        else begin : g_no_zmv_all
+            assign zmv_ok         = '0;
+            assign zmv_is_lui_d   = '0;
+            assign zmv_is_auipc_d = '0;
+            assign zmv_is_li_d    = '0;
+            assign zmv_is_addi_d  = '0;
+            assign zmv_is_const_d = '0;
+            for (genvar g_z = 0; g_z < p_issue_w; g_z = g_z + 1) begin : g_zmv_zero
+                assign zmv_auipc_val[g_z] = {P_XLEN{1'b0}};
+            end
+            assign zmv_wr0        = 1'b0;
+            assign zmv_wr1        = 1'b0;
+            assign zmv_pair1_0    = 1'b0;
+            assign zmv_pair1_sum  = {P_XLEN{1'b0}};
+            assign zmv_pair1_data = {P_XLEN{1'b0}};
             assign zmv_pair2_1    = 1'b0;
             assign zmv_pair2_0    = 1'b0;
             assign zmv_pair2_base = {P_XLEN{1'b0}};
             assign zmv_pair2_sum  = {P_XLEN{1'b0}};
             assign zmv_pair2_data = {P_XLEN{1'b0}};
+            assign zmv_elim0      = 1'b0;
+            assign zmv_data0      = {P_XLEN{1'b0}};
+            assign zmv_elim1      = 1'b0;
+            assign zmv_data1      = {P_XLEN{1'b0}};
             assign zmv_elim2      = 1'b0;
             assign zmv_data2      = {P_XLEN{1'b0}};
         end
@@ -2110,8 +2250,39 @@ module p8_core_top #(
                           ^ (^id_raw_rd[0])  ^ (^id_raw_rd[1]);
 
     // Compact non-eliminated lanes into contiguous ICQ enqueue prefix
+    // When P_ENABLE_ZMV == 0, disp_fire is already a contiguous prefix: direct pass-through (0 muxes!)
     generate
-        if (P_CORE_W >= 3) begin : g_icq_enq_3w
+        if (!P_ENABLE_ZMV) begin : g_icq_enq_direct
+            if (P_CORE_W >= 3) begin : g_icq_enq_dir_3w
+                assign icq_i_enq_valid = {disp_fire2, disp_fire1, disp_fire0};
+                for (genvar gd = 0; gd < 3; gd = gd + 1) begin : g_dir_lane
+                    assign icq_i_enq_uop[gd*p_uop_w +: p_uop_w]     = f_pack_icq_uop(dec_uop[gd]);
+                    assign icq_i_enq_tag[gd*p_tag_w +: p_tag_w]     = alloc_tag[gd];
+                    assign icq_i_enq_rs1_tag[gd*p_tag_w +: p_tag_w] = id_rs1_tag[gd];
+                    assign icq_i_enq_rs2_tag[gd*p_tag_w +: p_tag_w] = id_rs2_tag[gd];
+                    assign icq_i_enq_rs1_rdy[gd]                    = eff_rs1_rdy[gd];
+                    assign icq_i_enq_rs2_rdy[gd]                    = eff_rs2_rdy[gd];
+                    assign icq_i_enq_rs1_from_rob[gd]               = id_rs1_from_rob[gd];
+                    assign icq_i_enq_rs2_from_rob[gd]               = id_rs2_from_rob[gd];
+                end
+                logic unused_raw_2;
+                assign unused_raw_2 = (^id_raw_rs1[2]) ^ (^id_raw_rs2[2]) ^ (^id_raw_rd[2]);
+            end
+            else begin : g_icq_enq_dir_2w
+                assign icq_i_enq_valid = {disp_fire1, disp_fire0};
+                for (genvar gd = 0; gd < 2; gd = gd + 1) begin : g_dir_lane
+                    assign icq_i_enq_uop[gd*p_uop_w +: p_uop_w]     = f_pack_icq_uop(dec_uop[gd]);
+                    assign icq_i_enq_tag[gd*p_tag_w +: p_tag_w]     = alloc_tag[gd];
+                    assign icq_i_enq_rs1_tag[gd*p_tag_w +: p_tag_w] = id_rs1_tag[gd];
+                    assign icq_i_enq_rs2_tag[gd*p_tag_w +: p_tag_w] = id_rs2_tag[gd];
+                    assign icq_i_enq_rs1_rdy[gd]                    = eff_rs1_rdy[gd];
+                    assign icq_i_enq_rs2_rdy[gd]                    = eff_rs2_rdy[gd];
+                    assign icq_i_enq_rs1_from_rob[gd]               = id_rs1_from_rob[gd];
+                    assign icq_i_enq_rs2_from_rob[gd]               = id_rs2_from_rob[gd];
+                end
+            end
+        end
+        else if (P_CORE_W >= 3) begin : g_icq_enq_3w
             logic [2:0] enq_raw_v;
             logic       enq_s0_v, enq_s1_v, enq_s2_v;
             logic       enq_s0_use0, enq_s0_use1, enq_s1_use1;
@@ -2132,9 +2303,9 @@ module p8_core_top #(
 
             assign icq_i_enq_valid = {enq_s2_v, enq_s1_v, enq_s0_v};
 
-            assign icq_i_enq_uop[0*p_uop_w +: p_uop_w]     = enq_s0_use0 ? dec_uop[0] : enq_s0_use1 ? dec_uop[1] : dec_uop[2];
-            assign icq_i_enq_uop[1*p_uop_w +: p_uop_w]     = enq_s1_use1 ? dec_uop[1] : dec_uop[2];
-            assign icq_i_enq_uop[2*p_uop_w +: p_uop_w]     = dec_uop[2];
+            assign icq_i_enq_uop[0*p_uop_w +: p_uop_w]     = enq_s0_use0 ? f_pack_icq_uop(dec_uop[0]) : enq_s0_use1 ? f_pack_icq_uop(dec_uop[1]) : f_pack_icq_uop(dec_uop[2]);
+            assign icq_i_enq_uop[1*p_uop_w +: p_uop_w]     = enq_s1_use1 ? f_pack_icq_uop(dec_uop[1]) : f_pack_icq_uop(dec_uop[2]);
+            assign icq_i_enq_uop[2*p_uop_w +: p_uop_w]     = f_pack_icq_uop(dec_uop[2]);
 
             assign icq_i_enq_tag[0*p_tag_w +: p_tag_w]     = enq_s0_use0 ? alloc_tag[0] : enq_s0_use1 ? alloc_tag[1] : alloc_tag[2];
             assign icq_i_enq_tag[1*p_tag_w +: p_tag_w]     = enq_s1_use1 ? alloc_tag[1] : alloc_tag[2];
@@ -2174,8 +2345,8 @@ module p8_core_top #(
             assign enq_raw_v[1]              = disp_fire1 && (!zmv_elim1);
             assign enq_s0_use0               = enq_raw_v[0];
             assign icq_i_enq_valid           = {enq_raw_v[0] && enq_raw_v[1], enq_raw_v[0] || enq_raw_v[1]};
-            assign icq_i_enq_uop[0*p_uop_w +: p_uop_w]     = enq_s0_use0 ? dec_uop[0] : dec_uop[1];
-            assign icq_i_enq_uop[1*p_uop_w +: p_uop_w]     = dec_uop[1];
+            assign icq_i_enq_uop[0*p_uop_w +: p_uop_w]     = enq_s0_use0 ? f_pack_icq_uop(dec_uop[0]) : f_pack_icq_uop(dec_uop[1]);
+            assign icq_i_enq_uop[1*p_uop_w +: p_uop_w]     = f_pack_icq_uop(dec_uop[1]);
             assign icq_i_enq_tag[0*p_tag_w +: p_tag_w]     = enq_s0_use0 ? alloc_tag[0] : alloc_tag[1];
             assign icq_i_enq_tag[1*p_tag_w +: p_tag_w]     = alloc_tag[1];
             assign icq_i_enq_rs1_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? id_rs1_tag[0] : id_rs1_tag[1];
@@ -2213,7 +2384,7 @@ module p8_core_top #(
 
     generate
         for (genvar g_is = 0; g_is < p_issue_w; g_is = g_is + 1) begin : g_iss_unpack
-            assign iss_uop[g_is]     = icq_o_iss_uop[g_is*p_uop_w +: p_uop_w];
+            assign iss_uop[g_is]     = f_unpack_icq_uop(icq_o_iss_uop[g_is*p_uop_w +: p_uop_w]);
             assign iss_tag[g_is]     = icq_o_iss_tag[g_is*p_tag_w +: p_tag_w];
             assign iss_rs1_tag[g_is] = icq_o_iss_rs1_tag[g_is*p_tag_w +: p_tag_w];
             assign iss_rs2_tag[g_is] = icq_o_iss_rs2_tag[g_is*p_tag_w +: p_tag_w];
@@ -2353,12 +2524,22 @@ module p8_core_top #(
         input logic [P_XLEN-1:0] wb1_v,
         input logic [P_XLEN-1:0] late_v
     );
-        case (sel)
-            2'd1:    return wb0_v;
-            2'd2:    return (P_NUM_ALU >= 2)   ? wb1_v  : reg_v;
-            2'd3:    return P_ENABLE_LATE_ALU  ? late_v : reg_v;
-            default: return reg_v;
-        endcase
+        if (!P_ENABLE_LATE_ALU) begin
+            if (P_NUM_ALU >= 2) begin
+                return sel[1] ? wb1_v : (sel[0] ? wb0_v : reg_v);
+            end
+            else begin
+                return sel[0] ? wb0_v : reg_v;
+            end
+        end
+        else begin
+            case (sel)
+                2'd1:    return wb0_v;
+                2'd2:    return (P_NUM_ALU >= 2) ? wb1_v : reg_v;
+                2'd3:    return late_v;
+                default: return reg_v;
+            endcase
+        end
     endfunction
 
     logic [1:0] iss_rs1_ex1_byp [0:p_issue_w-1];
@@ -2401,14 +2582,14 @@ module p8_core_top #(
     logic               iss_ex1_bru_rd_we_q;
     logic [3:0]         iss_ex1_bru_op_q;
     logic               iss_ex1_bru_is_rvc_q;
-    logic [P_XLEN-1:0]  iss_ex1_bru_pc_q;
-    logic [P_XLEN-1:0]  iss_ex1_bru_rs1_q;
-    logic [P_XLEN-1:0]  iss_ex1_bru_rs2_q;
-    logic [1:0]         iss_ex1_bru_rs1_byp_q;
-    logic [1:0]         iss_ex1_bru_rs2_byp_q;
-    logic [P_XLEN-1:0]  iss_ex1_bru_imm_q;
-    logic               iss_ex1_bru_pred_taken_q;
-    logic [P_XLEN-1:0]  iss_ex1_bru_pred_target_q;
+    logic [p_pc_comp_w-1:0] iss_ex1_bru_pc_q;
+    logic [P_XLEN-1:0]      iss_ex1_bru_rs1_q;
+    logic [P_XLEN-1:0]      iss_ex1_bru_rs2_q;
+    logic [1:0]             iss_ex1_bru_rs1_byp_q;
+    logic [1:0]             iss_ex1_bru_rs2_byp_q;
+    logic [31:0]            iss_ex1_bru_imm_q;
+    logic                   iss_ex1_bru_pred_taken_q;
+    logic [p_pc_comp_w-1:0] iss_ex1_bru_pred_target_q;
 
 
 
@@ -2491,10 +2672,10 @@ module p8_core_top #(
         && (!late_iss_valid_q)
         && (late_rpl_cnt_q == 2'd0)
         && (!late_alu_o_wb.valid)
-        && (bru_skid_cnt_q == 2'd0)
+        && (bru_skid_valid_q == 2'b00)
         && (late_skid_cnt_q == 2'd0);
 
-    assign mem_rpl_busy       = (mem_rpl_count_q != 4'd0)
+    assign mem_rpl_busy       = (mem_rpl_count_q != {p_rpl_cnt_w{1'b0}})
                              || mem_o_replay0_valid
                              || ((P_NUM_MEM >= 2) && mem_o_replay1_valid)
                              || (mem_rpl_wait_q != 2'd0);
@@ -2505,7 +2686,7 @@ module p8_core_top #(
             assign icq_i_alu_ready[1] = (!csrsys_o_busy);
         end
     endgenerate
-    assign icq_i_bru_ready      = (bru_skid_cnt_q == 2'd0) && (!csrsys_o_busy) && (!late_br_inflight);
+    assign icq_i_bru_ready      = (bru_skid_valid_q == 2'b00) && (!csrsys_o_busy) && (!late_br_inflight);
     assign icq_i_late_alu_ready = (late_rpl_cnt_q == 2'd0) && (late_skid_cnt_q == 2'd0)
                                && (!csrsys_o_busy) && (!amo_pipe_busy);
     assign icq_i_late_bru_ready = icq_i_late_alu_ready && (!late_br_inflight);
@@ -2567,10 +2748,25 @@ module p8_core_top #(
     endgenerate
     assign sel_bru_s        = icq_o_bru_slot;
 
+    // Pre-factor per-lane ALU op_a / op_b and 32-bit sign-extended imm before ALU0/ALU1 slot muxes
+    localparam bit p_any_zext = (P_ENABLE_ZBA != 0) || (P_ENABLE_ZBB != 0)
+                             || (P_ENABLE_ZBS != 0) || (P_ENABLE_ZBC != 0)
+                             || (P_ENABLE_ZICOND != 0);
+    logic [31:0]       iss_imm32    [0:p_issue_w-1];
+    logic [P_XLEN-1:0] iss_imm64    [0:p_issue_w-1];
+    generate
+        for (genvar gi = 0; gi < p_issue_w; gi = gi + 1) begin : g_iss_alu_pre
+            assign iss_imm32[gi] = iss_uop[gi].imm[31:0];
+            assign iss_imm64[gi] = P_XLEN'(signed'(iss_imm32[gi]));
+        end
+    endgenerate
+
     p8_pkg::dec_uop_t  alu0_uop;
     logic [p_tag_w-1:0] alu0_tag;
     logic [P_XLEN-1:0] alu0_rs1;
     logic [P_XLEN-1:0] alu0_rs2;
+    logic [P_XLEN-1:0] alu0_op_a;
+    logic [P_XLEN-1:0] alu0_op_b;
 
     logic [1:0] alu0_rs1_byp;
     logic [1:0] alu0_rs2_byp;
@@ -2578,6 +2774,8 @@ module p8_core_top #(
     logic [p_tag_w-1:0] alu1_tag;
     logic [P_XLEN-1:0] alu1_rs1;
     logic [P_XLEN-1:0] alu1_rs2;
+    logic [P_XLEN-1:0] alu1_op_a;
+    logic [P_XLEN-1:0] alu1_op_b;
     logic [1:0]        alu1_rs1_byp;
     logic [1:0]        alu1_rs2_byp;
     p8_pkg::dec_uop_t  bru_uop;
@@ -2636,6 +2834,11 @@ module p8_core_top #(
         end
     endgenerate
 
+    assign alu0_op_a = (alu0_uop.alu_op == p8_pkg::ALU_AUIPC) ? alu0_uop.pc : alu0_rs1;
+    assign alu0_op_b = alu0_uop.use_imm ? P_XLEN'(signed'(alu0_uop.imm[31:0])) : alu0_rs2;
+    assign alu1_op_a = (alu1_uop.alu_op == p8_pkg::ALU_AUIPC) ? alu1_uop.pc : alu1_rs1;
+    assign alu1_op_b = alu1_uop.use_imm ? P_XLEN'(signed'(alu1_uop.imm[31:0])) : alu1_rs2;
+
     // Pure-FF early-EX1 tag wakeup for 0-bubble back-to-back ALU0/ALU1 -> EX1
     assign icq_i_ex1_wk0_valid = iss_ex1_alu0_valid_q && iss_ex1_alu0_rd_we_q && (iss_ex1_alu0_rd_q != 5'd0);
     assign icq_i_ex1_wk0_tag   = iss_ex1_alu0_tag_q;
@@ -2675,12 +2878,12 @@ module p8_core_top #(
     assign ex1_i_bru_rd_we       = iss_ex1_bru_rd_we_q;
     assign ex1_i_bru_op          = iss_ex1_bru_op_q;
     assign ex1_i_bru_is_rvc      = iss_ex1_bru_is_rvc_q;
-    assign ex1_i_bru_pc          = iss_ex1_bru_pc_q;
+    assign ex1_i_bru_pc          = {{(P_XLEN - p_pc_comp_w - 1){iss_ex1_bru_pc_q[p_pc_comp_w-1]}}, iss_ex1_bru_pc_q, 1'b0};
     assign ex1_i_bru_rs1_data    = f_ex1_byp4(iss_ex1_bru_rs1_byp_q, iss_ex1_bru_rs1_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data);
     assign ex1_i_bru_rs2_data    = f_ex1_byp4(iss_ex1_bru_rs2_byp_q, iss_ex1_bru_rs2_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data);
-    assign ex1_i_bru_imm         = iss_ex1_bru_imm_q;
+    assign ex1_i_bru_imm         = P_XLEN'(signed'(iss_ex1_bru_imm_q));
     assign ex1_i_bru_pred_taken  = iss_ex1_bru_pred_taken_q;
-    assign ex1_i_bru_pred_target = iss_ex1_bru_pred_target_q;
+    assign ex1_i_bru_pred_target = {{(P_XLEN - p_pc_comp_w - 1){iss_ex1_bru_pred_target_q[p_pc_comp_w-1]}}, iss_ex1_bru_pred_target_q, 1'b0};
 
     // ========================================================================
     // Late-ALU / Late-BRU Early-Wakeup Issue, Speculative Cancel & Replay
@@ -3164,10 +3367,10 @@ module p8_core_top #(
             iss_ex1_alu0_rd_q         <= alu0_uop.rd;
             iss_ex1_alu0_rd_we_q      <= alu0_uop.rd_we;
             iss_ex1_alu0_op_q         <= alu0_uop.alu_op;
-            iss_ex1_alu0_z_op_q       <= alu0_uop.csr_addr[4:0];
+            iss_ex1_alu0_z_op_q       <= p_any_zext ? alu0_uop.csr_addr[4:0] : 5'd0;
             iss_ex1_alu0_is_word_op_q <= alu0_uop.is_word_op;
-            iss_ex1_alu0_op_a_q       <= (alu0_uop.alu_op == p8_pkg::ALU_AUIPC) ? alu0_uop.pc : alu0_rs1;
-            iss_ex1_alu0_op_b_q       <= alu0_uop.use_imm ? alu0_uop.imm : alu0_rs2;
+            iss_ex1_alu0_op_a_q       <= alu0_op_a;
+            iss_ex1_alu0_op_b_q       <= alu0_op_b;
             iss_ex1_alu0_op_a_byp_q   <= ((alu0_uop.alu_op == p8_pkg::ALU_AUIPC) || (!alu0_uop.rs1_re))
                                        ? 2'd0 : alu0_rs1_byp;
             iss_ex1_alu0_op_b_byp_q   <= (alu0_uop.use_imm || (!alu0_uop.rs2_re))
@@ -3178,10 +3381,10 @@ module p8_core_top #(
             iss_ex1_alu1_rd_q         <= alu1_uop.rd;
             iss_ex1_alu1_rd_we_q      <= alu1_uop.rd_we;
             iss_ex1_alu1_op_q         <= alu1_uop.alu_op;
-            iss_ex1_alu1_z_op_q       <= alu1_uop.csr_addr[4:0];
+            iss_ex1_alu1_z_op_q       <= p_any_zext ? alu1_uop.csr_addr[4:0] : 5'd0;
             iss_ex1_alu1_is_word_op_q <= alu1_uop.is_word_op;
-            iss_ex1_alu1_op_a_q       <= (alu1_uop.alu_op == p8_pkg::ALU_AUIPC) ? alu1_uop.pc : alu1_rs1;
-            iss_ex1_alu1_op_b_q       <= alu1_uop.use_imm ? alu1_uop.imm : alu1_rs2;
+            iss_ex1_alu1_op_a_q       <= alu1_op_a;
+            iss_ex1_alu1_op_b_q       <= alu1_op_b;
             iss_ex1_alu1_op_a_byp_q   <= ((alu1_uop.alu_op == p8_pkg::ALU_AUIPC) || (!alu1_uop.rs1_re))
                                        ? 2'd0 : alu1_rs1_byp;
             iss_ex1_alu1_op_b_byp_q   <= (alu1_uop.use_imm || (!alu1_uop.rs2_re))
@@ -3193,14 +3396,14 @@ module p8_core_top #(
             iss_ex1_bru_rd_we_q       <= bru_uop.rd_we;
             iss_ex1_bru_op_q          <= bru_uop.bru_op;
             iss_ex1_bru_is_rvc_q      <= bru_uop.is_rvc;
-            iss_ex1_bru_pc_q          <= bru_uop.pc;
+            iss_ex1_bru_pc_q          <= bru_uop.pc[p_pc_comp_w:1];
             iss_ex1_bru_rs1_q         <= bru_rs1;
             iss_ex1_bru_rs2_q         <= bru_rs2;
             iss_ex1_bru_rs1_byp_q     <= bru_uop.rs1_re ? bru_rs1_byp : 2'd0;
             iss_ex1_bru_rs2_byp_q     <= bru_uop.rs2_re ? bru_rs2_byp : 2'd0;
-            iss_ex1_bru_imm_q         <= bru_uop.imm;
+            iss_ex1_bru_imm_q         <= bru_uop.imm[31:0];
             iss_ex1_bru_pred_taken_q  <= bru_uop.pred_taken;
-            iss_ex1_bru_pred_target_q <= bru_uop.pred_target;
+            iss_ex1_bru_pred_target_q <= bru_uop.pred_target[p_pc_comp_w:1];
         end
     end
 
@@ -3210,7 +3413,7 @@ module p8_core_top #(
     assign ex1_i_agu0_is_store = agu0_uop.is_store || agu0_uop.is_amo;
     assign ex1_i_agu0_mem_size = agu0_uop.mem_size;
     assign ex1_i_agu0_base     = agu0_rs1;
-    assign ex1_i_agu0_imm      = agu0_uop.imm;
+    assign ex1_i_agu0_imm      = P_XLEN'(signed'(agu0_uop.imm[31:0]));
 
     always_ff @(posedge clk) begin
         agu0_sb_is_load_q      <= agu0_uop.is_load;
@@ -3374,7 +3577,10 @@ module p8_core_top #(
     // CSR/SYS issue routing (always ICQ slot 0)
     assign csrsys_i_flush       = global_flush;
     assign csrsys_i_valid       = icq_o_csrsys_valid;
-    assign csrsys_i_uop         = iss_uop[0];
+    always_comb begin
+        csrsys_i_uop     = iss_uop[0];
+        csrsys_i_uop.imm = iss_imm64[0];
+    end
     assign csrsys_i_tag         = iss_tag[0];
     assign csrsys_i_rs1_data    = iss_rs1_data[0];
     assign csrsys_i_rs2_data    = iss_rs2_data[0];
@@ -3418,14 +3624,14 @@ module p8_core_top #(
     logic       mem_rpl_s2_q;
     logic       mem_rpl_done;
 
-    logic [7:0]       mem_rpl_killed_q;
-    mem_rpl_payload_t mem_rpl_head_pay;
-    mem_rpl_entry_t   mem_rpl_head_entry;
-    logic             mem_rpl_discard;
+    logic [p_rpl_depth-1:0] mem_rpl_killed_q;
+    mem_rpl_payload_t       mem_rpl_head_pay;
+    mem_rpl_entry_t         mem_rpl_head_entry;
+    logic                   mem_rpl_discard;
     generate
         if (P_NUM_MEM >= 2) begin : g_rpl_head_2b
-            assign mem_rpl_head_pay = mem_rpl_head_q[0] ? mem_rpl_ram_odd[mem_rpl_head_q[2:1]]
-                                                        : mem_rpl_ram_even[mem_rpl_head_q[2:1]];
+            assign mem_rpl_head_pay = mem_rpl_head_q[0] ? mem_rpl_ram_odd[mem_rpl_head_q[p_rpl_ptr_w-1:1]]
+                                                        : mem_rpl_ram_even[mem_rpl_head_q[p_rpl_ptr_w-1:1]];
         end
         else begin : g_rpl_head_1b
             assign mem_rpl_head_pay = mem_rpl_ram_1b[mem_rpl_head_q];
@@ -3435,20 +3641,20 @@ module p8_core_top #(
         tag:          mem_rpl_tag_q[mem_rpl_head_q],
         va:           mem_rpl_head_pay.va,
         is_load:      mem_rpl_head_pay.is_load,
-        is_store:     mem_rpl_head_pay.is_store,
+        is_store:     !mem_rpl_head_pay.is_load,
         st_data:      mem_rpl_head_pay.st_data,
-        mem_size:     mem_rpl_head_pay.mem_size,
+        mem_size:     {1'b0, mem_rpl_head_pay.mem_size},
         mem_unsigned: mem_rpl_head_pay.mem_unsigned,
         rd:           mem_rpl_head_pay.rd,
         rd_we:        mem_rpl_head_pay.rd_we
     };
-    assign mem_rpl_discard     = (mem_rpl_count_q != 4'd0)
+    assign mem_rpl_discard     = (mem_rpl_count_q != {p_rpl_cnt_w{1'b0}})
                       && (!mem_rpl_s1_q)
                       && (!mem_rpl_s2_q)
                       && (!global_flush)
                       && mem_rpl_killed_q[mem_rpl_head_q];
 
-    assign mem_rpl_pop = (mem_rpl_count_q != 4'd0)
+    assign mem_rpl_pop = (mem_rpl_count_q != {p_rpl_cnt_w{1'b0}})
                       && (!mem_rpl_killed_q[mem_rpl_head_q])
                       && (!ex1_o_agu0_valid)
                       && ((P_NUM_MEM < 2) || (!ex1_o_agu1_valid))
@@ -3489,18 +3695,16 @@ module p8_core_top #(
     assign amo_pipe_busy  = (amo_ctrl_state_q != AMO_CTRL_IDLE)
                          || amo_launch_ex1;
 
+    logic amo_dp_load_en;
+    logic amo_tlb_cap_en;
+    logic amo_tlb_fault_en;
+    assign amo_dp_load_en   = (!global_flush) && (amo_ctrl_state_q == AMO_CTRL_IDLE) && amo_launch_ex1;
+    assign amo_tlb_cap_en   = (!global_flush) && (amo_ctrl_state_q == AMO_CTRL_TLB) && brg_o_dtlb0_hit && (!brg_o_dtlb0_fault);
+    assign amo_tlb_fault_en = (!global_flush) && (amo_ctrl_state_q == AMO_CTRL_TLB) && brg_o_dtlb0_hit && brg_o_dtlb0_fault;
+
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            amo_ctrl_state_q       <= AMO_CTRL_IDLE;
-            amo_ctrl_tag_q         <= '0;
-            amo_ctrl_va_q          <= {P_XLEN{1'b0}};
-            amo_ctrl_pa_q          <= {P_PA_W{1'b0}};
-            amo_ctrl_rs2_q         <= {P_XLEN{1'b0}};
-            amo_ctrl_f3_q          <= 3'd0;
-            amo_ctrl_op_q          <= 5'd0;
-            amo_ctrl_rd_q          <= 5'd0;
-            amo_ctrl_rd_we_q       <= 1'b0;
-            amo_ctrl_fault_cause_q <= 4'd0;
+            amo_ctrl_state_q <= AMO_CTRL_IDLE;
         end
         else if (global_flush) begin
             amo_ctrl_state_q <= AMO_CTRL_IDLE;
@@ -3510,13 +3714,6 @@ module p8_core_top #(
                 AMO_CTRL_IDLE: begin
                     if (amo_launch_ex1) begin
                         amo_ctrl_state_q <= AMO_CTRL_WAIT_HDR;
-                        amo_ctrl_tag_q   <= ex1_o_agu0_tag;
-                        amo_ctrl_va_q    <= ex1_o_agu0_va;
-                        amo_ctrl_rs2_q   <= agu0_sb_st_data_q;
-                        amo_ctrl_f3_q    <= agu0_sb_amo_f3_q;
-                        amo_ctrl_op_q    <= agu0_sb_amo_op_q;
-                        amo_ctrl_rd_q    <= agu0_sb_rd_q;
-                        amo_ctrl_rd_we_q <= agu0_sb_rd_we_q;
                     end
                 end
 
@@ -3526,7 +3723,7 @@ module p8_core_top #(
                         && (!mem_o_mshr_busy)
                         && (!mem_o_mmio_busy)
                         && (!brg_o_wr_busy)
-                        && (mem_rpl_count_q == 4'd0)
+                        && (mem_rpl_count_q == {p_rpl_cnt_w{1'b0}})
                         && (!mem_o_replay0_valid)
                         && (!mem_o_replay1_valid)) begin
                         amo_ctrl_state_q <= AMO_CTRL_TLB;
@@ -3536,11 +3733,9 @@ module p8_core_top #(
                 AMO_CTRL_TLB: begin
                     if (brg_o_dtlb0_hit) begin
                         if (brg_o_dtlb0_fault) begin
-                            amo_ctrl_fault_cause_q <= brg_o_dtlb0_exc_cause;
-                            amo_ctrl_state_q       <= AMO_CTRL_FAULT_WB;
+                            amo_ctrl_state_q <= AMO_CTRL_FAULT_WB;
                         end
                         else begin
-                            amo_ctrl_pa_q    <= brg_o_dtlb0_pa;
                             amo_ctrl_state_q <= AMO_CTRL_ISSUE;
                         end
                     end
@@ -3571,6 +3766,38 @@ module p8_core_top #(
         end
     end
 
+    always_ff @(posedge clk) begin
+        if (amo_dp_load_en) begin
+            amo_ctrl_tag_q   <= ex1_o_agu0_tag;
+            amo_ctrl_va_q    <= ex1_o_agu0_va;
+            amo_ctrl_rs2_q   <= agu0_sb_st_data_q;
+            amo_ctrl_f3_q    <= agu0_sb_amo_f3_q;
+            amo_ctrl_op_q    <= agu0_sb_amo_op_q;
+            amo_ctrl_rd_q    <= agu0_sb_rd_q;
+            amo_ctrl_rd_we_q <= agu0_sb_rd_we_q;
+        end
+        if (amo_tlb_fault_en) begin
+            amo_ctrl_fault_cause_q <= brg_o_dtlb0_exc_cause;
+        end
+    end
+
+    generate
+        if (P_ENABLE_MMU_SV39) begin : g_amo_pa_reg
+            always_ff @(posedge clk) begin
+                if (amo_tlb_cap_en) begin
+                    amo_ctrl_pa_q <= brg_o_dtlb0_pa;
+                end
+            end
+            assign amo_i_paddr = amo_ctrl_pa_q;
+        end
+        else begin : g_amo_pa_direct
+            assign amo_ctrl_pa_q = {P_PA_W{1'b0}};
+            assign amo_i_paddr   = amo_ctrl_va_q[P_PA_W-1:0];
+            logic unused_amo_tlb_cap;
+            assign unused_amo_tlb_cap = amo_tlb_cap_en;
+        end
+    endgenerate
+
     assign amo_i_flush          = global_flush;
     assign amo_i_trap_valid     = wb_o_trap_valid;
     assign amo_i_xret_valid     = csrsys_o_sys_mret || csrsys_o_sys_sret;
@@ -3584,7 +3811,6 @@ module p8_core_top #(
     assign amo_i_rd             = amo_ctrl_rd_q;
     assign amo_i_rd_we          = amo_ctrl_rd_we_q;
     assign amo_i_vaddr          = amo_ctrl_va_q;
-    assign amo_i_paddr          = amo_ctrl_pa_q;
     assign amo_i_rs2_data       = amo_ctrl_rs2_q;
 
     assign amo_fault_wb_valid   = (amo_ctrl_state_q == AMO_CTRL_FAULT_WB);
@@ -3661,10 +3887,10 @@ module p8_core_top #(
         end
     endgenerate
 
-    logic       mem_rpl_push0;
-    logic       mem_rpl_push1;
-    logic [1:0] mem_rpl_push_cnt;
-    logic [2:0] mem_rpl_tail_p1;
+    logic                   mem_rpl_push0;
+    logic                   mem_rpl_push1;
+    logic [1:0]             mem_rpl_push_cnt;
+    logic [p_rpl_ptr_w-1:0] mem_rpl_tail_p1;
 
     logic       mem_rpl_adv;
     assign mem_rpl_done     = mem_rpl_s2_q && (!mem_o_replay0_valid) && (!global_flush);
@@ -3672,30 +3898,30 @@ module p8_core_top #(
     assign mem_rpl_push0    = mem_o_replay0_valid && (!mem_rpl_s2_q) && (!global_flush) && (!(partial_rollback_fire && sb_i_kill_tag_mask[m1_trk_p0_s2_q.tag]));
     assign mem_rpl_push1    = (P_NUM_MEM >= 2) && mem_o_replay1_valid && (!global_flush) && (!(partial_rollback_fire && sb_i_kill_tag_mask[m1_trk_p1_s2_q.tag]));
     assign mem_rpl_push_cnt = {1'b0, mem_rpl_push0} + {1'b0, mem_rpl_push1};
-    assign mem_rpl_tail_p1  = mem_rpl_tail_q + 3'd1;
+    assign mem_rpl_tail_p1  = mem_rpl_tail_q + p_rpl_ptr_w'(1);
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            mem_rpl_head_q   <= 3'd0;
-            mem_rpl_tail_q   <= 3'd0;
-            mem_rpl_count_q  <= 4'd0;
+            mem_rpl_head_q   <= '0;
+            mem_rpl_tail_q   <= '0;
+            mem_rpl_count_q  <= '0;
             mem_rpl_wait_q   <= 2'd0;
             mem_rpl_s1_q     <= 1'b0;
             mem_rpl_s2_q     <= 1'b0;
-            mem_rpl_killed_q <= 8'd0;
+            mem_rpl_killed_q <= '0;
         end
         else if (global_flush) begin
-            mem_rpl_head_q   <= 3'd0;
-            mem_rpl_tail_q   <= 3'd0;
-            mem_rpl_count_q  <= 4'd0;
+            mem_rpl_head_q   <= '0;
+            mem_rpl_tail_q   <= '0;
+            mem_rpl_count_q  <= '0;
             mem_rpl_wait_q   <= 2'd0;
             mem_rpl_s1_q     <= 1'b0;
             mem_rpl_s2_q     <= 1'b0;
-            mem_rpl_killed_q <= 8'd0;
+            mem_rpl_killed_q <= '0;
         end
         else begin
             if (partial_rollback_fire) begin
-                for (int r_i = 0; r_i < 8; r_i = r_i + 1) begin
+                for (int r_i = 0; r_i < p_rpl_depth; r_i = r_i + 1) begin
                     if (sb_i_kill_tag_mask[mem_rpl_tag_q[r_i]]) begin
                         mem_rpl_killed_q[r_i] <= 1'b1;
                     end
@@ -3710,9 +3936,9 @@ module p8_core_top #(
                 mem_rpl_killed_q[mem_rpl_push0 ? mem_rpl_tail_p1 : mem_rpl_tail_q] <= 1'b0;
             end
 
-            mem_rpl_tail_q  <= mem_rpl_tail_q + {1'b0, mem_rpl_push_cnt};
-            mem_rpl_head_q  <= mem_rpl_head_q + {2'd0, mem_rpl_adv};
-            mem_rpl_count_q <= mem_rpl_count_q + {2'd0, mem_rpl_push_cnt} - {3'd0, mem_rpl_adv};
+            mem_rpl_tail_q  <= mem_rpl_tail_q + p_rpl_ptr_w'(mem_rpl_push_cnt);
+            mem_rpl_head_q  <= mem_rpl_head_q + p_rpl_ptr_w'(mem_rpl_adv);
+            mem_rpl_count_q <= mem_rpl_count_q + p_rpl_cnt_w'(mem_rpl_push_cnt) - p_rpl_cnt_w'(mem_rpl_adv);
             mem_rpl_s1_q    <= mem_rpl_pop;
             mem_rpl_s2_q    <= mem_rpl_s1_q;
 
@@ -3725,23 +3951,22 @@ module p8_core_top #(
         end
     end
 
-    logic [2:0]       mem_rpl_push1_idx;
-    mem_rpl_payload_t mem_rpl_p0_pay;
-    mem_rpl_payload_t mem_rpl_p1_pay;
-    logic             mem_rpl_we_even;
-    logic             mem_rpl_we_odd;
-    logic [1:0]       mem_rpl_wrow_even;
-    logic [1:0]       mem_rpl_wrow_odd;
-    mem_rpl_payload_t mem_rpl_wdata_even;
-    mem_rpl_payload_t mem_rpl_wdata_odd;
+    logic [p_rpl_ptr_w-1:0] mem_rpl_push1_idx;
+    mem_rpl_payload_t       mem_rpl_p0_pay;
+    mem_rpl_payload_t       mem_rpl_p1_pay;
+    logic                   mem_rpl_we_even;
+    logic                   mem_rpl_we_odd;
+    logic [1:0]             mem_rpl_wrow_even;
+    logic [1:0]             mem_rpl_wrow_odd;
+    mem_rpl_payload_t       mem_rpl_wdata_even;
+    mem_rpl_payload_t       mem_rpl_wdata_odd;
 
     assign mem_rpl_push1_idx = mem_rpl_push0 ? mem_rpl_tail_p1 : mem_rpl_tail_q;
     assign mem_rpl_p0_pay = '{
         va:           m1_trk_p0_s2_q.va,
         is_load:      m1_trk_p0_s2_q.is_load,
-        is_store:     m1_trk_p0_s2_q.is_store,
         st_data:      m1_trk_p0_s2_q.st_data,
-        mem_size:     m1_trk_p0_s2_q.mem_size,
+        mem_size:     m1_trk_p0_s2_q.mem_size[1:0],
         mem_unsigned: m1_trk_p0_s2_q.mem_unsigned,
         rd:           m1_trk_p0_s2_q.rd,
         rd_we:        m1_trk_p0_s2_q.rd_we
@@ -3749,9 +3974,8 @@ module p8_core_top #(
     assign mem_rpl_p1_pay = '{
         va:           m1_trk_p1_s2_q.va,
         is_load:      m1_trk_p1_s2_q.is_load,
-        is_store:     m1_trk_p1_s2_q.is_store,
         st_data:      m1_trk_p1_s2_q.st_data,
-        mem_size:     m1_trk_p1_s2_q.mem_size,
+        mem_size:     m1_trk_p1_s2_q.mem_size[1:0],
         mem_unsigned: m1_trk_p1_s2_q.mem_unsigned,
         rd:           m1_trk_p1_s2_q.rd,
         rd_we:        m1_trk_p1_s2_q.rd_we
@@ -3759,13 +3983,13 @@ module p8_core_top #(
 
     assign mem_rpl_we_even    = (mem_rpl_push0 && (!mem_rpl_tail_q[0]))
                              || (mem_rpl_push1 && (!mem_rpl_push1_idx[0]));
-    assign mem_rpl_wrow_even  = (mem_rpl_push1 && (!mem_rpl_push1_idx[0])) ? mem_rpl_push1_idx[2:1] : mem_rpl_tail_q[2:1];
-    assign mem_rpl_wdata_even = (mem_rpl_push1 && (!mem_rpl_push1_idx[0])) ? mem_rpl_p1_pay         : mem_rpl_p0_pay;
+    assign mem_rpl_wrow_even  = (mem_rpl_push1 && (!mem_rpl_push1_idx[0])) ? 2'(mem_rpl_push1_idx >> 1) : 2'(mem_rpl_tail_q >> 1);
+    assign mem_rpl_wdata_even = (mem_rpl_push1 && (!mem_rpl_push1_idx[0])) ? mem_rpl_p1_pay             : mem_rpl_p0_pay;
 
     assign mem_rpl_we_odd     = (mem_rpl_push0 && mem_rpl_tail_q[0])
                              || (mem_rpl_push1 && mem_rpl_push1_idx[0]);
-    assign mem_rpl_wrow_odd   = (mem_rpl_push1 && mem_rpl_push1_idx[0]) ? mem_rpl_push1_idx[2:1] : mem_rpl_tail_q[2:1];
-    assign mem_rpl_wdata_odd  = (mem_rpl_push1 && mem_rpl_push1_idx[0]) ? mem_rpl_p1_pay         : mem_rpl_p0_pay;
+    assign mem_rpl_wrow_odd   = (mem_rpl_push1 && mem_rpl_push1_idx[0]) ? 2'(mem_rpl_push1_idx >> 1) : 2'(mem_rpl_tail_q >> 1);
+    assign mem_rpl_wdata_odd  = (mem_rpl_push1 && mem_rpl_push1_idx[0]) ? mem_rpl_p1_pay             : mem_rpl_p0_pay;
 
     generate
         if (P_NUM_MEM >= 2) begin : g_mem_rpl_ram_2b
@@ -3899,116 +4123,132 @@ module p8_core_top #(
     assign late_push_new     = late_in_valid
                             && ((late_skid_cnt_q != 2'd0) || (!late_wb_ready));
 
-    assign bru_in_entry     = '{tag: ex1_o_bru_wb.tag, rd: ex1_o_bru_wb.rd, data: ex1_o_bru_wb.data};
+    logic bru_skid_any;
+    logic bru_skid_other;
+    logic bru_skid_wr_en;
+    logic bru_skid_wr_idx;
+
+    assign bru_skid_any     = |bru_skid_valid_q;
+    assign bru_skid_other   = ~bru_skid_head_q;
+    assign bru_in_entry     = '{tag: ex1_o_bru_wb.tag, rd: ex1_o_bru_wb.rd, data_hi: ex1_o_bru_wb.data[p_pc_comp_w:1]};
     assign bru_wb_ready     = slow_arb_ready && (!async_eff_valid) && (!late_wb_req_valid);
-    assign bru_wb_req_valid = (bru_skid_cnt_q != 2'd0) || bru_need_slow_wb;
-    assign bru_wb_req_pkt   = (bru_skid_cnt_q != 2'd0) ? bru_skid_q[0] : bru_in_entry;
+    assign bru_wb_req_valid = bru_skid_any || bru_need_slow_wb;
+    assign bru_wb_req_pkt   = bru_skid_any ? bru_skid_q[bru_skid_head_q] : bru_in_entry;
 
     assign bru_in_valid = bru_need_slow_wb
                        && !(partial_rollback_fire && sb_i_kill_tag_mask[ex1_o_bru_wb.tag]);
-    assign bru_e0_keep  = (bru_skid_cnt_q >= 2'd1)
+    assign bru_e0_keep  = bru_skid_valid_q[bru_skid_head_q]
                        && (!bru_wb_ready)
-                       && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_skid_q[0].tag]);
-    assign bru_e1_keep  = (bru_skid_cnt_q == 2'd2)
-                       && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_skid_q[1].tag]);
+                       && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_skid_q[bru_skid_head_q].tag]);
+    assign bru_e1_keep  = bru_skid_valid_q[bru_skid_other]
+                       && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_skid_q[bru_skid_other].tag]);
     assign bru_push_new = bru_in_valid
-                       && ((bru_skid_cnt_q != 2'd0) || (!bru_wb_ready));
+                       && (bru_skid_any || (!bru_wb_ready));
+
+    assign bru_skid_wr_en  = (!global_flush) && bru_push_new && (!(bru_e0_keep && bru_e1_keep));
+    assign bru_skid_wr_idx = bru_e0_keep ? bru_skid_other : bru_skid_head_q;
+
+    always_ff @(posedge clk) begin
+        if (bru_skid_wr_en) begin
+            bru_skid_q[bru_skid_wr_idx] <= bru_in_entry;
+        end
+    end
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            bru_skid_cnt_q  <= 2'd0;
-            bru_skid_q[0]   <= '0;
-            bru_skid_q[1]   <= '0;
-            late_skid_cnt_q <= 2'd0;
-            late_skid_q[0]  <= '0;
-            late_skid_q[1]  <= '0;
+            bru_skid_valid_q <= 2'b00;
+            bru_skid_head_q  <= 1'b0;
         end
         else if (global_flush) begin
-            bru_skid_cnt_q  <= 2'd0;
-            late_skid_cnt_q <= 2'd0;
+            bru_skid_valid_q <= 2'b00;
+            bru_skid_head_q  <= 1'b0;
         end
         else begin
-            // BRU skid update (depth 2 compacting FIFO)
-            if (bru_e0_keep && bru_e1_keep) begin
-                bru_skid_cnt_q <= 2'd2;
-            end
-            else if (bru_e0_keep && bru_push_new) begin
-                bru_skid_q[1]  <= bru_in_entry;
-                bru_skid_cnt_q <= 2'd2;
-            end
-            else if (bru_e0_keep) begin
-                bru_skid_cnt_q <= 2'd1;
-            end
-            else if (bru_e1_keep && bru_push_new) begin
-                bru_skid_q[0]  <= bru_skid_q[1];
-                bru_skid_q[1]  <= bru_in_entry;
-                bru_skid_cnt_q <= 2'd2;
+            if (bru_e0_keep) begin
+                bru_skid_valid_q[bru_skid_head_q] <= 1'b1;
+                bru_skid_valid_q[bru_skid_other]  <= bru_e1_keep || bru_push_new;
             end
             else if (bru_e1_keep) begin
-                bru_skid_q[0]  <= bru_skid_q[1];
-                bru_skid_cnt_q <= 2'd1;
+                bru_skid_head_q                   <= bru_skid_other;
+                bru_skid_valid_q[bru_skid_other]  <= 1'b1;
+                bru_skid_valid_q[bru_skid_head_q] <= bru_push_new;
             end
             else if (bru_push_new) begin
-                bru_skid_q[0]  <= bru_in_entry;
-                bru_skid_cnt_q <= 2'd1;
+                bru_skid_valid_q[bru_skid_head_q] <= 1'b1;
+                bru_skid_valid_q[bru_skid_other]  <= 1'b0;
             end
             else begin
-                bru_skid_cnt_q <= 2'd0;
-            end
-
-            // Late-ALU skid update
-            if (P_ENABLE_LATE_ALU) begin
-                if (late_e0_keep && late_e1_keep) begin
-                    late_skid_cnt_q <= 2'd2;
-                end
-                else if (late_e0_keep && late_push_new) begin
-                    late_skid_q[1]  <= late_alu_o_wb;
-                    late_skid_cnt_q <= 2'd2;
-                end
-                else if (late_e0_keep) begin
-                    late_skid_cnt_q <= 2'd1;
-                end
-                else if (late_e1_keep && late_push_new) begin
-                    late_skid_q[0]  <= late_skid_q[1];
-                    late_skid_q[1]  <= late_alu_o_wb;
-                    late_skid_cnt_q <= 2'd2;
-                end
-                else if (late_e1_keep) begin
-                    late_skid_q[0]  <= late_skid_q[1];
-                    late_skid_cnt_q <= 2'd1;
-                end
-                else if (late_push_new) begin
-                    late_skid_q[0]  <= late_alu_o_wb;
-                    late_skid_cnt_q <= 2'd1;
-                end
-                else begin
-                    late_skid_cnt_q <= 2'd0;
-                end
-            end
-            else begin
-                late_skid_cnt_q <= 2'd0;
+                bru_skid_valid_q <= 2'b00;
             end
         end
     end
 
-    // ALU0 / ALU1 WB ports (direct from EX1, or accepting steered slow_arb when idle and P_ENABLE_SLOW_WB==0)
+    generate
+        if (P_ENABLE_LATE_ALU) begin : g_late_skid_ff
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    late_skid_cnt_q <= 2'd0;
+                    late_skid_q[0]  <= '0;
+                    late_skid_q[1]  <= '0;
+                end
+                else if (global_flush) begin
+                    late_skid_cnt_q <= 2'd0;
+                end
+                else begin
+                    if (late_e0_keep && late_e1_keep) begin
+                        late_skid_cnt_q <= 2'd2;
+                    end
+                    else if (late_e0_keep && late_push_new) begin
+                        late_skid_q[1]  <= late_alu_o_wb;
+                        late_skid_cnt_q <= 2'd2;
+                    end
+                    else if (late_e0_keep) begin
+                        late_skid_cnt_q <= 2'd1;
+                    end
+                    else if (late_e1_keep && late_push_new) begin
+                        late_skid_q[0]  <= late_skid_q[1];
+                        late_skid_q[1]  <= late_alu_o_wb;
+                        late_skid_cnt_q <= 2'd2;
+                    end
+                    else if (late_e1_keep) begin
+                        late_skid_q[0]  <= late_skid_q[1];
+                        late_skid_cnt_q <= 2'd1;
+                    end
+                    else if (late_push_new) begin
+                        late_skid_q[0]  <= late_alu_o_wb;
+                        late_skid_cnt_q <= 2'd1;
+                    end
+                    else begin
+                        late_skid_cnt_q <= 2'd0;
+                    end
+                end
+            end
+        end
+        else begin : g_no_late_skid_ff
+            assign late_skid_cnt_q = 2'd0;
+            assign late_skid_q[0]  = '0;
+            assign late_skid_q[1]  = '0;
+        end
+    endgenerate
+
+    // ALU0 / ALU1 WB ports (EX1 ALU never raises exceptions, so exc_cause/tval pass slow_arb directly)
     assign wb_i_wb_alu0_valid     = ex1_o_ex1_wb0.valid || ((!P_ENABLE_SLOW_WB) && slow_steer_alu0 && slow_arb_valid);
     assign wb_i_wb_alu0_tag       = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.tag       : slow_arb_tag;
     assign wb_i_wb_alu0_rd        = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.rd        : slow_arb_rd;
     assign wb_i_wb_alu0_rd_we     = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.rd_we     : slow_arb_rd_we;
-    assign wb_i_wb_alu0_data      = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.data      : slow_arb_data;
-    assign wb_i_wb_alu0_exc_valid = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.exc_valid : slow_arb_exc_valid;
-    assign wb_i_wb_alu0_exc_cause = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.exc_cause : slow_arb_exc_cause;
-    assign wb_i_wb_alu0_tval      = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.tval      : slow_arb_tval;
+    assign wb_i_wb_alu0_data      = P_ENABLE_SLOW_WB ? ex1_o_ex1_wb0.data : wk_data_bus[0];
+    assign wb_i_wb_alu0_exc_valid = (!P_ENABLE_SLOW_WB) && slow_steer_alu0 && slow_arb_valid && slow_arb_exc_valid;
+    assign wb_i_wb_alu0_exc_cause = slow_arb_exc_cause;
+    assign wb_i_wb_alu0_tval      = slow_arb_tval;
 
     assign wb_i_wb_alu1_valid     = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid || ((!P_ENABLE_SLOW_WB) && slow_steer_alu1 && slow_arb_valid)) : 1'b0;
     assign wb_i_wb_alu1_tag       = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.tag       : slow_arb_tag)       : {p_tag_w{1'b0}};
     assign wb_i_wb_alu1_rd        = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.rd        : slow_arb_rd)        : 5'd0;
     assign wb_i_wb_alu1_rd_we     = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.rd_we     : slow_arb_rd_we)     : 1'b0;
-    assign wb_i_wb_alu1_data      = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.data      : slow_arb_data)      : {P_XLEN{1'b0}};
-    assign wb_i_wb_alu1_exc_valid = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.exc_valid : slow_arb_exc_valid) : 1'b0;
-    assign wb_i_wb_alu1_exc_cause = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.exc_cause : slow_arb_exc_cause) : 4'd0;
-    assign wb_i_wb_alu1_tval      = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.tval      : slow_arb_tval)      : {P_XLEN{1'b0}};
+    assign wb_i_wb_alu1_data      = (P_NUM_ALU >= 2) ? (P_ENABLE_SLOW_WB ? ex1_o_ex1_wb1.data : wk_data_bus[p_num_wakeup-1]) : {P_XLEN{1'b0}};
+    assign wb_i_wb_alu1_exc_valid = (P_NUM_ALU >= 2) ? ((!P_ENABLE_SLOW_WB) && slow_steer_alu1 && slow_arb_valid && slow_arb_exc_valid) : 1'b0;
+    assign wb_i_wb_alu1_exc_cause = (P_NUM_ALU >= 2) ? slow_arb_exc_cause : 4'd0;
+    assign wb_i_wb_alu1_tval      = (P_NUM_ALU >= 2) ? slow_arb_tval      : {P_XLEN{1'b0}};
 
     // MEM0 / MEM1 WB ports (with AGU misaligned exception injection when MEM2 port idle)
     logic [p_tag_w-1:0] mem0_raw_tag;
@@ -4023,7 +4263,7 @@ module p8_core_top #(
     assign mem0_raw_tag       = mem_o_wb0_valid ? mem_o_wb0_tag       : ex1_o_agu0_tag;
     assign mem0_raw_rd        = mem_o_wb0_valid ? mem_o_wb0_rd        : 5'd0;
     assign mem0_raw_rd_we     = mem_o_wb0_valid ? mem_o_wb0_rd_we     : 1'b0;
-    assign mem0_raw_data      = mem_o_wb0_valid ? mem_o_wb0_data      : {P_XLEN{1'b0}};
+    assign mem0_raw_data      = mem_o_wb0_data;
     assign mem0_raw_exc_valid = mem_o_wb0_valid ? mem_o_wb0_exc_valid : ex1_o_agu0_exc_valid;
     assign mem0_raw_exc_cause = mem_o_wb0_valid ? mem_o_wb0_exc_cause : ex1_o_agu0_exc_cause;
     assign mem0_raw_tval      = mem_o_wb0_valid ? mem_o_wb0_tval      : ex1_o_agu0_va;
@@ -4130,85 +4370,79 @@ module p8_core_top #(
     endgenerate
 
     // Slow WB port arbiter: Async MEM (MSHR/MMIO) > Late > BRU > CSR/SYS > MUL/DIV > AMO
+    // Only CSR/SYS and AMO (both fault & exec use amo_ctrl_va_q) ever produce non-zero tval.
+    assign slow_arb_tval = csrsys_o_wb.valid ? csrsys_o_wb.tval : amo_ctrl_va_q;
+
+    logic [P_XLEN-1:0] bru_wb_req_data64;
+    logic [P_XLEN-1:0] slow_data_lo;
+    logic [P_XLEN-1:0] slow_data_hi;
+
+    assign bru_wb_req_data64 = {{(P_XLEN - p_pc_comp_w - 1){bru_wb_req_pkt.data_hi[p_pc_comp_w-1]}}, bru_wb_req_pkt.data_hi, 1'b0};
+    assign slow_data_lo      = csrsys_o_wb.valid     ? csrsys_o_wb.data     :
+                               muldiv_o_wb_pkt.valid ? muldiv_o_wb_pkt.data :
+                                                       amo_o_wb_pkt.data;
+    assign slow_data_hi      = (P_ENABLE_LATE_ALU && late_wb_req_valid) ? late_wb_req_pkt.data :
+                               bru_wb_req_valid                         ? bru_wb_req_data64    :
+                                                                          slow_data_lo;
+    assign slow_arb_data     = async_eff_valid ? async_eff_data : slow_data_hi;
+
     always_comb begin
         slow_arb_valid     = 1'b0;
         slow_arb_tag       = {p_tag_w{1'b0}};
         slow_arb_rd        = 5'd0;
         slow_arb_rd_we     = 1'b0;
-        slow_arb_data      = {P_XLEN{1'b0}};
         slow_arb_exc_valid = 1'b0;
         slow_arb_exc_cause = 4'd0;
-        slow_arb_tval      = {P_XLEN{1'b0}};
 
         if (async_eff_valid) begin
             slow_arb_valid     = 1'b1;
             slow_arb_tag       = async_eff_tag;
             slow_arb_rd        = async_eff_rd;
             slow_arb_rd_we     = async_eff_rd_we;
-            slow_arb_data      = async_eff_data;
             slow_arb_exc_valid = async_eff_exc_valid;
             slow_arb_exc_cause = async_eff_exc_cause;
-            slow_arb_tval      = {P_XLEN{1'b0}};
         end
-        else if (late_wb_req_valid) begin
+        else if (P_ENABLE_LATE_ALU && late_wb_req_valid) begin
             slow_arb_valid     = 1'b1;
             slow_arb_tag       = late_wb_req_pkt.tag;
             slow_arb_rd        = late_wb_req_pkt.rd;
             slow_arb_rd_we     = late_wb_req_pkt.rd_we;
-            slow_arb_data      = late_wb_req_pkt.data;
             slow_arb_exc_valid = late_wb_req_pkt.exc_valid;
             slow_arb_exc_cause = late_wb_req_pkt.exc_cause;
-            slow_arb_tval      = late_wb_req_pkt.tval;
         end
         else if (bru_wb_req_valid) begin
             slow_arb_valid     = 1'b1;
             slow_arb_tag       = bru_wb_req_pkt.tag;
             slow_arb_rd        = bru_wb_req_pkt.rd;
             slow_arb_rd_we     = 1'b1;
-            slow_arb_data      = bru_wb_req_pkt.data;
-            slow_arb_exc_valid = 1'b0;
-            slow_arb_exc_cause = 4'd0;
-            slow_arb_tval      = {P_XLEN{1'b0}};
         end
         else if (csrsys_o_wb.valid) begin
             slow_arb_valid     = 1'b1;
             slow_arb_tag       = csrsys_o_wb.tag;
             slow_arb_rd        = csrsys_o_wb.rd;
             slow_arb_rd_we     = csrsys_o_wb.rd_we;
-            slow_arb_data      = csrsys_o_wb.data;
             slow_arb_exc_valid = csrsys_o_wb.exc_valid;
             slow_arb_exc_cause = csrsys_o_wb.exc_cause;
-            slow_arb_tval      = csrsys_o_wb.tval;
         end
         else if (muldiv_o_wb_pkt.valid) begin
             slow_arb_valid     = 1'b1;
             slow_arb_tag       = muldiv_o_wb_pkt.tag;
             slow_arb_rd        = muldiv_o_wb_pkt.rd;
             slow_arb_rd_we     = muldiv_o_wb_pkt.rd_we;
-            slow_arb_data      = muldiv_o_wb_pkt.data;
-            slow_arb_exc_valid = muldiv_o_wb_pkt.exc_valid;
-            slow_arb_exc_cause = muldiv_o_wb_pkt.exc_cause;
-            slow_arb_tval      = muldiv_o_wb_pkt.tval;
         end
         else if (amo_fault_wb_valid) begin
             slow_arb_valid     = 1'b1;
             slow_arb_tag       = amo_ctrl_tag_q;
-            slow_arb_rd        = 5'd0;
-            slow_arb_rd_we     = 1'b0;
-            slow_arb_data      = {P_XLEN{1'b0}};
             slow_arb_exc_valid = 1'b1;
             slow_arb_exc_cause = amo_ctrl_fault_cause_q;
-            slow_arb_tval      = amo_ctrl_va_q;
         end
         else if (amo_o_wb_pkt.valid) begin
             slow_arb_valid     = 1'b1;
             slow_arb_tag       = amo_o_wb_pkt.tag;
             slow_arb_rd        = amo_o_wb_pkt.rd;
             slow_arb_rd_we     = amo_o_wb_pkt.rd_we;
-            slow_arb_data      = amo_o_wb_pkt.data;
             slow_arb_exc_valid = amo_o_wb_pkt.exc_valid;
             slow_arb_exc_cause = amo_o_wb_pkt.exc_cause;
-            slow_arb_tval      = amo_o_wb_pkt.tval;
         end
     end
 
@@ -4237,7 +4471,7 @@ module p8_core_top #(
             assign wb_i_wb_mem0_tag       = mem0_raw_valid ? mem0_raw_tag       : slow_arb_tag;
             assign wb_i_wb_mem0_rd        = mem0_raw_valid ? mem0_raw_rd        : slow_arb_rd;
             assign wb_i_wb_mem0_rd_we     = mem0_raw_valid ? mem0_raw_rd_we     : slow_arb_rd_we;
-            assign wb_i_wb_mem0_data      = mem0_raw_valid ? mem0_raw_data      : slow_arb_data;
+            assign wb_i_wb_mem0_data      = wk_data_bus[1];
             assign wb_i_wb_mem0_exc_valid = mem0_raw_valid ? mem0_raw_exc_valid : slow_arb_exc_valid;
             assign wb_i_wb_mem0_exc_cause = mem0_raw_valid ? mem0_raw_exc_cause : slow_arb_exc_cause;
             assign wb_i_wb_mem0_tval      = mem0_raw_valid ? mem0_raw_tval      : slow_arb_tval;
@@ -5059,6 +5293,7 @@ module p8_core_top #(
         .P_NUM_BANKS  ((P_NUM_MEM >= 2) ? 4 : 1),
         .P_NUM_MEM    (P_NUM_MEM),
         .P_SBUF_DEPTH (4),
+        .P_WAITER_DEPTH (2),
         .P_PA_W      (P_PA_W),
         .P_XLEN      (P_XLEN),
         .P_TAG_W     (p_tag_w),

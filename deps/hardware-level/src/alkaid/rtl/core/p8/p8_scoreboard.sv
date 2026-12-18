@@ -177,9 +177,9 @@ module p8_scoreboard #(
         wr_hit0 = 31'd0;
         wr_hit1 = 31'd0;
         wr_hit2 = 31'd0;
-        if (wr0_en && (wr0_rd != p_reg_zero))      wr_hit0[wr0_rd]      = 1'b1;
-        if (wr1_en && (i_alloc_rd1 != p_reg_zero)) wr_hit1[i_alloc_rd1] = 1'b1;
-        if (wr2_en && (i_alloc_rd2 != p_reg_zero)) wr_hit2[i_alloc_rd2] = 1'b1;
+        if (wr0_en) wr_hit0[wr0_rd]      = 1'b1;
+        if (wr1_en) wr_hit1[i_alloc_rd1] = 1'b1;
+        if (wr2_en) wr_hit2[i_alloc_rd2] = 1'b1;
     end
 
     generate

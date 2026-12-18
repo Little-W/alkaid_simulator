@@ -301,7 +301,6 @@ module p8_commit_wb #(
     logic [P_ROB_DEPTH-1:0]  rob_rd_we_q;
     logic [P_ROB_DEPTH-1:0]  rob_is_store_q;
     logic [P_ROB_DEPTH-1:0]  rob_is_serial_q;
-    logic [P_ROB_DEPTH-1:0]  rob_exc_valid_q;
     logic [4:0]              rob_rd_q       [0:P_ROB_DEPTH-1];
     logic [p_lvt_w-1:0]      rob_data_lvt_q [0:P_ROB_DEPTH-1];
     logic [1:0]              pc_lvt_q       [0:P_ROB_DEPTH-1];
@@ -357,7 +356,8 @@ module p8_commit_wb #(
 
     logic                    trap_valid_q;
     logic [P_XLEN-1:0]       trap_pc_q;
-    logic [P_XLEN-1:0]       trap_cause_q;
+    logic                    trap_cause_irq_q;
+    logic [P_CAUSE_W-1:0]    trap_cause_code_q;
     logic [P_XLEN-1:0]       trap_tval_q;
     logic                    trap_is_rvc_q;
     logic                    full_flush_q;
@@ -402,15 +402,15 @@ module p8_commit_wb #(
 
     assign h0_valid     = rob_valid_q[head_q];
     assign h0_done      = rob_done_q[head_q];
-    assign h0_exc_valid = rob_exc_valid_q[head_q];
+    assign h0_exc_valid = exc_sc_valid_q && (exc_sc_tag_q == head_q);
 
     assign h1_valid     = rob_valid_q[head_p1];
     assign h1_done      = rob_done_q[head_p1];
-    assign h1_exc_valid = rob_exc_valid_q[head_p1];
+    assign h1_exc_valid = exc_sc_valid_q && (exc_sc_tag_q == head_p1);
 
-    assign h2_valid     = p_has_c2 ? rob_valid_q[head_p2]     : 1'b0;
-    assign h2_done      = p_has_c2 ? rob_done_q[head_p2]      : 1'b0;
-    assign h2_exc_valid = p_has_c2 ? rob_exc_valid_q[head_p2] : 1'b0;
+    assign h2_valid     = p_has_c2 ? rob_valid_q[head_p2] : 1'b0;
+    assign h2_done      = p_has_c2 ? rob_done_q[head_p2]  : 1'b0;
+    assign h2_exc_valid = p_has_c2 && exc_sc_valid_q && (exc_sc_tag_q == head_p2);
 
     // Shared 3-port metadata read addresses (commit vs sequential branch recovery)
     logic [P_TAG_W-1:0] meta_rptr0;
@@ -458,8 +458,8 @@ module p8_commit_wb #(
     logic trap_fire;
     logic br_rollback_fire;
 
-    assign trap_exc_fire    = !br_recov_busy_w && h0_valid && h0_done && h0_exc_valid;
-    assign trap_irq_fire    = !br_recov_busy_w && h0_valid && h0_done && !h0_exc_valid && !h0_is_serial && i_irq_valid && !i_irq_hold;
+    assign trap_exc_fire    = !br_recov_busy_w && h0_done && h0_exc_valid;
+    assign trap_irq_fire    = !br_recov_busy_w && h0_done && !h0_exc_valid && !h0_is_serial && i_irq_valid && !i_irq_hold;
     assign trap_fire        = trap_exc_fire || trap_irq_fire;
     assign br_rollback_fire = i_br_mispred && !trap_fire;
 
@@ -475,10 +475,10 @@ module p8_commit_wb #(
     logic       retire2_fire;
     logic [1:0] retire_cnt_c;
 
-    assign retire0_fire = !trap_fire && !br_rollback_fire && !br_recov_busy_w && h0_valid && h0_done;
+    assign retire0_fire = !trap_fire && !br_rollback_fire && !br_recov_busy_w && h0_done;
     assign retire1_fire = retire0_fire && !i_sys_flush && !h0_is_serial
-                       && h1_valid && h1_done && !h1_exc_valid && !h1_is_serial;
-    assign retire2_fire = p_has_c2 && retire1_fire && h2_valid && h2_done && !h2_exc_valid && !h2_is_serial
+                       && h1_done && !h1_exc_valid && !h1_is_serial;
+    assign retire2_fire = p_has_c2 && retire1_fire && h2_done && !h2_exc_valid && !h2_is_serial
                        && !(p_compact_gpr_2w && h0_writes_gpr && h1_writes_gpr && h2_writes_gpr);
 
     // 2-write-port GPR compaction selectors (when p_compact_gpr_2w = 1)
@@ -640,7 +640,7 @@ module p8_commit_wb #(
             end
 
             logic [1:0] h0_pc_sel;
-            assign h0_pc_sel = pc_lvt_q[head_q];
+            assign h0_pc_sel = pc_lvt_q[meta_rptr0];
             always_comb begin
                 case (h0_pc_sel)
                     2'd0:    h0_pc = pc_mem0[head_q];
@@ -971,12 +971,12 @@ module p8_commit_wb #(
                 assign o_rob_rdata3 = data_rp_val[p_id_base + 3];
                 assign o_rob_rdata4 = data_rp_val[p_id_base + 4];
                 assign o_rob_rdata5 = data_rp_val[p_id_base + 5];
-                assign o_rob_rdone0 = rob_valid_q[i_rob_rtag0] && rob_done_q[i_rob_rtag0];
-                assign o_rob_rdone1 = rob_valid_q[i_rob_rtag1] && rob_done_q[i_rob_rtag1];
-                assign o_rob_rdone2 = rob_valid_q[i_rob_rtag2] && rob_done_q[i_rob_rtag2];
-                assign o_rob_rdone3 = rob_valid_q[i_rob_rtag3] && rob_done_q[i_rob_rtag3];
-                assign o_rob_rdone4 = rob_valid_q[i_rob_rtag4] && rob_done_q[i_rob_rtag4];
-                assign o_rob_rdone5 = rob_valid_q[i_rob_rtag5] && rob_done_q[i_rob_rtag5];
+                assign o_rob_rdone0 = rob_done_q[i_rob_rtag0];
+                assign o_rob_rdone1 = rob_done_q[i_rob_rtag1];
+                assign o_rob_rdone2 = rob_done_q[i_rob_rtag2];
+                assign o_rob_rdone3 = rob_done_q[i_rob_rtag3];
+                assign o_rob_rdone4 = rob_done_q[i_rob_rtag4];
+                assign o_rob_rdone5 = rob_done_q[i_rob_rtag5];
             end
             else begin : g_id_out_2w
                 assign o_rob_rdata0 = data_rp_val[2];
@@ -985,10 +985,10 @@ module p8_commit_wb #(
                 assign o_rob_rdata3 = data_rp_val[5];
                 assign o_rob_rdata4 = '0;
                 assign o_rob_rdata5 = '0;
-                assign o_rob_rdone0 = rob_valid_q[i_rob_rtag0] && rob_done_q[i_rob_rtag0];
-                assign o_rob_rdone1 = rob_valid_q[i_rob_rtag1] && rob_done_q[i_rob_rtag1];
-                assign o_rob_rdone2 = rob_valid_q[i_rob_rtag2] && rob_done_q[i_rob_rtag2];
-                assign o_rob_rdone3 = rob_valid_q[i_rob_rtag3] && rob_done_q[i_rob_rtag3];
+                assign o_rob_rdone0 = rob_done_q[i_rob_rtag0];
+                assign o_rob_rdone1 = rob_done_q[i_rob_rtag1];
+                assign o_rob_rdone2 = rob_done_q[i_rob_rtag2];
+                assign o_rob_rdone3 = rob_done_q[i_rob_rtag3];
                 assign o_rob_rdone4 = 1'b0;
                 assign o_rob_rdone5 = 1'b0;
             end
@@ -1012,21 +1012,28 @@ module p8_commit_wb #(
         end
     endgenerate
 
-    assign o_rob_id_rdone0 = rob_valid_q[i_rob_done_rtag0] && rob_done_q[i_rob_done_rtag0];
-    assign o_rob_id_rdone1 = rob_valid_q[i_rob_done_rtag1] && rob_done_q[i_rob_done_rtag1];
-    assign o_rob_id_rdone2 = rob_valid_q[i_rob_done_rtag2] && rob_done_q[i_rob_done_rtag2];
-    assign o_rob_id_rdone3 = rob_valid_q[i_rob_done_rtag3] && rob_done_q[i_rob_done_rtag3];
-    assign o_rob_id_rdone4 = p_has_c2 && rob_valid_q[i_rob_done_rtag4] && rob_done_q[i_rob_done_rtag4];
-    assign o_rob_id_rdone5 = p_has_c2 && rob_valid_q[i_rob_done_rtag5] && rob_done_q[i_rob_done_rtag5];
+    assign o_rob_id_rdone0 = rob_done_q[i_rob_done_rtag0];
+    assign o_rob_id_rdone1 = rob_done_q[i_rob_done_rtag1];
+    assign o_rob_id_rdone2 = rob_done_q[i_rob_done_rtag2];
+    assign o_rob_id_rdone3 = rob_done_q[i_rob_done_rtag3];
+    assign o_rob_id_rdone4 = p_has_c2 && rob_done_q[i_rob_done_rtag4];
+    assign o_rob_id_rdone5 = p_has_c2 && rob_done_q[i_rob_done_rtag5];
 
     // ========================================================================
     // Single Oldest-Exception Sidecar Update Logic (Zero-IPC-Loss)
-    // Factored select code + clock-enable on exc_sc_{tag,cause,tval}_q avoids
-    // cascaded 64-bit priority muxes.
+    // Clean 2-stage WB vs Alloc mux avoids 8:1 MUXF8 bloat on 64-bit tval.
     // ========================================================================
     logic                 sc_nxt_valid;
     logic                 sc_upd;
-    logic [2:0]           sc_sel;
+    logic                 sc_use_wb;
+    logic [2:0]           sc_wb_sel;
+    logic [1:0]           sc_al_sel;
+    logic [P_TAG_W-1:0]   sc_wb_tag;
+    logic [P_CAUSE_W-1:0] sc_wb_cause;
+    logic [P_XLEN-1:0]    sc_wb_tval;
+    logic [P_TAG_W-1:0]   sc_al_tag;
+    logic [P_CAUSE_W-1:0] sc_al_cause;
+    logic [P_XLEN-1:0]    sc_al_tval;
     logic [P_TAG_W-1:0]   sc_upd_tag;
     logic [P_CAUSE_W-1:0] sc_upd_cause;
     logic [P_XLEN-1:0]    sc_upd_tval;
@@ -1034,103 +1041,77 @@ module p8_commit_wb #(
     always_comb begin
         logic [P_TAG_W-1:0] best_age;
         logic [P_TAG_W-1:0] cand_age;
-        logic               wb_is_retiring;
+        logic               cur_valid;
 
-        sc_nxt_valid   = exc_sc_valid_q && !(br_rollback_fire && entry_younger_than_br[exc_sc_tag_q]);
-        sc_upd         = 1'b0;
-        sc_sel         = 3'd0;
-        best_age       = exc_sc_tag_q - head_q;
-        cand_age       = {P_TAG_W{1'b0}};
-        wb_is_retiring = 1'b0;
+        best_age  = exc_sc_tag_q - head_q;
+        cur_valid = exc_sc_valid_q && !(br_rollback_fire && (best_age > br_age));
+        sc_nxt_valid = cur_valid;
+        sc_upd       = 1'b0;
+        sc_use_wb    = 1'b0;
+        sc_wb_sel    = 3'd0;
+        sc_al_sel    = 2'd0;
+        cand_age     = {P_TAG_W{1'b0}};
 
         if (trap_fire || i_sys_flush) begin
             sc_nxt_valid = 1'b0;
         end
         else begin
-            // Check active WB ports (0..p_num_wb_src-1)
             for (int k = 0; k < p_num_wb_src; k = k + 1) begin
-                wb_is_retiring = (retire0_fire && (wb_tag[k] == head_q))
-                              || (retire1_fire && (wb_tag[k] == head_p1))
-                              || (p_has_c2 && retire2_fire && (wb_tag[k] == head_p2));
-                if (wb_valid[k] && wb_exc_valid[k] && rob_valid_q[wb_tag[k]] &&
-                    !wb_is_retiring &&
-                    !(br_rollback_fire && entry_younger_than_br[wb_tag[k]])) begin
-                    cand_age = wb_tag[k] - head_q;
+                cand_age = wb_tag[k] - head_q;
+                if (wb_valid[k] && wb_exc_valid[k] && rob_valid_q[wb_tag[k]] && !rob_done_q[wb_tag[k]] &&
+                    !(br_rollback_fire && (cand_age > br_age))) begin
                     if (!sc_nxt_valid || (cand_age < best_age)) begin
                         sc_nxt_valid = 1'b1;
                         sc_upd       = 1'b1;
-                        sc_sel       = 3'(k);
+                        sc_use_wb    = 1'b1;
+                        sc_wb_sel    = 3'(k);
                         best_age     = cand_age;
                     end
                 end
             end
 
-            // Check active alloc ports (strictly younger than any existing/WB entry)
             if (!sc_nxt_valid) begin
                 if (alloc0_fire && i_alloc0_exc_valid && !(P_ENABLE_ZMV && i_alloc_done0)) begin
                     sc_nxt_valid = 1'b1;
                     sc_upd       = 1'b1;
-                    sc_sel       = 3'd5;
+                    sc_al_sel    = 2'd0;
                 end
                 else if (alloc1_fire && i_alloc1_exc_valid && !(P_ENABLE_ZMV && i_alloc_done1)) begin
                     sc_nxt_valid = 1'b1;
                     sc_upd       = 1'b1;
-                    sc_sel       = 3'd6;
+                    sc_al_sel    = 2'd1;
                 end
                 else if (p_has_c2 && alloc2_fire && i_alloc2_exc_valid && !(P_ENABLE_ZMV && i_alloc_done2)) begin
                     sc_nxt_valid = 1'b1;
                     sc_upd       = 1'b1;
-                    sc_sel       = 3'd7;
+                    sc_al_sel    = 2'd2;
                 end
             end
         end
-
-        sc_upd_tag   = wb_tag[0];
-        sc_upd_cause = wb_exc_cause[0];
-        sc_upd_tval  = wb_tval[0];
-        case (sc_sel)
-            3'd0: begin
-                sc_upd_tag   = wb_tag[0];
-                sc_upd_cause = wb_exc_cause[0];
-                sc_upd_tval  = wb_tval[0];
-            end
-            3'd1: begin
-                sc_upd_tag   = wb_tag[1];
-                sc_upd_cause = wb_exc_cause[1];
-                sc_upd_tval  = wb_tval[1];
-            end
-            3'd2: begin
-                sc_upd_tag   = P_ENABLE_SLOW_WB ? i_wb_alu0_tag       : (P_ENABLE_MEM1_WB ? i_wb_mem1_tag       : i_wb_alu1_tag);
-                sc_upd_cause = P_ENABLE_SLOW_WB ? i_wb_alu0_exc_cause : (P_ENABLE_MEM1_WB ? i_wb_mem1_exc_cause : i_wb_alu1_exc_cause);
-                sc_upd_tval  = P_ENABLE_SLOW_WB ? i_wb_alu0_tval      : (P_ENABLE_MEM1_WB ? i_wb_mem1_tval      : i_wb_alu1_tval);
-            end
-            3'd3: begin
-                sc_upd_tag   = P_ENABLE_MEM1_WB ? i_wb_mem1_tag       : i_wb_alu1_tag;
-                sc_upd_cause = P_ENABLE_MEM1_WB ? i_wb_mem1_exc_cause : i_wb_alu1_exc_cause;
-                sc_upd_tval  = P_ENABLE_MEM1_WB ? i_wb_mem1_tval      : i_wb_alu1_tval;
-            end
-            3'd4: begin
-                sc_upd_tag   = i_wb_alu1_tag;
-                sc_upd_cause = i_wb_alu1_exc_cause;
-                sc_upd_tval  = i_wb_alu1_tval;
-            end
-            3'd5: begin
-                sc_upd_tag   = tail_q;
-                sc_upd_cause = i_alloc0_exc_cause;
-                sc_upd_tval  = i_alloc0_tval;
-            end
-            3'd6: begin
-                sc_upd_tag   = tail_p1;
-                sc_upd_cause = i_alloc1_exc_cause;
-                sc_upd_tval  = i_alloc1_tval;
-            end
-            default: begin
-                sc_upd_tag   = tail_p2;
-                sc_upd_cause = i_alloc2_exc_cause;
-                sc_upd_tval  = i_alloc2_tval;
-            end
-        endcase
     end
+
+    always_comb begin
+        sc_wb_tag   = wb_tag[0];
+        sc_wb_cause = wb_exc_cause[0];
+        sc_wb_tval  = wb_tval[0];
+        for (int k = 1; k < p_num_wb_src; k = k + 1) begin
+            if (sc_wb_sel == 3'(k)) begin
+                sc_wb_tag   = wb_tag[k];
+                sc_wb_cause = wb_exc_cause[k];
+                sc_wb_tval  = wb_tval[k];
+            end
+        end
+    end
+
+    logic [P_XLEN-1:0] sc_al01_tval;
+    assign sc_al_tag    = (p_has_c2 && sc_al_sel[1]) ? tail_p2            : (sc_al_sel[0] ? tail_p1            : tail_q);
+    assign sc_al_cause  = (p_has_c2 && sc_al_sel[1]) ? i_alloc2_exc_cause : (sc_al_sel[0] ? i_alloc1_exc_cause : i_alloc0_exc_cause);
+    assign sc_al01_tval = sc_al_sel[0] ? i_alloc1_tval : i_alloc0_tval;
+    assign sc_al_tval   = (p_has_c2 && sc_al_sel[1]) ? i_alloc2_tval : sc_al01_tval;
+
+    assign sc_upd_tag   = sc_use_wb ? sc_wb_tag   : sc_al_tag;
+    assign sc_upd_cause = sc_use_wb ? sc_wb_cause : sc_al_cause;
+    assign sc_upd_tval  = sc_use_wb ? sc_wb_tval  : ((p_has_c2 && sc_al_sel[1]) ? i_alloc2_tval : sc_al01_tval);
 
     // ========================================================================
     // Next Pointer & Count Calculation
@@ -1175,7 +1156,33 @@ module p8_commit_wb #(
 
     // ========================================================================
     // Per-Entry ROB Control, Small Metadata & LVT Updates
+    // Shared rotated one-hot masks for tail_q/tail_p1/tail_p2 & head_q/p1/p2
+    // eliminate 4 redundant 5-to-32 decoders.
     // ========================================================================
+    logic                         wb_bru_done_we;
+    logic [P_ROB_DEPTH-1:0]       tail_oh0;
+    logic [P_ROB_DEPTH-1:0]       tail_oh1;
+    logic [P_ROB_DEPTH-1:0]       tail_oh2;
+    logic [P_ROB_DEPTH-1:0]       head_oh0;
+    logic [P_ROB_DEPTH-1:0]       head_oh1;
+    logic [P_ROB_DEPTH-1:0]       head_oh2;
+    logic                         alloc0_init_done;
+    logic                         alloc1_init_done;
+    logic                         alloc2_init_done;
+    logic                         rob_flush_all;
+
+    assign wb_bru_done_we   = i_wb_bru_done_valid && rob_valid_q[i_wb_bru_done_tag];
+    assign tail_oh0         = ({{(P_ROB_DEPTH-1){1'b0}}, 1'b1} << tail_q);
+    assign tail_oh1         = {tail_oh0[P_ROB_DEPTH-2:0], tail_oh0[P_ROB_DEPTH-1]};
+    assign tail_oh2         = {tail_oh0[P_ROB_DEPTH-3:0], tail_oh0[P_ROB_DEPTH-1:P_ROB_DEPTH-2]};
+    assign head_oh0         = ({{(P_ROB_DEPTH-1){1'b0}}, 1'b1} << head_q);
+    assign head_oh1         = {head_oh0[P_ROB_DEPTH-2:0], head_oh0[P_ROB_DEPTH-1]};
+    assign head_oh2         = {head_oh0[P_ROB_DEPTH-3:0], head_oh0[P_ROB_DEPTH-1:P_ROB_DEPTH-2]};
+    assign alloc0_init_done = i_alloc0_exc_valid || (P_ENABLE_ZMV && i_alloc_done0);
+    assign alloc1_init_done = i_alloc1_exc_valid || (P_ENABLE_ZMV && i_alloc_done1);
+    assign alloc2_init_done = i_alloc2_exc_valid || (P_ENABLE_ZMV && i_alloc_done2);
+    assign rob_flush_all    = trap_fire || i_sys_flush;
+
     generate
         for (g_idx = 0; g_idx < P_ROB_DEPTH; g_idx = g_idx + 1) begin : g_rob_entry
             localparam logic [P_TAG_W-1:0] p_idx_tag = g_idx[P_TAG_W-1:0];
@@ -1183,68 +1190,42 @@ module p8_commit_wb #(
             logic                     alloc_hit0;
             logic                     alloc_hit1;
             logic                     alloc_hit2;
+            logic                     alloc_any_hit;
+            logic                     alloc_any_done;
             logic                     retire_hit;
+            logic                     clear_entry;
             logic [p_num_wb_src-1:0]  wb_hit;
             logic                     wb_any_hit;
-            logic                     wb_any_exc;
             logic                     wb_bru_done_hit;
 
-            assign alloc_hit0 = alloc0_fire && (tail_q  == p_idx_tag);
-            assign alloc_hit1 = alloc1_fire && (tail_p1 == p_idx_tag);
-            assign alloc_hit2 = p_has_c2 && alloc2_fire && (tail_p2 == p_idx_tag);
+            assign alloc_hit0     = alloc0_fire && tail_oh0[g_idx];
+            assign alloc_hit1     = alloc1_fire && tail_oh1[g_idx];
+            assign alloc_hit2     = p_has_c2 && alloc2_fire && tail_oh2[g_idx];
+            assign alloc_any_hit  = alloc_hit0 || alloc_hit1 || alloc_hit2;
+            assign alloc_any_done = (alloc_hit0 && alloc0_init_done)
+                                 || (alloc_hit1 && alloc1_init_done)
+                                 || (alloc_hit2 && alloc2_init_done);
 
-            assign retire_hit = (retire0_fire && (head_q  == p_idx_tag))
-                             || (retire1_fire && (head_p1 == p_idx_tag))
-                             || (p_has_c2 && retire2_fire && (head_p2 == p_idx_tag));
+            assign retire_hit     = (retire0_fire && head_oh0[g_idx])
+                                 || (retire1_fire && head_oh1[g_idx])
+                                 || (p_has_c2 && retire2_fire && head_oh2[g_idx]);
+            assign clear_entry    = rob_flush_all || (br_rollback_fire && entry_younger_than_br[g_idx]) || retire_hit;
 
             for (genvar gw = 0; gw < p_num_wb_src; gw = gw + 1) begin : g_wb_hit
-                assign wb_hit[gw] = wb_valid[gw] && (wb_tag[gw] == p_idx_tag);
+                assign wb_hit[gw] = wb_valid[gw] && rob_valid_q[wb_tag[gw]] && (wb_tag[gw] == p_idx_tag);
             end
             assign wb_any_hit      = (|wb_hit);
-            assign wb_any_exc      = (|(wb_hit & wb_exc_valid));
-            assign wb_bru_done_hit = i_wb_bru_done_valid && (i_wb_bru_done_tag == p_idx_tag);
+            assign wb_bru_done_hit = wb_bru_done_we && (i_wb_bru_done_tag == p_idx_tag);
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
-                    rob_valid_q[g_idx]     <= 1'b0;
-                    rob_done_q[g_idx]      <= 1'b0;
-                    rob_exc_valid_q[g_idx] <= 1'b0;
+                    rob_valid_q[g_idx] <= 1'b0;
+                    rob_done_q[g_idx]  <= 1'b0;
                 end
-                else if (trap_fire || i_sys_flush) begin
-                    rob_valid_q[g_idx]     <= 1'b0;
-                    rob_done_q[g_idx]      <= 1'b0;
-                    rob_exc_valid_q[g_idx] <= 1'b0;
-                end
-                else if (br_rollback_fire && entry_younger_than_br[g_idx]) begin
-                    rob_valid_q[g_idx]     <= 1'b0;
-                    rob_done_q[g_idx]      <= 1'b0;
-                    rob_exc_valid_q[g_idx] <= 1'b0;
-                end
-                else if (alloc_hit0) begin
-                    rob_valid_q[g_idx]     <= 1'b1;
-                    rob_done_q[g_idx]      <= i_alloc0_exc_valid || (P_ENABLE_ZMV && i_alloc_done0);
-                    rob_exc_valid_q[g_idx] <= i_alloc0_exc_valid && !(P_ENABLE_ZMV && i_alloc_done0);
-                end
-                else if (alloc_hit1) begin
-                    rob_valid_q[g_idx]     <= 1'b1;
-                    rob_done_q[g_idx]      <= i_alloc1_exc_valid || (P_ENABLE_ZMV && i_alloc_done1);
-                    rob_exc_valid_q[g_idx] <= i_alloc1_exc_valid && !(P_ENABLE_ZMV && i_alloc_done1);
-                end
-                else if (alloc_hit2) begin
-                    rob_valid_q[g_idx]     <= 1'b1;
-                    rob_done_q[g_idx]      <= i_alloc2_exc_valid || (P_ENABLE_ZMV && i_alloc_done2);
-                    rob_exc_valid_q[g_idx] <= i_alloc2_exc_valid && !(P_ENABLE_ZMV && i_alloc_done2);
-                end
-                else if (retire_hit) begin
-                    rob_valid_q[g_idx]     <= 1'b0;
-                    rob_done_q[g_idx]      <= 1'b0;
-                    rob_exc_valid_q[g_idx] <= 1'b0;
-                end
-                else if ((wb_any_hit || wb_bru_done_hit) && rob_valid_q[g_idx]) begin
-                    rob_done_q[g_idx] <= 1'b1;
-                    if (wb_any_exc) begin
-                        rob_exc_valid_q[g_idx] <= 1'b1;
-                    end
+                else begin
+                    rob_valid_q[g_idx] <= alloc_any_hit || (rob_valid_q[g_idx] && !clear_entry);
+                    rob_done_q[g_idx]  <= alloc_any_done
+                                       || (!clear_entry && !alloc_any_hit && (rob_done_q[g_idx] || wb_any_hit || wb_bru_done_hit));
                 end
             end
 
@@ -1341,11 +1322,9 @@ module p8_commit_wb #(
             end
             else begin : g_lvt_nozmv
                 always_ff @(posedge clk) begin
-                    if (rob_valid_q[g_idx]) begin
-                        for (int k = p_num_wb_src - 1; k >= 0; k = k - 1) begin
-                            if (wb_hit[k]) begin
-                                rob_data_lvt_q[g_idx] <= p_lvt_w'(k);
-                            end
+                    for (int k = p_num_wb_src - 1; k >= 0; k = k - 1) begin
+                        if (wb_hit[k]) begin
+                            rob_data_lvt_q[g_idx] <= p_lvt_w'(k);
                         end
                     end
                 end
@@ -1445,10 +1424,14 @@ module p8_commit_wb #(
 
         trap_pc_q         <= h0_pc;
         trap_is_rvc_q     <= h0_is_rvc;
-        trap_cause_q      <= trap_exc_fire ?
-                             {{(P_XLEN - P_CAUSE_W){1'b0}}, exc_sc_cause_q} :
-                             {1'b1, {(P_XLEN - 1 - P_CAUSE_W){1'b0}}, i_irq_cause};
-        trap_tval_q       <= trap_exc_fire ? exc_sc_tval_q : {P_XLEN{1'b0}};
+        trap_cause_irq_q  <= !trap_exc_fire;
+        trap_cause_code_q <= trap_exc_fire ? exc_sc_cause_q : i_irq_cause;
+        if (!trap_exc_fire) begin
+            trap_tval_q   <= {P_XLEN{1'b0}};
+        end
+        else begin
+            trap_tval_q   <= exc_sc_tval_q;
+        end
     end
 
     // Lane-2 commit output registers (only instantiated when P_COMMIT_W >= 3)
@@ -1546,7 +1529,7 @@ module p8_commit_wb #(
 
     assign o_trap_valid         = trap_valid_q;
     assign o_trap_pc            = trap_pc_q;
-    assign o_trap_cause         = trap_cause_q;
+    assign o_trap_cause         = {trap_cause_irq_q, {(P_XLEN - 1 - P_CAUSE_W){1'b0}}, trap_cause_code_q};
     assign o_trap_tval          = trap_tval_q;
     assign o_trap_is_rvc        = trap_is_rvc_q;
     assign o_full_flush         = full_flush_q;
