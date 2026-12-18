@@ -4,13 +4,14 @@
 // Module: p8_ex1_cluster
 // Description: EX1 Execution Cluster wrapper for the 8-stage, 3-wide A520
 //              pipeline. Instantiates P_NUM_ALU (default 2; parameterizable
-//              2 or 3) p8_ex1_alu units, 1 p8_ex1_bru paired with ALU0,
+//              1, 2, or 3) p8_ex1_alu units, 1 p8_ex1_bru paired with ALU0,
 //              1 dual p8_ex1_agu (AGU0/AGU1), and registers EX1 bypass/wakeup
 //              (o_ex1_wakeup0, o_ex1_wakeup1, optional o_ex1_wakeup2), WB
 //              completion, BRU redirect/BTB update, and AGU outputs.
 // ============================================================================
 module p8_ex1_cluster #(
     parameter int P_NUM_ALU       = p8_pkg::p_num_alu_def,
+    parameter int P_NUM_AGU       = p8_pkg::p_num_agu_def,
     parameter int P_XLEN          = p8_pkg::p_xlen,
     parameter int P_ENABLE_ZBA    = p8_pkg::p_enable_zba,
     parameter int P_ENABLE_ZBB    = p8_pkg::p_enable_zbb,
@@ -136,16 +137,6 @@ module p8_ex1_cluster #(
     logic [p_w-1:0] alu0_i_op_a;
     logic [p_w-1:0] alu0_i_op_b;
     logic [p_w-1:0] alu0_o_result;
-
-    // -------------------------------------------------------------------------
-    // Instance-boundary signals: u_alu1
-    // -------------------------------------------------------------------------
-    logic [3:0]     alu1_i_alu_op;
-    logic [4:0]     alu1_i_z_op;
-    logic           alu1_i_is_word_op;
-    logic [p_w-1:0] alu1_i_op_a;
-    logic [p_w-1:0] alu1_i_op_b;
-    logic [p_w-1:0] alu1_o_result;
 
     // -------------------------------------------------------------------------
     // Instance-boundary signals: u_bru
@@ -283,12 +274,6 @@ module p8_ex1_cluster #(
     assign alu0_i_op_a         = i_alu0_op_a;
     assign alu0_i_op_b         = i_alu0_op_b;
 
-    assign alu1_i_alu_op       = i_alu1_op;
-    assign alu1_i_z_op         = i_alu1_z_op;
-    assign alu1_i_is_word_op   = i_alu1_is_word_op;
-    assign alu1_i_op_a         = i_alu1_op_a;
-    assign alu1_i_op_b         = i_alu1_op_b;
-
     assign bru_i_valid         = i_bru_valid;
     assign bru_i_bru_op        = i_bru_op;
     assign bru_i_is_rvc        = i_bru_is_rvc;
@@ -305,11 +290,25 @@ module p8_ex1_cluster #(
     assign agu_i_agu0_base     = i_agu0_base;
     assign agu_i_agu0_imm      = i_agu0_imm;
 
-    assign agu_i_agu1_valid    = i_agu1_valid;
-    assign agu_i_agu1_is_store = i_agu1_is_store;
-    assign agu_i_agu1_mem_size = i_agu1_mem_size;
-    assign agu_i_agu1_base     = i_agu1_base;
-    assign agu_i_agu1_imm      = i_agu1_imm;
+    generate
+        if (P_NUM_AGU >= 2) begin : g_agu1_in
+            assign agu_i_agu1_valid    = i_agu1_valid;
+            assign agu_i_agu1_is_store = i_agu1_is_store;
+            assign agu_i_agu1_mem_size = i_agu1_mem_size;
+            assign agu_i_agu1_base     = i_agu1_base;
+            assign agu_i_agu1_imm      = i_agu1_imm;
+        end
+        else begin : g_no_agu1_in
+            logic unused_agu1_in;
+            assign unused_agu1_in      = i_agu1_valid ^ (^i_agu1_tag) ^ i_agu1_is_store
+                                       ^ (^i_agu1_mem_size) ^ (^i_agu1_base) ^ (^i_agu1_imm);
+            assign agu_i_agu1_valid    = 1'b0;
+            assign agu_i_agu1_is_store = 1'b0;
+            assign agu_i_agu1_mem_size = 3'd0;
+            assign agu_i_agu1_base     = '0;
+            assign agu_i_agu1_imm      = '0;
+        end
+    endgenerate
 
     // -------------------------------------------------------------------------
     // Decoupled ALU0, ALU1, optional ALU2, and dedicated BRU completion/wakeup
@@ -320,7 +319,7 @@ module p8_ex1_cluster #(
     assign bru_wb_valid_d  = (!i_flush) && i_bru_valid;
     assign bru_wk_valid_d  = bru_wb_valid_d && i_bru_rd_we && (i_bru_rd != 5'd0);
 
-    assign p1_valid        = (!i_flush) && i_alu1_valid;
+    assign p1_valid        = (P_NUM_ALU >= 2) ? ((!i_flush) && i_alu1_valid) : 1'b0;
     assign p1_wakeup_valid = p1_valid && i_alu1_rd_we && (i_alu1_rd != 5'd0);
 
     assign p2_valid        = (P_NUM_ALU >= 3) ? ((!i_flush) && i_alu2_valid) : 1'b0;
@@ -332,9 +331,7 @@ module p8_ex1_cluster #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             wk0_valid_q        <= 1'b0;
-            wk1_valid_q        <= 1'b0;
             wb0_valid_q        <= 1'b0;
-            wb1_valid_q        <= 1'b0;
             bru_wb_valid_q     <= 1'b0;
             bru_wk_valid_q     <= 1'b0;
             bru_taken_q        <= 1'b0;
@@ -342,15 +339,10 @@ module p8_ex1_cluster #(
             btb_upd_valid_q    <= 1'b0;
             agu0_valid_q       <= 1'b0;
             agu0_exc_valid_q   <= 1'b0;
-            agu1_valid_q       <= 1'b0;
-            agu1_exc_valid_q   <= 1'b0;
-            agu1_bank_replay_q <= 1'b0;
         end
         else begin
             wk0_valid_q        <= p0_wakeup_valid;
-            wk1_valid_q        <= p1_wakeup_valid;
             wb0_valid_q        <= p0_valid;
-            wb1_valid_q        <= p1_valid;
             bru_wb_valid_q     <= bru_wb_valid_d;
             bru_wk_valid_q     <= bru_wk_valid_d;
             bru_taken_q        <= (!i_flush) && i_bru_valid && bru_o_taken;
@@ -358,9 +350,6 @@ module p8_ex1_cluster #(
             btb_upd_valid_q    <= (!i_flush) && bru_o_btb_upd_valid;
             agu0_valid_q       <= (!i_flush) && agu_o_agu0_valid;
             agu0_exc_valid_q   <= (!i_flush) && agu_o_agu0_exc_valid;
-            agu1_valid_q       <= (!i_flush) && agu_o_agu1_valid;
-            agu1_exc_valid_q   <= (!i_flush) && agu_o_agu1_exc_valid;
-            agu1_bank_replay_q <= (!i_flush) && agu_o_agu1_bank_replay;
         end
     end
 
@@ -375,11 +364,6 @@ module p8_ex1_cluster #(
         bru_rd_we_q       <= i_bru_rd_we;
         bru_link_pc_q     <= bru_o_link_pc;
 
-        p1_tag_q          <= i_alu1_tag;
-        p1_rd_q           <= i_alu1_rd;
-        p1_rd_we_q        <= i_alu1_rd_we;
-        p1_data_q         <= alu1_o_result;
-
         bru_redirect_pc_q <= bru_o_redirect_pc;
         btb_upd_pc_q      <= bru_o_btb_upd_pc;
         btb_upd_taken_q   <= bru_o_btb_upd_taken;
@@ -392,11 +376,115 @@ module p8_ex1_cluster #(
         agu0_tag_q        <= i_agu0_tag;
         agu0_va_q         <= agu_o_agu0_va;
         agu0_exc_cause_q  <= agu_o_agu0_exc_cause;
-
-        agu1_tag_q        <= i_agu1_tag;
-        agu1_va_q         <= agu_o_agu1_va;
-        agu1_exc_cause_q  <= agu_o_agu1_exc_cause;
     end
+
+    generate
+        if (P_NUM_AGU >= 2) begin : g_agu1_regs
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    agu1_valid_q       <= 1'b0;
+                    agu1_exc_valid_q   <= 1'b0;
+                    agu1_bank_replay_q <= 1'b0;
+                end
+                else begin
+                    agu1_valid_q       <= (!i_flush) && agu_o_agu1_valid;
+                    agu1_exc_valid_q   <= (!i_flush) && agu_o_agu1_exc_valid;
+                    agu1_bank_replay_q <= (!i_flush) && agu_o_agu1_bank_replay;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                agu1_tag_q       <= i_agu1_tag;
+                agu1_va_q        <= agu_o_agu1_va;
+                agu1_exc_cause_q <= agu_o_agu1_exc_cause;
+            end
+        end
+        else begin : g_no_agu1_regs
+            logic unused_agu1_out;
+            assign unused_agu1_out    = agu_o_agu1_valid ^ (^agu_o_agu1_va)
+                                      ^ agu_o_agu1_exc_valid ^ (^agu_o_agu1_exc_cause)
+                                      ^ agu_o_agu1_bank_replay;
+            assign agu1_valid_q       = 1'b0;
+            assign agu1_tag_q         = '0;
+            assign agu1_va_q          = '0;
+            assign agu1_exc_valid_q   = 1'b0;
+            assign agu1_exc_cause_q   = 4'd0;
+            assign agu1_bank_replay_q = 1'b0;
+        end
+    endgenerate
+
+    // Optional ALU1 instantiation & pipeline registers when P_NUM_ALU >= 2
+    generate
+        if (P_NUM_ALU >= 2) begin : g_alu1
+            logic [3:0]     alu1_i_alu_op;
+            logic [4:0]     alu1_i_z_op;
+            logic           alu1_i_is_word_op;
+            logic [p_w-1:0] alu1_i_op_a;
+            logic [p_w-1:0] alu1_i_op_b;
+            logic [p_w-1:0] alu1_o_result;
+
+            assign alu1_i_alu_op     = i_alu1_op;
+            assign alu1_i_z_op       = i_alu1_z_op;
+            assign alu1_i_is_word_op = i_alu1_is_word_op;
+            assign alu1_i_op_a       = i_alu1_op_a;
+            assign alu1_i_op_b       = i_alu1_op_b;
+
+            p8_ex1_alu #(
+                .P_XLEN          (P_XLEN),
+                .P_ENABLE_ZBA    (P_ENABLE_ZBA),
+                .P_ENABLE_ZBB    (P_ENABLE_ZBB),
+                .P_ENABLE_ZBS    (P_ENABLE_ZBS),
+                .P_ENABLE_ZICOND (P_ENABLE_ZICOND)
+            ) u_alu1 (
+                .i_alu_op     (alu1_i_alu_op),
+                .i_z_op       (alu1_i_z_op),
+                .i_is_word_op (alu1_i_is_word_op),
+                .i_op_a       (alu1_i_op_a),
+                .i_op_b       (alu1_i_op_b),
+                .o_result     (alu1_o_result)
+            );
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    wk1_valid_q <= 1'b0;
+                    wb1_valid_q <= 1'b0;
+                end
+                else begin
+                    wk1_valid_q <= p1_wakeup_valid;
+                    wb1_valid_q <= p1_valid;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                p1_tag_q   <= i_alu1_tag;
+                p1_rd_q    <= i_alu1_rd;
+                p1_rd_we_q <= i_alu1_rd_we;
+                p1_data_q  <= alu1_o_result;
+            end
+        end
+        else begin : g_no_alu1
+            logic unused_alu1_inputs;
+
+            assign unused_alu1_inputs =
+                   i_alu1_valid
+                ^ (|i_alu1_tag)
+                ^ (|i_alu1_rd)
+                ^ i_alu1_rd_we
+                ^ (|i_alu1_op)
+                ^ (|i_alu1_z_op)
+                ^ i_alu1_is_word_op
+                ^ (|i_alu1_op_a)
+                ^ (|i_alu1_op_b)
+                ^ p1_wakeup_valid;
+
+            assign wk1_valid_q = 1'b0;
+            assign wb1_valid_q = 1'b0;
+            assign p1_tag_q    = {p_tag_w{1'b0}};
+            assign p1_rd_q     = 5'd0;
+            assign p1_rd_we_q  = 1'b0;
+            assign p1_data_q   = {p_w{1'b0}};
+        end
+    endgenerate
 
     // Optional ALU2 instantiation & pipeline registers when P_NUM_ALU >= 3
     generate
@@ -487,21 +575,6 @@ module p8_ex1_cluster #(
         .i_op_a       (alu0_i_op_a),
         .i_op_b       (alu0_i_op_b),
         .o_result     (alu0_o_result)
-    );
-
-    p8_ex1_alu #(
-        .P_XLEN          (P_XLEN),
-        .P_ENABLE_ZBA    (P_ENABLE_ZBA),
-        .P_ENABLE_ZBB    (P_ENABLE_ZBB),
-        .P_ENABLE_ZBS    (P_ENABLE_ZBS),
-        .P_ENABLE_ZICOND (P_ENABLE_ZICOND)
-    ) u_alu1 (
-        .i_alu_op     (alu1_i_alu_op),
-        .i_z_op       (alu1_i_z_op),
-        .i_is_word_op (alu1_i_is_word_op),
-        .i_op_a       (alu1_i_op_a),
-        .i_op_b       (alu1_i_op_b),
-        .o_result     (alu1_o_result)
     );
 
     p8_ex1_bru #(

@@ -1027,13 +1027,14 @@ endmodule
 //              p8_decoder_lane.
 // ============================================================================
 module p8_decoder_3w #(
-    parameter int P_DECODE_W      = p8_pkg::p_dec_w,
-    parameter int P_XLEN          = p8_pkg::p_xlen,
-    parameter int P_ENABLE_ZBA    = p8_pkg::p_enable_zba,
-    parameter int P_ENABLE_ZBB    = p8_pkg::p_enable_zbb,
-    parameter int P_ENABLE_ZBS    = p8_pkg::p_enable_zbs,
-    parameter int P_ENABLE_ZBC    = p8_pkg::p_enable_zbc,
-    parameter int P_ENABLE_ZICOND = p8_pkg::p_enable_zicond
+    parameter int          P_DECODE_W      = p8_pkg::p_dec_w,
+    parameter int          P_XLEN          = p8_pkg::p_xlen,
+    parameter int          P_ENABLE_ZBA    = p8_pkg::p_enable_zba,
+    parameter int          P_ENABLE_ZBB    = p8_pkg::p_enable_zbb,
+    parameter int          P_ENABLE_ZBS    = p8_pkg::p_enable_zbs,
+    parameter int          P_ENABLE_ZBC    = p8_pkg::p_enable_zbc,
+    parameter int          P_ENABLE_ZICOND = p8_pkg::p_enable_zicond,
+    parameter int unsigned P_DECODE_LANES  = 2
 ) (
     input  wire p8_pkg::fetch_slot_t   i_slot0,
     input  wire p8_pkg::fetch_slot_t   i_slot1,
@@ -1110,19 +1111,30 @@ module p8_decoder_3w #(
         .o_is_late_alu_ok (lane1_o_is_late_alu_ok)
     );
 
-    p8_decoder_lane #(
-        .P_XLEN          (P_XLEN),
-        .P_ENABLE_ZBA    (P_ENABLE_ZBA),
-        .P_ENABLE_ZBB    (P_ENABLE_ZBB),
-        .P_ENABLE_ZBS    (P_ENABLE_ZBS),
-        .P_ENABLE_ZBC    (P_ENABLE_ZBC),
-        .P_ENABLE_ZICOND (P_ENABLE_ZICOND)
-    ) u_lane2 (
-        .i_slot           (lane2_i_slot),
-        .o_uop            (lane2_o_uop),
-        .o_is_zero_mv     (lane2_o_is_zero_mv),
-        .o_is_late_alu_ok (lane2_o_is_late_alu_ok)
-    );
+    generate
+        if (P_DECODE_LANES >= 3) begin : g_lane2_en
+            p8_decoder_lane #(
+                .P_XLEN          (P_XLEN),
+                .P_ENABLE_ZBA    (P_ENABLE_ZBA),
+                .P_ENABLE_ZBB    (P_ENABLE_ZBB),
+                .P_ENABLE_ZBS    (P_ENABLE_ZBS),
+                .P_ENABLE_ZBC    (P_ENABLE_ZBC),
+                .P_ENABLE_ZICOND (P_ENABLE_ZICOND)
+            ) u_lane2 (
+                .i_slot           (lane2_i_slot),
+                .o_uop            (lane2_o_uop),
+                .o_is_zero_mv     (lane2_o_is_zero_mv),
+                .o_is_late_alu_ok (lane2_o_is_late_alu_ok)
+            );
+        end
+        else begin : g_lane2_off
+            logic unused_lane2_i_slot;
+            assign unused_lane2_i_slot    = ^lane2_i_slot;
+            assign lane2_o_uop            = '0;
+            assign lane2_o_is_zero_mv     = 1'b0;
+            assign lane2_o_is_late_alu_ok = 1'b0;
+        end
+    endgenerate
 
 endmodule
 

@@ -2,24 +2,22 @@
 
 // ============================================================================
 // Module: p8_l1_dcache_4bank
-// Description: Configurable 4-Bank L1 Data Cache for the 8-stage, 3-wide
-//              superscalar A520 core (default 16KB, 4-Way, 64B line, VIPT
-//              zero-alias on 4KB page).
-//              - 4x 64-bit single-port SRAM banks interleaved by addr[4:3],
-//                supporting 2x Load or 1x Load + 1x Store concurrently
-//                without dual-port SRAM.
-//              - Write-Through store drain updates matching L1D bank on hit
-//                and writes through via AXI4-Full write channel.
-//              - Strictly in-order MMIO non-cacheable bypass path when
-//                PA < 64'h8000_0000.
+// Description: Pure-RTL VIPT L1D Cache (0 pragmas)
+// - Per-way unified 512x64 data BRAM (2x 512x32): 1RW (8x RAMB18E1 = 4 BRAM36
+//   total for 4 ways) when P_NUM_RD == 1, TDP when P_NUM_RD > 1.
+// - P_NUM_RD == 1: 1W+2R RAM64M tag_ram & valid_ram with sequential invalidation,
+//   shared ld0/refill-dup 3-bit-grouped CARRY4 tag comparators, and combinational
+//   2nd-port st_probe (zero store-drain stalls, 0 IPC loss).
 // ============================================================================
 module p8_l1_dcache_4bank #(
-    parameter int P_NUM_SETS   = 64,
-    parameter int P_NUM_WAYS   = 4,
-    parameter int P_PA_W       = p8_pkg::p_pa_w,
-    parameter int P_XLEN       = p8_pkg::p_xlen,
-    parameter int P_TAG_W      = 4,
-    parameter int P_AXI_ID_W   = 4
+    parameter int          P_NUM_SETS   = 64,
+    parameter int          P_NUM_WAYS   = 4,
+    parameter int          P_NUM_BANKS  = 4,
+    parameter int unsigned P_NUM_RD     = 1,
+    parameter int          P_PA_W       = p8_pkg::p_pa_w,
+    parameter int          P_XLEN       = p8_pkg::p_xlen,
+    parameter int          P_TAG_W      = 4,
+    parameter int          P_AXI_ID_W   = 4
 ) (
     input  wire logic                   clk,
     input  wire logic                   rst_n,
@@ -30,29 +28,29 @@ module p8_l1_dcache_4bank #(
 
     // Load Port 0 (MEM1 VIPT request -> MEM2 hit/miss/data)
     input  wire logic                   i_ld0_valid,
-    input  wire logic [8:0]             i_ld0_va_idx,      // VA[11:3]: set[11:6], half[5], bank[4:3]
+    input  wire logic [8:0]             i_ld0_va_idx,      // VA[11:3]: set[11:6], word[5:3]
     input  wire logic [P_PA_W-1:0]      i_ld0_pa,          // Translated PA (for MEM2 tag compare)
-    output logic                   o_ld0_s2_valid,
-    output logic                   o_ld0_s2_hit,
-    output logic                   o_ld0_s2_miss,
-    output logic                   o_ld0_s2_bank_conflict,
-    output logic                   o_ld0_s2_is_mmio,
-    output logic [63:0]            o_ld0_s2_data,
+    output logic                        o_ld0_s2_valid,
+    output logic                        o_ld0_s2_hit,
+    output logic                        o_ld0_s2_miss,
+    output logic                        o_ld0_s2_bank_conflict,
+    output logic                        o_ld0_s2_is_mmio,
+    output logic [63:0]                 o_ld0_s2_data,
 
     // Load Port 1 (MEM1 VIPT request -> MEM2 hit/miss/data)
     input  wire logic                   i_ld1_valid,
-    input  wire logic [8:0]             i_ld1_va_idx,      // VA[11:3]: set[11:6], half[5], bank[4:3]
+    input  wire logic [8:0]             i_ld1_va_idx,      // VA[11:3]: set[11:6], word[5:3]
     input  wire logic [P_PA_W-1:0]      i_ld1_pa,          // Translated PA (for MEM2 tag compare)
-    output logic                   o_ld1_s2_valid,
-    output logic                   o_ld1_s2_hit,
-    output logic                   o_ld1_s2_miss,
-    output logic                   o_ld1_s2_bank_conflict,
-    output logic                   o_ld1_s2_is_mmio,
-    output logic [63:0]            o_ld1_s2_data,
+    output logic                        o_ld1_s2_valid,
+    output logic                        o_ld1_s2_hit,
+    output logic                        o_ld1_s2_miss,
+    output logic                        o_ld1_s2_bank_conflict,
+    output logic                        o_ld1_s2_is_mmio,
+    output logic [63:0]                 o_ld1_s2_data,
 
-    // Retired Store Drain Port (from Store Buffer -> L1D write-update + AXI write-through / MMIO)
+    // Retired Store Drain Port
     input  wire logic                   i_st_valid,
-    output logic                   o_st_ready,
+    output logic                        o_st_ready,
     input  wire logic [P_PA_W-1:0]      i_st_pa,
     input  wire logic [63:0]            i_st_data,
     input  wire logic [7:0]             i_st_mask,
@@ -60,7 +58,7 @@ module p8_l1_dcache_4bank #(
 
     // Cache Line Refill Port (from MSHR, 8x 64-bit beats)
     input  wire logic                   i_refill_valid,
-    output logic                   o_refill_ready,
+    output logic                        o_refill_ready,
     input  wire logic [P_PA_W-1:0]      i_refill_pa,
     input  wire logic [2:0]             i_refill_beat,
     input  wire logic [63:0]            i_refill_data,
@@ -68,7 +66,7 @@ module p8_l1_dcache_4bank #(
 
     // Strictly In-Order MMIO Non-Cacheable Load Bypass Interface
     input  wire logic                   i_mmio_ld_valid,
-    output logic                   o_mmio_ld_ready,
+    output logic                        o_mmio_ld_ready,
     input  wire logic [P_PA_W-1:0]      i_mmio_ld_pa,
     input  wire logic [2:0]             i_mmio_ld_mem_size,
     input  wire logic                   i_mmio_ld_mem_unsigned,
@@ -76,77 +74,78 @@ module p8_l1_dcache_4bank #(
     input  wire logic [4:0]             i_mmio_ld_rd,
     input  wire logic                   i_mmio_ld_rd_we,
 
-    output logic                   o_mmio_ld_resp_valid,
-    output logic [63:0]            o_mmio_ld_resp_data,
-    output logic [P_TAG_W-1:0]     o_mmio_ld_resp_tag,
-    output logic [4:0]             o_mmio_ld_resp_rd,
-    output logic                   o_mmio_ld_resp_rd_we,
-    output logic [2:0]             o_mmio_ld_resp_byte_offset,
-    output logic [2:0]             o_mmio_ld_resp_mem_size,
-    output logic                   o_mmio_ld_resp_mem_unsigned,
-    output logic                   o_mmio_ld_resp_err,
+    output logic                        o_mmio_ld_resp_valid,
+    output logic [63:0]                 o_mmio_ld_resp_data,
+    output logic [P_TAG_W-1:0]          o_mmio_ld_resp_tag,
+    output logic [4:0]                  o_mmio_ld_resp_rd,
+    output logic                        o_mmio_ld_resp_rd_we,
+    output logic [2:0]                  o_mmio_ld_resp_byte_offset,
+    output logic [2:0]                  o_mmio_ld_resp_mem_size,
+    output logic                        o_mmio_ld_resp_mem_unsigned,
+    output logic                        o_mmio_ld_resp_err,
 
     // AXI4-Full Master Read Channel (MMIO non-cacheable single-beat loads)
-    output logic                   o_mmio_axi_arvalid,
+    output logic                        o_mmio_axi_arvalid,
     input  wire logic                   i_mmio_axi_arready,
-    output logic [P_AXI_ID_W-1:0]  o_mmio_axi_arid,
-    output logic [P_PA_W-1:0]      o_mmio_axi_araddr,
-    output logic [7:0]             o_mmio_axi_arlen,
-    output logic [2:0]             o_mmio_axi_arsize,
-    output logic [1:0]             o_mmio_axi_arburst,
+    output logic [P_AXI_ID_W-1:0]       o_mmio_axi_arid,
+    output logic [P_PA_W-1:0]           o_mmio_axi_araddr,
+    output logic [7:0]                  o_mmio_axi_arlen,
+    output logic [2:0]                  o_mmio_axi_arsize,
+    output logic [1:0]                  o_mmio_axi_arburst,
 
     input  wire logic                   i_mmio_axi_rvalid,
-    output logic                   o_mmio_axi_rready,
+    output logic                        o_mmio_axi_rready,
     input  wire logic [P_AXI_ID_W-1:0]  i_mmio_axi_rid,
     input  wire logic [63:0]            i_mmio_axi_rdata,
     input  wire logic [1:0]             i_mmio_axi_rresp,
     input  wire logic                   i_mmio_axi_rlast,
 
     // AXI4-Full Master Write Channel (Write-Through & MMIO single-beat stores)
-    output logic                   o_axi_awvalid,
+    output logic                        o_axi_awvalid,
     input  wire logic                   i_axi_awready,
-    output logic [P_AXI_ID_W-1:0]  o_axi_awid,
-    output logic [P_PA_W-1:0]      o_axi_awaddr,
-    output logic [7:0]             o_axi_awlen,
-    output logic [2:0]             o_axi_awsize,
-    output logic [1:0]             o_axi_awburst,
+    output logic [P_AXI_ID_W-1:0]       o_axi_awid,
+    output logic [P_PA_W-1:0]           o_axi_awaddr,
+    output logic [7:0]                  o_axi_awlen,
+    output logic [2:0]                  o_axi_awsize,
+    output logic [1:0]                  o_axi_awburst,
 
-    output logic                   o_axi_wvalid,
+    output logic                        o_axi_wvalid,
     input  wire logic                   i_axi_wready,
-    output logic [63:0]            o_axi_wdata,
-    output logic [7:0]             o_axi_wstrb,
-    output logic                   o_axi_wlast,
+    output logic [63:0]                 o_axi_wdata,
+    output logic [7:0]                  o_axi_wstrb,
+    output logic                        o_axi_wlast,
 
     input  wire logic                   i_axi_bvalid,
-    output logic                   o_axi_bready,
+    output logic                        o_axi_bready,
     input  wire logic [P_AXI_ID_W-1:0]  i_axi_bid,
     input  wire logic [1:0]             i_axi_bresp,
 
     // Status
-    output logic                   o_mmio_busy
+    output logic                        o_mmio_busy
 );
 
-    localparam int p_num_banks   = 4;
-    localparam int p_set_w       = $clog2(P_NUM_SETS);        // 6
-    localparam int p_way_w       = $clog2(P_NUM_WAYS);        // 2
-    localparam int p_bank_depth  = P_NUM_SETS * 2;            // 128 (set + half-line)
-    localparam int p_bank_addr_w = p_set_w + 1;               // 7
-    localparam int p_tag_lsb     = p_set_w + 6;               // 12 (4KB VIPT page boundary)
+    localparam int p_set_w       = $clog2(P_NUM_SETS);
+    localparam int p_way_w       = (P_NUM_WAYS > 1) ? $clog2(P_NUM_WAYS) : 1;
+    localparam int p_line_depth  = P_NUM_SETS * 8;
+    localparam int p_line_addr_w = p_set_w + 3;
+    localparam int p_tag_lsb     = p_set_w + 6;
     localparam int p_bus_w       = 64;
-    localparam int p_tag_w       = P_PA_W - p_tag_lsb;        // 44
-    localparam int p_mmio_hi_w   = P_PA_W - 31;               // 25 (PA < 0x8000_0000)
+    localparam int p_tag_w       = P_PA_W - p_tag_lsb;
+    localparam int p_mmio_hi_w   = P_PA_W - 31;
+    localparam int p_pa_dw_w     = P_PA_W - 3;
+    localparam int p_pa_grps     = (p_pa_dw_w + 2) / 3;
+    localparam int p_tcmp_w      = p_tag_w + 1;
+    localparam int p_tcmp_grps   = (p_tcmp_w + 2) / 3;
 
-    logic unused_xlen_param;
-    assign unused_xlen_param = (P_XLEN == 0);
+    logic unused_params;
+    assign unused_params = (P_XLEN == 0) ^ (P_NUM_BANKS == 0);
 
-    localparam logic [7:0] p_axi_len_1beat  = 8'd0;
-    localparam logic [2:0] p_axi_size_8b    = 3'd3;
+    localparam logic [7:0] p_axi_len_1beat    = 8'd0;
+    localparam logic [2:0] p_axi_size_8b      = 3'd3;
     localparam logic [1:0] p_axi_burst_incr   = 2'b01;
     localparam logic [2:0] p_st_wr_starve_max = 3'd7;
 
-    // Explicitly mark unused lower PA bits / AXI response metadata
     logic [2:0]            unused_ld0_pa_lo;
-    logic [2:0]            unused_ld1_pa_lo;
     logic [5:0]            unused_refill_pa_lo;
     logic [P_AXI_ID_W-1:0] unused_mmio_rid;
     logic                  unused_mmio_rlast;
@@ -154,7 +153,6 @@ module p8_l1_dcache_4bank #(
     logic [1:0]            unused_axi_bresp;
 
     assign unused_ld0_pa_lo    = i_ld0_pa[2:0];
-    assign unused_ld1_pa_lo    = i_ld1_pa[2:0];
     assign unused_refill_pa_lo = i_refill_pa[5:0];
     assign unused_mmio_rid     = i_mmio_axi_rid;
     assign unused_mmio_rlast   = i_mmio_axi_rlast;
@@ -165,58 +163,64 @@ module p8_l1_dcache_4bank #(
     // Address Decoding (VIPT zero-alias: VA[11:3] == PA[11:3])
     // -------------------------------------------------------------------------
     logic [p_set_w-1:0]       ld0_set;
-    logic [p_bank_addr_w-1:0] ld0_bank_addr;
-    logic [1:0]               ld0_bank;
+    logic [p_line_addr_w-1:0] ld0_line_addr;
     logic [p_tag_w-1:0]       ld0_pa_tag;
     logic                     ld0_is_mmio;
 
     logic [p_set_w-1:0]       ld1_set;
-    logic [p_bank_addr_w-1:0] ld1_bank_addr;
-    logic [1:0]               ld1_bank;
+    logic [p_line_addr_w-1:0] ld1_line_addr;
     logic [p_tag_w-1:0]       ld1_pa_tag;
     logic                     ld1_is_mmio;
 
     logic [p_set_w-1:0]       refill_set;
-    logic [p_bank_addr_w-1:0] refill_bank_addr;
-    logic [1:0]               refill_bank;
+    logic [p_line_addr_w-1:0] refill_line_addr;
     logic [p_tag_w-1:0]       refill_tag;
 
-    assign ld0_set       = i_ld0_va_idx[8:3];
-    assign ld0_bank_addr = i_ld0_va_idx[8:2]; // {set[5:0], half_line}
-    assign ld0_bank      = i_ld0_va_idx[1:0]; // addr[4:3]
-    assign ld0_pa_tag    = i_ld0_pa[P_PA_W-1:p_tag_lsb];
-    assign ld0_is_mmio   = (i_ld0_pa[P_PA_W-1:31] == {p_mmio_hi_w{1'b0}});
-
-    assign ld1_set       = i_ld1_va_idx[8:3];
-    assign ld1_bank_addr = i_ld1_va_idx[8:2];
-    assign ld1_bank      = i_ld1_va_idx[1:0];
-    assign ld1_pa_tag    = i_ld1_pa[P_PA_W-1:p_tag_lsb];
-    assign ld1_is_mmio   = (i_ld1_pa[P_PA_W-1:31] == {p_mmio_hi_w{1'b0}});
+    assign ld0_set          = i_ld0_va_idx[3 +: p_set_w];
+    assign ld0_line_addr    = {ld0_set, i_ld0_va_idx[2:0]};
+    assign ld0_pa_tag       = i_ld0_pa[P_PA_W-1:p_tag_lsb];
+    assign ld0_is_mmio      = (i_ld0_pa[P_PA_W-1:31] == {p_mmio_hi_w{1'b0}});
 
     assign refill_set       = i_refill_pa[p_tag_lsb-1:6];
-    assign refill_bank_addr = {refill_set, i_refill_beat[2]};
-    assign refill_bank      = i_refill_beat[1:0];
+    assign refill_line_addr = {refill_set, i_refill_beat};
     assign refill_tag       = i_refill_pa[P_PA_W-1:p_tag_lsb];
 
-    // -------------------------------------------------------------------------
-    // Valid Bits, Replacement Way Pointer, and Tag Arrays
-    // -------------------------------------------------------------------------
-    logic [P_NUM_SETS-1:0] valid_q [0:P_NUM_WAYS-1];
-    logic [p_way_w-1:0]    rr_way_q [0:P_NUM_SETS-1];
-    logic [p_tag_w-1:0]    tag_ram  [0:P_NUM_WAYS-1][0:P_NUM_SETS-1];
+    generate
+        if (P_NUM_RD > 1) begin : g_ld1_addr
+            logic [2:0] unused_ld1_pa_lo;
+            assign unused_ld1_pa_lo = i_ld1_pa[2:0];
+            assign ld1_set          = i_ld1_va_idx[3 +: p_set_w];
+            assign ld1_line_addr    = {ld1_set, i_ld1_va_idx[2:0]};
+            assign ld1_pa_tag       = i_ld1_pa[P_PA_W-1:p_tag_lsb];
+            assign ld1_is_mmio      = (i_ld1_pa[P_PA_W-1:31] == {p_mmio_hi_w{1'b0}});
+        end
+        else begin : g_no_ld1_addr
+            logic unused_ld1_in;
+            assign unused_ld1_in = i_ld1_valid ^ (^i_ld1_va_idx) ^ (^i_ld1_pa);
+            assign ld1_set       = '0;
+            assign ld1_line_addr = '0;
+            assign ld1_pa_tag    = '0;
+            assign ld1_is_mmio   = 1'b0;
+        end
+    endgenerate
 
-    // Victim way selection for refill (prefer invalid way, else round-robin)
+    // -------------------------------------------------------------------------
+    // Replacement Pointer (DistRAM) & Refill Victim Selection
+    // -------------------------------------------------------------------------
+    logic [p_way_w-1:0]    rr_way_ram [0:P_NUM_SETS-1];
     logic [p_way_w-1:0]    refill_way_q;
     logic [p_way_w-1:0]    victim_way_comb;
     logic                  has_invalid_way;
     logic [p_way_w-1:0]    refill_way_eff;
+    logic [P_NUM_WAYS-1:0] refill_set_valid_comb;
+    logic                  inv_active_q;
 
     always_comb begin
         has_invalid_way = 1'b0;
-        victim_way_comb = rr_way_q[refill_set];
+        victim_way_comb = rr_way_ram[refill_set];
 
         for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-            if ((!valid_q[w][refill_set]) && (!has_invalid_way)) begin
+            if ((!refill_set_valid_comb[w]) && (!has_invalid_way)) begin
                 has_invalid_way = 1'b1;
                 victim_way_comb = p_way_w'(w);
             end
@@ -224,7 +228,13 @@ module p8_l1_dcache_4bank #(
     end
 
     assign refill_way_eff = (i_refill_beat == 3'd0) ? victim_way_comb : refill_way_q;
-    assign o_refill_ready = 1'b1;
+    assign o_refill_ready = !inv_active_q;
+
+    always_ff @(posedge clk) begin
+        if ((!i_invalidate_all) && (!inv_active_q) && i_refill_valid && i_refill_last) begin
+            rr_way_ram[refill_set] <= refill_way_q + p_way_w'(1);
+        end
+    end
 
     // -------------------------------------------------------------------------
     // Strictly In-Order MMIO & Write-Through Store FSM
@@ -241,7 +251,6 @@ module p8_l1_dcache_4bank #(
     axi_state_t axi_state_q;
     axi_state_t axi_state_nxt;
 
-    // Latched store drain transaction
     logic [P_PA_W-1:0]      st_pa_q;
     logic [p_bus_w-1:0]     st_data_q;
     logic [7:0]             st_mask_q;
@@ -249,11 +258,9 @@ module p8_l1_dcache_4bank #(
     logic                   st_aw_done_q;
     logic                   st_w_done_q;
     logic                   st_cache_wr_pend_q;
-    (* keep *) logic [3:0]  st_wr_pend_dp_q [0:p_num_banks-1];
     logic [p_way_w-1:0]     st_cache_wr_way_q;
     logic [2:0]             st_wr_starve_q;
 
-    // Latched MMIO load transaction
     logic [P_PA_W-1:0]      mmio_pa_q;
     logic [2:0]             mmio_size_q;
     logic                   mmio_unsigned_q;
@@ -261,7 +268,6 @@ module p8_l1_dcache_4bank #(
     logic [4:0]             mmio_rd_q;
     logic                   mmio_rd_we_q;
 
-    // Registered MMIO load response
     logic                   mmio_resp_valid_q;
     logic [p_bus_w-1:0]     mmio_resp_data_q;
     logic [P_TAG_W-1:0]     mmio_resp_tag_q;
@@ -272,38 +278,18 @@ module p8_l1_dcache_4bank #(
     logic                   mmio_resp_unsigned_q;
     logic                   mmio_resp_err_q;
 
-    // Store tag probe (registered on accept -> checked in AXI_ST_PROBE)
-    // Refill duplicate-tag probe (unconditional tag read on beat 0 -> 4-bit dup vec latched on beat 0+1 -> invalidates stale duplicate way on beat 7)
-    logic [p_tag_w-1:0]     refill_probe_tag_q   [0:P_NUM_WAYS-1];
+    logic                   refill_beat0_req;
     logic [p_tag_w-1:0]     refill_tag_d1_q;
     logic                   refill_probe_check_q;
     logic [P_NUM_WAYS-1:0]  refill_probe_valid_q;
     logic [P_NUM_WAYS-1:0]  refill_dup_vec;
     logic [P_NUM_WAYS-1:0]  refill_dup_vec_q;
 
-    genvar g_rp;
-    generate
-        for (g_rp = 0; g_rp < P_NUM_WAYS; g_rp = g_rp + 1) begin : g_refill_probe
-            assign refill_dup_vec[g_rp] =
-                refill_probe_valid_q[g_rp] &&
-                (refill_probe_tag_q[g_rp] == refill_tag_d1_q) &&
-                (p_way_w'(g_rp) != refill_way_q);
-        end
-    endgenerate
-
-    logic [p_tag_w-1:0]     st_probe_tag_q   [0:P_NUM_WAYS-1];
-    logic [P_NUM_WAYS-1:0]  st_probe_valid_q;
     logic [P_NUM_WAYS-1:0]  st_probe_hit_vec;
     logic                   st_probe_hit;
     logic [p_way_w-1:0]     st_probe_hit_way;
 
-    genvar g_sp;
-    generate
-        for (g_sp = 0; g_sp < P_NUM_WAYS; g_sp = g_sp + 1) begin : g_st_probe
-            assign st_probe_hit_vec[g_sp] =
-                st_probe_valid_q[g_sp] && (st_probe_tag_q[g_sp] == st_pa_q[P_PA_W-1:p_tag_lsb]);
-        end
-    endgenerate
+    assign refill_beat0_req = (!inv_active_q) && i_refill_valid && (i_refill_beat == 3'd0);
 
     always_comb begin
         st_probe_hit     = 1'b0;
@@ -316,7 +302,6 @@ module p8_l1_dcache_4bank #(
         end
     end
 
-    // Store drain has priority over MMIO load in AXI_IDLE to guarantee strict ordering
     logic st_accept;
     logic mmio_ld_accept;
     logic st_aw_fire;
@@ -326,8 +311,15 @@ module p8_l1_dcache_4bank #(
     logic mmio_r_fire;
     logic st_bank_wr_grant;
 
-    assign o_st_ready      = (axi_state_q == AXI_IDLE) && (!st_cache_wr_pend_q);
-    assign o_mmio_ld_ready = (axi_state_q == AXI_IDLE) && (!st_cache_wr_pend_q) && (!i_st_valid);
+    logic st_can_accept_bwait;
+    assign st_can_accept_bwait = (axi_state_q == AXI_ST_BWAIT) && i_axi_bvalid
+                              && ((!st_cache_wr_pend_q) || st_bank_wr_grant);
+
+    // Defer store probe by 1 cycle on collision with refill beat 0 or refill last beat
+    assign o_st_ready      = (!inv_active_q)
+                          && (((axi_state_q == AXI_IDLE) && (!st_cache_wr_pend_q)) || st_can_accept_bwait)
+                          && (!refill_beat0_req) && (!(i_refill_valid && i_refill_last));
+    assign o_mmio_ld_ready = (!inv_active_q) && (axi_state_q == AXI_IDLE) && (!st_cache_wr_pend_q) && (!i_st_valid);
     assign o_mmio_busy     =
         (axi_state_q == AXI_MMIO_AR) ||
         (axi_state_q == AXI_MMIO_R)  ||
@@ -342,68 +334,54 @@ module p8_l1_dcache_4bank #(
     assign mmio_ar_fire = o_mmio_axi_arvalid && i_mmio_axi_arready;
     assign mmio_r_fire  = (axi_state_q == AXI_MMIO_R) && i_mmio_axi_rvalid && o_mmio_axi_rready;
 
-    // 3-Part AXI FSM: Next-state logic
     always_comb begin
         axi_state_nxt = axi_state_q;
-
         case (axi_state_q)
             AXI_IDLE: begin
                 if (st_accept) begin
-                    if (i_st_is_mmio) begin
-                        axi_state_nxt = AXI_ST_ISSUE;
-                    end
-                    else begin
-                        axi_state_nxt = AXI_ST_PROBE;
-                    end
+                    axi_state_nxt = i_st_is_mmio ? AXI_ST_ISSUE : AXI_ST_PROBE;
                 end
                 else if (mmio_ld_accept) begin
                     axi_state_nxt = AXI_MMIO_AR;
                 end
             end
-
             AXI_ST_PROBE: begin
-                axi_state_nxt = AXI_ST_ISSUE;
+                if ((st_aw_done_q || st_aw_fire) && (st_w_done_q || st_w_fire)) begin
+                    axi_state_nxt = AXI_ST_BWAIT;
+                end
+                else begin
+                    axi_state_nxt = AXI_ST_ISSUE;
+                end
             end
-
             AXI_ST_ISSUE: begin
                 if ((st_aw_done_q || st_aw_fire) && (st_w_done_q || st_w_fire)) begin
                     axi_state_nxt = AXI_ST_BWAIT;
                 end
             end
-
             AXI_ST_BWAIT: begin
                 if (st_b_fire) begin
-                    axi_state_nxt = AXI_IDLE;
+                    if (st_accept) begin
+                        axi_state_nxt = i_st_is_mmio ? AXI_ST_ISSUE : AXI_ST_PROBE;
+                    end
+                    else begin
+                        axi_state_nxt = AXI_IDLE;
+                    end
                 end
             end
-
-            AXI_MMIO_AR: begin
-                if (mmio_ar_fire) begin
-                    axi_state_nxt = AXI_MMIO_R;
-                end
-            end
-
-            AXI_MMIO_R: begin
-                if (mmio_r_fire) begin
-                    axi_state_nxt = AXI_IDLE;
-                end
-            end
-
-            default: begin
-                axi_state_nxt = AXI_IDLE;
-            end
+            AXI_MMIO_AR:  if (mmio_ar_fire) axi_state_nxt = AXI_MMIO_R;
+            AXI_MMIO_R:   if (mmio_r_fire)  axi_state_nxt = AXI_IDLE;
+            default:      axi_state_nxt = AXI_IDLE;
         endcase
     end
 
-    // 3-Part AXI FSM: Outputs
-    assign o_axi_awvalid = (axi_state_q == AXI_ST_ISSUE) && (!st_aw_done_q);
+    assign o_axi_awvalid = ((axi_state_q == AXI_ST_PROBE) || (axi_state_q == AXI_ST_ISSUE)) && (!st_aw_done_q);
     assign o_axi_awid    = '0;
     assign o_axi_awaddr  = st_pa_q;
     assign o_axi_awlen   = p_axi_len_1beat;
     assign o_axi_awsize  = p_axi_size_8b;
     assign o_axi_awburst = p_axi_burst_incr;
 
-    assign o_axi_wvalid  = (axi_state_q == AXI_ST_ISSUE) && (!st_w_done_q);
+    assign o_axi_wvalid  = ((axi_state_q == AXI_ST_PROBE) || (axi_state_q == AXI_ST_ISSUE)) && (!st_w_done_q);
     assign o_axi_wdata   = st_data_q;
     assign o_axi_wstrb   = st_mask_q;
     assign o_axi_wlast   = 1'b1;
@@ -420,304 +398,473 @@ module p8_l1_dcache_4bank #(
     assign o_mmio_axi_rready  = (axi_state_q == AXI_MMIO_R);
 
     // -------------------------------------------------------------------------
-    // 4-Bank Single-Port SRAM Arbitration (MEM1)
-    // Priority per bank: Refill Write > Load 0 Read > Load 1 Read > Store Write
-    // (with 8-cycle anti-starvation override for pending Store Cache Write).
-    // - Allows 2x Load (distinct banks OR same DW broadcast) or 1x Load + 1x
-    //   Store concurrently without bank conflict.
-    // - Pending/probing Store PA matches are forwarded byte-wise in MEM2
-    //   (no load conflict replay required).
+    // Unified Data BRAM Arbitration (MEM1)
+    // Port A (1RW): refill (priority 1) > store update (priority 2) > ld0 (read)
+    // Port B (1R, P_NUM_RD > 1): ld1 (read, collision guard against Port A)
     // -------------------------------------------------------------------------
-    logic ld0_cache_req;
-    logic ld1_cache_req;
-    logic ld0_ld1_bank_conflict;
-    logic ld0_conflict;
-    logic ld1_conflict;
-    logic ld0_grant;
-    logic ld1_grant;
+    logic                     ld0_cache_req;
+    logic                     ld0_conflict;
+    logic                     ld0_grant;
 
-    logic [1:0]               st_wr_bank;
-    logic [p_bank_addr_w-1:0] st_wr_bank_addr;
+    logic                     ld1_cache_req;
+    logic                     ld1_conflict;
+    logic                     ld1_grant;
+
+    logic [p_line_addr_w-1:0] st_wr_line_addr;
     logic                     st_cache_hazard;
     logic                     st_wr_force;
     logic                     ld0_st_pa_match;
     logic                     ld1_st_pa_match;
+    logic                     ld1_st_addr_coll;
+    logic                     port_a_wr;
+    logic [p_line_addr_w-1:0] wr_line_addr;
 
-    assign ld0_cache_req = i_ld0_valid && (!ld0_is_mmio) && (!i_flush);
-    assign ld1_cache_req = i_ld1_valid && (!ld1_is_mmio) && (!i_flush);
+    assign ld0_cache_req    = i_ld0_valid && (!ld0_is_mmio) && (!i_flush);
+    assign st_wr_line_addr  = st_pa_q[p_tag_lsb-1:3];
+    assign st_cache_hazard  = (axi_state_q == AXI_ST_PROBE) || st_cache_wr_pend_q;
+    assign st_wr_force      = st_cache_wr_pend_q && (st_wr_starve_q == p_st_wr_starve_max);
 
-    assign st_wr_bank      = st_pa_q[4:3];
-    assign st_wr_bank_addr = st_pa_q[p_tag_lsb-1:5];
-    assign st_cache_hazard = (axi_state_q == AXI_ST_PROBE) || st_cache_wr_pend_q;
-    assign st_wr_force     = st_cache_wr_pend_q && (st_wr_starve_q == p_st_wr_starve_max);
+    // 3-bit-grouped CARRY4 comparator for ld0_st_pa_match (53-bit PA[55:3])
+    logic [p_pa_grps-1:0] ld0_st_grp_eq;
+    logic [p_pa_grps:0]   ld0_st_cmp_sum;
 
-    assign ld0_st_pa_match = (i_ld0_pa[P_PA_W-1:3] == st_pa_q[P_PA_W-1:3]);
-    assign ld1_st_pa_match = (i_ld1_pa[P_PA_W-1:3] == st_pa_q[P_PA_W-1:3]);
+    genvar g_lsc;
+    generate
+        for (g_lsc = 0; g_lsc < p_pa_grps; g_lsc = g_lsc + 1) begin : g_ld0_st_cmp
+            localparam int p_lsb = 3 + g_lsc * 3;
+            localparam int p_gw  = ((p_lsb + 3) <= P_PA_W) ? 3 : (P_PA_W - p_lsb);
+            assign ld0_st_grp_eq[g_lsc] =
+                (i_ld0_pa[p_lsb +: p_gw] == st_pa_q[p_lsb +: p_gw]);
+        end
+    endgenerate
 
-    // Same-bank dual loads targeting the same DW (set + half-line + bank)
-    // share the single SRAM read across all ways without conflict.
-    assign ld0_ld1_bank_conflict =
-        ld0_cache_req && (ld0_bank == ld1_bank) && (ld0_bank_addr != ld1_bank_addr);
+    assign ld0_st_cmp_sum  = {1'b0, ld0_st_grp_eq} + (p_pa_grps + 1)'(1);
+    assign ld0_st_pa_match = ld0_st_cmp_sum[p_pa_grps];
 
-    assign ld0_conflict =
-        ld0_cache_req &&
-        ((i_refill_valid && (refill_bank == ld0_bank)) ||
-         (st_wr_force && (st_wr_bank == ld0_bank)));
-    assign ld0_grant    = ld0_cache_req && (!ld0_conflict);
+    generate
+        if (P_NUM_RD > 1) begin : g_tdp_arb_2r
+            assign ld1_cache_req    = i_ld1_valid && (!ld1_is_mmio) && (!i_flush);
+            assign ld1_st_pa_match  = (i_ld1_pa[P_PA_W-1:3] == st_pa_q[P_PA_W-1:3]);
+            assign ld1_st_addr_coll = ld1_cache_req && (ld1_line_addr == st_wr_line_addr);
 
-    assign ld1_conflict =
-        ld1_cache_req &&
-        ((i_refill_valid && (refill_bank == ld1_bank)) ||
-         (st_wr_force && (st_wr_bank == ld1_bank)) ||
-         ld0_ld1_bank_conflict);
-    assign ld1_grant    = ld1_cache_req && (!ld1_conflict);
+            assign st_bank_wr_grant =
+                st_cache_wr_pend_q &&
+                (!i_refill_valid) &&
+                (!inv_active_q) &&
+                (st_wr_force || ((!ld0_cache_req) && (!ld1_st_addr_coll)));
 
-    assign st_bank_wr_grant =
-        st_cache_wr_pend_q &&
-        (!(i_refill_valid && (refill_bank == st_wr_bank))) &&
-        (st_wr_force ||
-         ((!(ld0_grant && (ld0_bank == st_wr_bank))) &&
-          (!(ld1_grant && (ld1_bank == st_wr_bank)))));
+            assign port_a_wr    = (i_refill_valid && (!inv_active_q)) || st_bank_wr_grant;
+            assign wr_line_addr = i_refill_valid ? refill_line_addr : st_wr_line_addr;
 
-    // Per-bank single-port SRAM arrays (4 banks x P_NUM_WAYS ways x 128 x 64-bit)
-    logic [p_bus_w-1:0] bank_rdata_q [0:p_num_banks-1][0:P_NUM_WAYS-1];
+            assign ld0_conflict = ld0_cache_req && (inv_active_q || i_refill_valid || st_wr_force);
+            assign ld0_grant    = ld0_cache_req && (!ld0_conflict);
 
-    genvar g_b;
+            assign ld1_conflict = ld1_cache_req && (inv_active_q || (port_a_wr && (ld1_line_addr == wr_line_addr)));
+            assign ld1_grant    = ld1_cache_req && (!ld1_conflict);
+        end
+        else begin : g_tdp_arb_1r
+            assign ld1_cache_req    = 1'b0;
+            assign ld1_st_pa_match  = 1'b0;
+            assign ld1_st_addr_coll = 1'b0;
+
+            assign st_bank_wr_grant =
+                st_cache_wr_pend_q &&
+                (!i_refill_valid) &&
+                (!inv_active_q) &&
+                (st_wr_force || (!ld0_cache_req));
+
+            assign port_a_wr    = (i_refill_valid && (!inv_active_q)) || st_bank_wr_grant;
+            assign wr_line_addr = i_refill_valid ? refill_line_addr : st_wr_line_addr;
+
+            assign ld0_conflict = ld0_cache_req && (inv_active_q || i_refill_valid || st_wr_force);
+            assign ld0_grant    = ld0_cache_req && (!ld0_conflict);
+            assign ld1_conflict = 1'b0;
+            assign ld1_grant    = 1'b0;
+        end
+    endgenerate
+
+    // -------------------------------------------------------------------------
+    // Per-Way Unified 512x64 Data BRAM (2x 512x32 -> 2x RAMB18E1 per way in 1RW)
+    // -------------------------------------------------------------------------
+    logic [p_line_addr_w-1:0] port_a_addr;
+    logic [p_line_addr_w-1:0] port_b_addr;
+    logic [p_bus_w-1:0]       port_a_wdata;
+    logic [p_bus_w-1:0]       way_rdata_a [0:P_NUM_WAYS-1];
+    logic [p_bus_w-1:0]       way_rdata_b [0:P_NUM_WAYS-1];
+
+    assign port_a_addr  = i_refill_valid   ? refill_line_addr :
+                          st_bank_wr_grant ? st_wr_line_addr  :
+                                             ld0_line_addr;
+    assign port_b_addr  = ld1_line_addr;
+    assign port_a_wdata = st_bank_wr_grant ? st_data_q : i_refill_data;
+
     genvar g_w;
-    genvar g_ds;
     genvar g_byte;
     generate
-        for (g_b = 0; g_b < p_num_banks; g_b = g_b + 1) begin : g_bank
-            logic                     b_refill_sel;
-            logic                     b_ld0_sel;
-            logic                     b_ld1_sel;
-            logic                     b_st_sel;
+        for (g_w = 0; g_w < P_NUM_WAYS; g_w = g_w + 1) begin : g_way
+            logic [31:0] data_sram_lo [0:p_line_depth-1];
+            logic [31:0] data_sram_hi [0:p_line_depth-1];
+            logic [31:0] rdata_a_lo_q;
+            logic [31:0] rdata_a_hi_q;
+            logic        way_we_refill;
+            logic        way_we_st;
+            logic [7:0]  way_byte_we;
 
-            logic [p_bank_addr_w-1:0] b_addr;
-            logic [p_bus_w-1:0]       b_wdata;
-            assign b_refill_sel = i_refill_valid && (refill_bank == 2'(g_b));
-            assign b_ld0_sel    = ld0_grant && (ld0_bank == 2'(g_b));
-            assign b_ld1_sel    = ld1_grant && (ld1_bank == 2'(g_b));
-            assign b_st_sel     = st_bank_wr_grant && (st_wr_bank == 2'(g_b));
+            assign way_we_refill = (!inv_active_q) && i_refill_valid && (refill_way_eff == p_way_w'(g_w));
+            assign way_we_st     = st_bank_wr_grant && (st_cache_wr_way_q == p_way_w'(g_w));
 
-            for (g_ds = 0; g_ds < 4; g_ds = g_ds + 1) begin : g_wdata_slice
-                logic b_st_data_sel;
-                assign b_st_data_sel          = st_wr_pend_dp_q[g_b][g_ds] && (!b_refill_sel);
-                assign b_wdata[g_ds*16 +: 16] = b_st_data_sel
-                                                ? st_data_q[g_ds*16 +: 16]
-                                                : i_refill_data[g_ds*16 +: 16];
+            for (g_byte = 0; g_byte < 8; g_byte = g_byte + 1) begin : g_byte_we
+                assign way_byte_we[g_byte] = way_we_refill || (way_we_st && st_mask_q[g_byte]);
             end
 
-            always_comb begin
-                b_addr = ld0_bank_addr;
-
-                if (b_refill_sel) begin
-                    b_addr = refill_bank_addr;
-                end
-                else if (b_ld0_sel) begin
-                    b_addr = ld0_bank_addr;
-                end
-                else if (b_ld1_sel) begin
-                    b_addr = ld1_bank_addr;
-                end
-                else if (b_st_sel) begin
-                    b_addr = st_wr_bank_addr;
-                end
-            end
-
-            for (g_w = 0; g_w < P_NUM_WAYS; g_w = g_w + 1) begin : g_way
-                logic [p_bus_w-1:0]    data_sram [0:p_bank_depth-1];
-                (* keep *) logic       way_we_refill;
-                (* keep *) logic       way_we_st;
-                (* keep *) logic [7:0] way_byte_we;
-
-                assign way_we_refill = b_refill_sel && (refill_way_eff == p_way_w'(g_w));
-                assign way_we_st     = b_st_sel && (st_cache_wr_way_q == p_way_w'(g_w));
-
-                for (g_byte = 0; g_byte < 8; g_byte = g_byte + 1) begin : g_byte_we
-                    assign way_byte_we[g_byte] = way_we_refill || (way_we_st && st_mask_q[g_byte]);
-                end
-
-                always_ff @(posedge clk) begin
-                    for (int byte_i = 0; byte_i < 8; byte_i = byte_i + 1) begin
-                        if (way_byte_we[byte_i]) begin
-                            data_sram[b_addr][byte_i*8 +: 8] <= b_wdata[byte_i*8 +: 8];
-                        end
+            always_ff @(posedge clk) begin
+                for (int b = 0; b < 4; b = b + 1) begin
+                    if (way_byte_we[b]) begin
+                        data_sram_lo[port_a_addr][b*8 +: 8] <= port_a_wdata[b*8 +: 8];
                     end
                 end
+                rdata_a_lo_q <= data_sram_lo[port_a_addr];
+            end
 
-                // Unconditional synchronous SRAM read (qualified by s2_ld*_valid_q)
-                always_ff @(posedge clk) begin
-                    bank_rdata_q[g_b][g_w] <= data_sram[b_addr];
+            always_ff @(posedge clk) begin
+                for (int b = 0; b < 4; b = b + 1) begin
+                    if (way_byte_we[b + 4]) begin
+                        data_sram_hi[port_a_addr][b*8 +: 8] <= port_a_wdata[(b + 4)*8 +: 8];
+                    end
                 end
+                rdata_a_hi_q <= data_sram_hi[port_a_addr];
+            end
+
+            assign way_rdata_a[g_w] = {rdata_a_hi_q, rdata_a_lo_q};
+
+            if (P_NUM_RD > 1) begin : g_way_port_b
+                logic [31:0] rdata_b_lo_q;
+                logic [31:0] rdata_b_hi_q;
+
+                always_ff @(posedge clk) begin
+                    rdata_b_lo_q <= data_sram_lo[port_b_addr];
+                end
+
+                always_ff @(posedge clk) begin
+                    rdata_b_hi_q <= data_sram_hi[port_b_addr];
+                end
+
+                assign way_rdata_b[g_w] = {rdata_b_hi_q, rdata_b_lo_q};
+            end
+            else begin : g_way_no_port_b
+                assign way_rdata_b[g_w] = '0;
             end
         end
     endgenerate
 
     // -------------------------------------------------------------------------
-    // MEM1 -> MEM2 Pipeline Registers (Tags, Valid, Bank Select, PA Tag)
+    // Tag SRAM, Valid Array & Tag Comparators
+    // - P_NUM_RD == 1: 1W+2R RAM64M tag_ram & valid_ram, sequential invalidate,
+    //   shared ld0/refill-dup comparator + combinational st_probe comparator,
+    //   all using 3-bit-grouped CARRY4 chains.
+    // - P_NUM_RD >  1: 1W3R tag_ram + FF valid_q (baseline 2-port mode).
     // -------------------------------------------------------------------------
     logic                     s2_ld0_valid_q;
     logic                     s2_ld0_conflict_q;
     logic                     s2_ld0_is_mmio_q;
     logic                     s2_ld0_st_fwd_q;
-    (* keep *) logic [1:0]    s2_ld0_bank_rep_q [0:P_NUM_WAYS-1][0:3];
     logic [p_tag_w-1:0]       s2_ld0_pa_tag_q;
     logic [P_NUM_WAYS-1:0]    s2_ld0_way_valid_q;
-    logic [p_tag_w-1:0]       s2_ld0_way_tag_q [0:P_NUM_WAYS-1];
+    logic [P_NUM_WAYS-1:0]    s2_ld0_hit_vec;
+    logic [p_tag_w-1:0]       s2_ld1_way_tag [0:P_NUM_WAYS-1];
+    logic [P_NUM_WAYS-1:0]    ld1_valid_comb;
 
-    logic                     s2_ld1_valid_q;
-    logic                     s2_ld1_conflict_q;
-    logic                     s2_ld1_is_mmio_q;
-    logic                     s2_ld1_st_fwd_q;
-    (* keep *) logic [1:0]    s2_ld1_bank_rep_q [0:P_NUM_WAYS-1][0:3];
-    logic [p_tag_w-1:0]       s2_ld1_pa_tag_q;
-    logic [P_NUM_WAYS-1:0]    s2_ld1_way_valid_q;
-    logic [p_tag_w-1:0]       s2_ld1_way_tag_q [0:P_NUM_WAYS-1];
-
-    // Tag RAM synchronous read (MEM1 -> MEM2) and refill tag write
     always_ff @(posedge clk) begin
-        if (i_refill_valid && i_refill_last) begin
-            tag_ram[refill_way_q][refill_set] <= refill_tag;
-        end
-
-        // Unconditional synchronous Tag SRAM reads (qualified by s2_ld*_valid_q / AXI_ST_PROBE / refill_probe_check_q)
         refill_tag_d1_q <= refill_tag;
-        for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-            s2_ld0_way_tag_q[w]   <= tag_ram[w][ld0_set];
-            s2_ld1_way_tag_q[w]   <= tag_ram[w][ld1_set];
-            st_probe_tag_q[w]     <= tag_ram[w][i_st_pa[p_tag_lsb-1:6]];
-            refill_probe_tag_q[w] <= tag_ram[w][refill_set];
-        end
     end
 
-    // Fanout-balanced refill/invalidate control for valid_q & rr_way_q (8 sets/group)
-    localparam int p_set_grps = (P_NUM_SETS + 7) / 8;
-    (* keep *) logic [p_set_grps-1:0] inv_all_grp;
-    (* keep *) logic [p_set_grps-1:0] refill_last_grp;
-
-    genvar g_sg;
     generate
-        for (g_sg = 0; g_sg < p_set_grps; g_sg = g_sg + 1) begin : g_set_grp
-            assign inv_all_grp[g_sg]     = i_invalidate_all;
-            assign refill_last_grp[g_sg] =
-                (!inv_all_grp[g_sg]) && i_refill_valid && i_refill_last &&
-                (refill_set[p_set_w-1:3] == (p_set_w-3)'(g_sg));
+        if (P_NUM_RD == 1) begin : g_tag_valid_1r
+            logic [p_set_w-1:0]    inv_cnt_q;
+            logic [P_NUM_WAYS-1:0] valid_ram [0:P_NUM_SETS-1];
+            logic [p_set_w-1:0]    ld0_tag_addr;
+            logic [p_set_w-1:0]    st_probe_set;
+            logic [P_NUM_WAYS-1:0] ld0_valid_rd;
+            logic [P_NUM_WAYS-1:0] st_probe_valid_rd;
+            logic [P_NUM_WAYS-1:0] refill_valid_nxt;
+            logic [p_set_w-1:0]    valid_wr_addr;
+            logic                  valid_wr_en;
+            logic [P_NUM_WAYS-1:0] valid_wr_data;
+            logic [p_tag_w-1:0]    ld0_tag_q      [0:P_NUM_WAYS-1];
+            logic [p_tag_w-1:0]    st_probe_tag   [0:P_NUM_WAYS-1];
+            logic [p_tag_w-1:0]    shared_cmp_tag;
+            logic [P_NUM_WAYS-1:0] shared_cmp_valid;
+            logic [P_NUM_WAYS-1:0] shared_tag_hit_vec;
+
+            // ld0 is always conflicted when i_refill_valid is asserted, so refill beat0
+            // and refill last safely share port 1 address without extra muxing on ld0 path.
+            assign ld0_tag_addr =
+                ((!inv_active_q) && i_refill_valid && (i_refill_last || (i_refill_beat == 3'd0)))
+                ? refill_set : ld0_set;
+            assign st_probe_set = st_pa_q[p_tag_lsb-1:6];
+
+            assign ld0_valid_rd          = valid_ram[ld0_tag_addr];
+            assign st_probe_valid_rd     = valid_ram[st_probe_set];
+            assign refill_set_valid_comb = ld0_valid_rd;
+            assign ld1_valid_comb        = '0;
+
+            assign refill_valid_nxt = (ld0_valid_rd & (~refill_dup_vec_q)) | (P_NUM_WAYS'(1) << refill_way_q);
+            assign valid_wr_en      = inv_active_q || (i_refill_valid && i_refill_last);
+            assign valid_wr_addr    = inv_active_q ? inv_cnt_q : refill_set;
+            assign valid_wr_data    = inv_active_q ? '0        : refill_valid_nxt;
+
+            always_ff @(posedge clk) begin
+                if (valid_wr_en) begin
+                    valid_ram[valid_wr_addr] <= valid_wr_data;
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    inv_active_q         <= 1'b1;
+                    inv_cnt_q            <= '0;
+                    refill_way_q         <= '0;
+                    refill_probe_check_q <= 1'b0;
+                    refill_probe_valid_q <= '0;
+                    refill_dup_vec_q     <= '0;
+                end
+                else begin
+                    refill_probe_check_q <= (!i_invalidate_all) && refill_beat0_req;
+
+                    if (i_invalidate_all) begin
+                        inv_active_q         <= 1'b1;
+                        inv_cnt_q            <= '0;
+                        refill_probe_valid_q <= '0;
+                        refill_dup_vec_q     <= '0;
+                    end
+                    else if (inv_active_q) begin
+                        if (inv_cnt_q == p_set_w'(P_NUM_SETS - 1)) begin
+                            inv_active_q <= 1'b0;
+                        end
+                        else begin
+                            inv_cnt_q <= inv_cnt_q + p_set_w'(1);
+                        end
+                    end
+                    else begin
+                        if (refill_beat0_req) begin
+                            refill_way_q         <= victim_way_comb;
+                            refill_probe_valid_q <= ld0_valid_rd;
+                        end
+                        if (refill_probe_check_q) begin
+                            refill_dup_vec_q <= refill_dup_vec;
+                        end
+                    end
+                end
+            end
+
+            // MEM1 -> MEM2 control & metadata registers (Port 0)
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    s2_ld0_valid_q     <= 1'b0;
+                    s2_ld0_conflict_q  <= 1'b0;
+                    s2_ld0_is_mmio_q   <= 1'b0;
+                    s2_ld0_st_fwd_q    <= 1'b0;
+                    s2_ld0_way_valid_q <= '0;
+                end
+                else if (i_flush) begin
+                    s2_ld0_valid_q     <= 1'b0;
+                    s2_ld0_conflict_q  <= 1'b0;
+                    s2_ld0_is_mmio_q   <= 1'b0;
+                    s2_ld0_st_fwd_q    <= 1'b0;
+                    s2_ld0_way_valid_q <= '0;
+                end
+                else begin
+                    s2_ld0_valid_q     <= i_ld0_valid;
+                    s2_ld0_conflict_q  <= ld0_conflict;
+                    s2_ld0_is_mmio_q   <= ld0_is_mmio;
+                    s2_ld0_st_fwd_q    <= i_ld0_valid && st_cache_hazard && ld0_st_pa_match;
+                    s2_ld0_way_valid_q <= inv_active_q ? '0 : ld0_valid_rd;
+                end
+            end
+
+            // Per-way 1W+2R RAM64M tag_ram
+            for (genvar g_tw1 = 0; g_tw1 < P_NUM_WAYS; g_tw1 = g_tw1 + 1) begin : g_tag_way_1r
+                logic [p_tag_w-1:0] tag_ram [0:P_NUM_SETS-1];
+                logic               way_tag_we;
+
+                assign way_tag_we = (!inv_active_q) && i_refill_valid && i_refill_last
+                                 && (refill_way_q == p_way_w'(g_tw1));
+
+                always_ff @(posedge clk) begin
+                    if (way_tag_we) begin
+                        tag_ram[refill_set] <= refill_tag;
+                    end
+                    ld0_tag_q[g_tw1] <= tag_ram[ld0_tag_addr];
+                end
+
+                assign st_probe_tag[g_tw1]  = tag_ram[st_probe_set];
+                assign s2_ld1_way_tag[g_tw1] = '0;
+            end
+
+            // Shared 3-bit-grouped CARRY4 tag comparators (ld0 / refill_dup) + st_probe
+            assign shared_cmp_tag   = refill_probe_check_q ? refill_tag_d1_q      : s2_ld0_pa_tag_q;
+            assign shared_cmp_valid = refill_probe_check_q ? refill_probe_valid_q : s2_ld0_way_valid_q;
+
+            for (genvar g_tc = 0; g_tc < P_NUM_WAYS; g_tc = g_tc + 1) begin : g_tag_cmp_1r
+                logic [p_tcmp_w-1:0]    sh_a;
+                logic [p_tcmp_w-1:0]    sh_b;
+                logic [p_tcmp_grps-1:0] sh_grp_eq;
+                logic [p_tcmp_grps:0]   sh_sum;
+
+                logic [p_tcmp_w-1:0]    sp_a;
+                logic [p_tcmp_w-1:0]    sp_b;
+                logic [p_tcmp_grps-1:0] sp_grp_eq;
+                logic [p_tcmp_grps:0]   sp_sum;
+
+                assign sh_a = {shared_cmp_valid[g_tc], ld0_tag_q[g_tc]};
+                assign sh_b = {1'b1,                   shared_cmp_tag};
+
+                assign sp_a = {st_probe_valid_rd[g_tc], st_probe_tag[g_tc]};
+                assign sp_b = {1'b1,                    st_pa_q[P_PA_W-1:p_tag_lsb]};
+
+                for (genvar g_k = 0; g_k < p_tcmp_grps; g_k = g_k + 1) begin : g_grp
+                    localparam int p_lsb = g_k * 3;
+                    localparam int p_gw  = ((p_lsb + 3) <= p_tcmp_w) ? 3 : (p_tcmp_w - p_lsb);
+                    assign sh_grp_eq[g_k] = (sh_a[p_lsb +: p_gw] == sh_b[p_lsb +: p_gw]);
+                    assign sp_grp_eq[g_k] = (sp_a[p_lsb +: p_gw] == sp_b[p_lsb +: p_gw]);
+                end
+
+                assign sh_sum = {1'b0, sh_grp_eq} + (p_tcmp_grps + 1)'(1);
+                assign sp_sum = {1'b0, sp_grp_eq} + (p_tcmp_grps + 1)'(1);
+
+                assign shared_tag_hit_vec[g_tc] = sh_sum[p_tcmp_grps];
+                assign st_probe_hit_vec[g_tc]   = sp_sum[p_tcmp_grps];
+                assign s2_ld0_hit_vec[g_tc]     = shared_tag_hit_vec[g_tc];
+                assign refill_dup_vec[g_tc]     = shared_tag_hit_vec[g_tc] && (p_way_w'(g_tc) != refill_way_q);
+            end
+        end
+        else begin : g_tag_valid_2r
+            logic [P_NUM_SETS-1:0] valid_q [0:P_NUM_WAYS-1];
+            logic [p_set_w-1:0]    aux_tag_set;
+            logic [p_tag_w-1:0]    aux_probe_tag [0:P_NUM_WAYS-1];
+            logic [p_tag_w-1:0]    s2_ld0_way_tag [0:P_NUM_WAYS-1];
+            logic [P_NUM_WAYS-1:0] st_probe_valid_q;
+
+            assign inv_active_q = 1'b0;
+            assign aux_tag_set  = refill_beat0_req ? refill_set : i_st_pa[p_tag_lsb-1:6];
+
+            for (genvar g_vc = 0; g_vc < P_NUM_WAYS; g_vc = g_vc + 1) begin : g_vcomb
+                assign refill_set_valid_comb[g_vc] = valid_q[g_vc][refill_set];
+                assign ld1_valid_comb[g_vc]        = valid_q[g_vc][ld1_set];
+            end
+
+            for (genvar g_tw2 = 0; g_tw2 < P_NUM_WAYS; g_tw2 = g_tw2 + 1) begin : g_tag_way_2r
+                logic [p_tag_w-1:0] tag_ram [0:P_NUM_SETS-1];
+                logic [p_tag_w-1:0] ld0_tag_q;
+                logic [p_tag_w-1:0] ld1_tag_q;
+                logic [p_tag_w-1:0] aux_tag_q;
+                logic               way_tag_we;
+
+                assign way_tag_we = i_refill_valid && i_refill_last && (refill_way_q == p_way_w'(g_tw2));
+
+                always_ff @(posedge clk) begin
+                    if (way_tag_we) begin
+                        tag_ram[refill_set] <= refill_tag;
+                    end
+                    ld0_tag_q <= tag_ram[ld0_set];
+                    ld1_tag_q <= tag_ram[ld1_set];
+                    aux_tag_q <= tag_ram[aux_tag_set];
+                end
+
+                assign s2_ld0_way_tag[g_tw2] = ld0_tag_q;
+                assign s2_ld1_way_tag[g_tw2] = ld1_tag_q;
+                assign aux_probe_tag[g_tw2]  = aux_tag_q;
+
+                assign s2_ld0_hit_vec[g_tw2] =
+                    s2_ld0_way_valid_q[g_tw2] && (s2_ld0_way_tag[g_tw2] == s2_ld0_pa_tag_q);
+                assign refill_dup_vec[g_tw2] =
+                    refill_probe_valid_q[g_tw2] &&
+                    (aux_probe_tag[g_tw2] == refill_tag_d1_q) &&
+                    (p_way_w'(g_tw2) != refill_way_q);
+                assign st_probe_hit_vec[g_tw2] =
+                    st_probe_valid_q[g_tw2] && (aux_probe_tag[g_tw2] == st_pa_q[P_PA_W-1:p_tag_lsb]);
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    refill_way_q         <= '0;
+                    refill_probe_check_q <= 1'b0;
+                    refill_probe_valid_q <= '0;
+                    refill_dup_vec_q     <= '0;
+                    st_probe_valid_q     <= '0;
+                    for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                        valid_q[w] <= '0;
+                    end
+                end
+                else begin
+                    refill_probe_check_q <= (!i_invalidate_all) && refill_beat0_req;
+
+                    if (st_accept) begin
+                        for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                            st_probe_valid_q[w] <= valid_q[w][i_st_pa[p_tag_lsb-1:6]];
+                        end
+                    end
+
+                    if (i_invalidate_all) begin
+                        refill_probe_valid_q <= '0;
+                        refill_dup_vec_q     <= '0;
+                        for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                            valid_q[w] <= '0;
+                        end
+                    end
+                    else begin
+                        if (refill_beat0_req) begin
+                            refill_way_q <= victim_way_comb;
+                            for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                                refill_probe_valid_q[w] <= valid_q[w][refill_set];
+                            end
+                        end
+                        if (refill_probe_check_q) begin
+                            refill_dup_vec_q <= refill_dup_vec;
+                        end
+
+                        if (i_refill_valid && i_refill_last) begin
+                            for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                                if (refill_dup_vec_q[w]) begin
+                                    valid_q[w][refill_set] <= 1'b0;
+                                end
+                            end
+                            valid_q[refill_way_q][refill_set] <= 1'b1;
+                        end
+                    end
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    s2_ld0_valid_q     <= 1'b0;
+                    s2_ld0_conflict_q  <= 1'b0;
+                    s2_ld0_is_mmio_q   <= 1'b0;
+                    s2_ld0_st_fwd_q    <= 1'b0;
+                    s2_ld0_way_valid_q <= '0;
+                end
+                else if (i_flush) begin
+                    s2_ld0_valid_q     <= 1'b0;
+                    s2_ld0_conflict_q  <= 1'b0;
+                    s2_ld0_is_mmio_q   <= 1'b0;
+                    s2_ld0_st_fwd_q    <= 1'b0;
+                    s2_ld0_way_valid_q <= '0;
+                end
+                else begin
+                    s2_ld0_valid_q    <= i_ld0_valid;
+                    s2_ld0_conflict_q <= ld0_conflict;
+                    s2_ld0_is_mmio_q  <= ld0_is_mmio;
+                    s2_ld0_st_fwd_q   <= i_ld0_valid && st_cache_hazard && ld0_st_pa_match;
+                    for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                        s2_ld0_way_valid_q[w] <= valid_q[w][ld0_set];
+                    end
+                end
+            end
         end
     endgenerate
 
-    // Valid array & replacement pointer sequential updates
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            refill_way_q         <= '0;
-            refill_probe_check_q <= 1'b0;
-            refill_probe_valid_q <= '0;
-            refill_dup_vec_q     <= '0;
-            for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-                valid_q[w] <= '0;
-            end
-            for (int s = 0; s < P_NUM_SETS; s = s + 1) begin
-                rr_way_q[s] <= '0;
-            end
-        end
-        else begin
-            refill_probe_check_q <= (!i_invalidate_all) && i_refill_valid && (i_refill_beat == 3'd0);
-
-            if (i_invalidate_all) begin
-                refill_probe_valid_q <= '0;
-                refill_dup_vec_q     <= '0;
-            end
-            else begin
-                if (i_refill_valid && (i_refill_beat == 3'd0)) begin
-                    refill_way_q <= victim_way_comb;
-                    for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-                        refill_probe_valid_q[w] <= valid_q[w][refill_set];
-                    end
-                end
-                if (refill_probe_check_q) begin
-                    refill_dup_vec_q <= refill_dup_vec;
-                end
-            end
-
-            for (int s = 0; s < P_NUM_SETS; s = s + 1) begin
-                if (inv_all_grp[s >> 3]) begin
-                    for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-                        valid_q[w][s] <= 1'b0;
-                    end
-                end
-                else if (refill_last_grp[s >> 3] && (refill_set[2:0] == 3'(s & 7))) begin
-                    for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-                        if (refill_dup_vec_q[w]) begin
-                            valid_q[w][s] <= 1'b0;
-                        end
-                    end
-                    valid_q[refill_way_q][s] <= 1'b1;
-                    rr_way_q[s]              <= refill_way_q + p_way_w'(1);
-                end
-            end
-        end
-    end
-
-    // MEM1 -> MEM2 control & metadata registers
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            s2_ld0_valid_q     <= 1'b0;
-            s2_ld0_conflict_q  <= 1'b0;
-            s2_ld0_is_mmio_q   <= 1'b0;
-            s2_ld0_st_fwd_q    <= 1'b0;
-            s2_ld0_way_valid_q <= '0;
-
-            s2_ld1_valid_q     <= 1'b0;
-            s2_ld1_conflict_q  <= 1'b0;
-            s2_ld1_is_mmio_q   <= 1'b0;
-            s2_ld1_st_fwd_q    <= 1'b0;
-            s2_ld1_way_valid_q <= '0;
-        end
-        else if (i_flush) begin
-            s2_ld0_valid_q     <= 1'b0;
-            s2_ld0_conflict_q  <= 1'b0;
-            s2_ld0_is_mmio_q   <= 1'b0;
-            s2_ld0_st_fwd_q    <= 1'b0;
-            s2_ld0_way_valid_q <= '0;
-
-            s2_ld1_valid_q     <= 1'b0;
-            s2_ld1_conflict_q  <= 1'b0;
-            s2_ld1_is_mmio_q   <= 1'b0;
-            s2_ld1_st_fwd_q    <= 1'b0;
-            s2_ld1_way_valid_q <= '0;
-        end
-        else begin
-            s2_ld0_valid_q    <= i_ld0_valid;
-            s2_ld0_conflict_q <= ld0_conflict;
-            s2_ld0_is_mmio_q  <= ld0_is_mmio;
-            s2_ld0_st_fwd_q   <= i_ld0_valid && st_cache_hazard && ld0_st_pa_match;
-            for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-                s2_ld0_way_valid_q[w] <= valid_q[w][ld0_set];
-            end
-
-            s2_ld1_valid_q    <= i_ld1_valid;
-            s2_ld1_conflict_q <= ld1_conflict;
-            s2_ld1_is_mmio_q  <= ld1_is_mmio;
-            s2_ld1_st_fwd_q   <= i_ld1_valid && st_cache_hazard && ld1_st_pa_match;
-            for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-                s2_ld1_way_valid_q[w] <= valid_q[w][ld1_set];
-            end
-        end
-    end
-
     always_ff @(posedge clk) begin
-        for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-            for (int sl = 0; sl < 4; sl = sl + 1) begin
-                s2_ld0_bank_rep_q[w][sl] <= ld0_bank;
-                s2_ld1_bank_rep_q[w][sl] <= ld1_bank;
-            end
-        end
-        if (i_ld0_valid) begin
-            s2_ld0_pa_tag_q <= ld0_pa_tag;
-        end
-        if (i_ld1_valid) begin
-            s2_ld1_pa_tag_q <= ld1_pa_tag;
-        end
+        if (i_ld0_valid) s2_ld0_pa_tag_q <= ld0_pa_tag;
     end
 
     // AXI FSM & MMIO/Store Drain sequential state
@@ -728,12 +875,8 @@ module p8_l1_dcache_4bank #(
             st_aw_done_q       <= 1'b0;
             st_w_done_q        <= 1'b0;
             st_cache_wr_pend_q <= 1'b0;
-            for (int b = 0; b < p_num_banks; b = b + 1) begin
-                st_wr_pend_dp_q[b] <= 4'b0000;
-            end
             st_cache_wr_way_q  <= '0;
             st_wr_starve_q     <= 3'd0;
-            st_probe_valid_q   <= '0;
             mmio_resp_valid_q  <= 1'b0;
         end
         else begin
@@ -744,25 +887,16 @@ module p8_l1_dcache_4bank #(
                 st_is_mmio_q <= i_st_is_mmio;
                 st_aw_done_q <= 1'b0;
                 st_w_done_q  <= 1'b0;
-                for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-                    st_probe_valid_q[w] <= valid_q[w][i_st_pa[p_tag_lsb-1:6]];
-                end
             end
 
             if (axi_state_q == AXI_ST_PROBE) begin
                 if (st_probe_hit) begin
                     st_cache_wr_pend_q <= 1'b1;
-                    for (int b = 0; b < p_num_banks; b = b + 1) begin
-                        st_wr_pend_dp_q[b] <= {4{(st_wr_bank == 2'(b))}};
-                    end
                     st_cache_wr_way_q  <= st_probe_hit_way;
                 end
             end
             else if (st_bank_wr_grant) begin
                 st_cache_wr_pend_q <= 1'b0;
-                for (int b = 0; b < p_num_banks; b = b + 1) begin
-                    st_wr_pend_dp_q[b] <= 4'b0000;
-                end
             end
 
             if (st_bank_wr_grant || (!st_cache_wr_pend_q)) begin
@@ -772,57 +906,29 @@ module p8_l1_dcache_4bank #(
                 st_wr_starve_q <= st_wr_starve_q + 3'd1;
             end
 
-            if (st_aw_fire) begin
-                st_aw_done_q <= 1'b1;
-            end
-            if (st_w_fire) begin
-                st_w_done_q <= 1'b1;
-            end
+            if (st_aw_fire) st_aw_done_q <= 1'b1;
+            if (st_w_fire)  st_w_done_q  <= 1'b1;
         end
     end
 
-    (* keep *) logic [3:0] st_accept_dp;
-    (* keep *) logic [1:0] mmio_ld_accept_dp;
-    (* keep *) logic [2:0] mmio_r_fire_dp;
-
-    assign st_accept_dp      = {4{st_accept}};
-    assign mmio_ld_accept_dp = {2{mmio_ld_accept}};
-    assign mmio_r_fire_dp    = {3{mmio_r_fire}};
-
     always_ff @(posedge clk) begin
-        if (st_accept_dp[0]) begin
-            st_pa_q[27:0] <= i_st_pa[27:0];
-        end
-        if (st_accept_dp[1]) begin
-            st_pa_q[P_PA_W-1:28] <= i_st_pa[P_PA_W-1:28];
-        end
-        if (st_accept_dp[2]) begin
-            st_data_q[31:0] <= i_st_data[31:0];
-        end
-        if (st_accept_dp[3]) begin
-            st_data_q[p_bus_w-1:32] <= i_st_data[p_bus_w-1:32];
-            st_mask_q              <= i_st_mask;
+        if (st_accept) begin
+            st_pa_q   <= i_st_pa;
+            st_data_q <= i_st_data;
+            st_mask_q <= i_st_mask;
         end
 
-        if (mmio_ld_accept_dp[0]) begin
-            mmio_pa_q[31:0] <= i_mmio_ld_pa[31:0];
-        end
-        if (mmio_ld_accept_dp[1]) begin
-            mmio_pa_q[P_PA_W-1:32] <= i_mmio_ld_pa[P_PA_W-1:32];
-            mmio_size_q            <= i_mmio_ld_mem_size;
-            mmio_unsigned_q        <= i_mmio_ld_mem_unsigned;
-            mmio_tag_q             <= i_mmio_ld_tag;
-            mmio_rd_q              <= i_mmio_ld_rd;
-            mmio_rd_we_q           <= i_mmio_ld_rd_we;
+        if (mmio_ld_accept) begin
+            mmio_pa_q       <= i_mmio_ld_pa;
+            mmio_size_q     <= i_mmio_ld_mem_size;
+            mmio_unsigned_q <= i_mmio_ld_mem_unsigned;
+            mmio_tag_q      <= i_mmio_ld_tag;
+            mmio_rd_q       <= i_mmio_ld_rd;
+            mmio_rd_we_q    <= i_mmio_ld_rd_we;
         end
 
-        if (mmio_r_fire_dp[0]) begin
-            mmio_resp_data_q[31:0] <= i_mmio_axi_rdata[31:0];
-        end
-        if (mmio_r_fire_dp[1]) begin
-            mmio_resp_data_q[p_bus_w-1:32] <= i_mmio_axi_rdata[p_bus_w-1:32];
-        end
-        if (mmio_r_fire_dp[2]) begin
+        if (mmio_r_fire) begin
+            mmio_resp_data_q        <= i_mmio_axi_rdata;
             mmio_resp_tag_q         <= mmio_tag_q;
             mmio_resp_rd_q          <= mmio_rd_q;
             mmio_resp_rd_we_q       <= mmio_rd_we_q;
@@ -834,65 +940,27 @@ module p8_l1_dcache_4bank #(
     end
 
     // -------------------------------------------------------------------------
-    // MEM2 Tag Compare & 4-Way Data Selection (Low-Depth Combinational)
+    // MEM2 Way Data Selection (Port 0)
     // -------------------------------------------------------------------------
-    logic [P_NUM_WAYS-1:0] s2_ld0_hit_vec;
-    logic [P_NUM_WAYS-1:0] s2_ld1_hit_vec;
     logic                  s2_ld0_any_hit;
-    logic                  s2_ld1_any_hit;
-    logic [p_bus_w-1:0]    s2_ld0_way_data [0:P_NUM_WAYS-1];
-    logic [p_bus_w-1:0]    s2_ld1_way_data [0:P_NUM_WAYS-1];
     logic [p_bus_w-1:0]    s2_ld0_data_mux;
-    logic [p_bus_w-1:0]    s2_ld1_data_mux;
     logic [p_bus_w-1:0]    s2_ld0_data_fwd;
-    logic [p_bus_w-1:0]    s2_ld1_data_fwd;
-
-    genvar g_m2;
-    genvar g_sl;
-    generate
-        for (g_m2 = 0; g_m2 < P_NUM_WAYS; g_m2 = g_m2 + 1) begin : g_m2_cmp
-            assign s2_ld0_hit_vec[g_m2] =
-                s2_ld0_way_valid_q[g_m2] && (s2_ld0_way_tag_q[g_m2] == s2_ld0_pa_tag_q);
-            assign s2_ld1_hit_vec[g_m2] =
-                s2_ld1_way_valid_q[g_m2] && (s2_ld1_way_tag_q[g_m2] == s2_ld1_pa_tag_q);
-
-            for (g_sl = 0; g_sl < 4; g_sl = g_sl + 1) begin : g_bank_mux
-                assign s2_ld0_way_data[g_m2][g_sl*16 +: 16] =
-                    bank_rdata_q[s2_ld0_bank_rep_q[g_m2][g_sl]][g_m2][g_sl*16 +: 16];
-                assign s2_ld1_way_data[g_m2][g_sl*16 +: 16] =
-                    bank_rdata_q[s2_ld1_bank_rep_q[g_m2][g_sl]][g_m2][g_sl*16 +: 16];
-            end
-        end
-    endgenerate
 
     assign s2_ld0_any_hit = |s2_ld0_hit_vec;
-    assign s2_ld1_any_hit = |s2_ld1_hit_vec;
 
     always_comb begin
         s2_ld0_data_mux = '0;
         for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-            s2_ld0_data_mux = s2_ld0_data_mux | ({p_bus_w{s2_ld0_hit_vec[w]}} & s2_ld0_way_data[w]);
+            s2_ld0_data_mux = s2_ld0_data_mux | ({p_bus_w{s2_ld0_hit_vec[w]}} & way_rdata_a[w]);
         end
     end
 
-    always_comb begin
-        s2_ld1_data_mux = '0;
-        for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-            s2_ld1_data_mux = s2_ld1_data_mux | ({p_bus_w{s2_ld1_hit_vec[w]}} & s2_ld1_way_data[w]);
-        end
-    end
-
-    // Byte-wise forwarding overlay from draining store (st_data_q / st_mask_q
-    // are guaranteed stable across MEM1->MEM2 whenever st_cache_hazard was set).
-    genvar g_fb;
+    genvar g_fb0;
     generate
-        for (g_fb = 0; g_fb < 8; g_fb = g_fb + 1) begin : g_st_fwd_mux
-            assign s2_ld0_data_fwd[g_fb*8 +: 8] =
-                (s2_ld0_st_fwd_q && st_mask_q[g_fb]) ? st_data_q[g_fb*8 +: 8]
-                                                     : s2_ld0_data_mux[g_fb*8 +: 8];
-            assign s2_ld1_data_fwd[g_fb*8 +: 8] =
-                (s2_ld1_st_fwd_q && st_mask_q[g_fb]) ? st_data_q[g_fb*8 +: 8]
-                                                     : s2_ld1_data_mux[g_fb*8 +: 8];
+        for (g_fb0 = 0; g_fb0 < 8; g_fb0 = g_fb0 + 1) begin : g_st_fwd_mux0
+            assign s2_ld0_data_fwd[g_fb0*8 +: 8] =
+                (s2_ld0_st_fwd_q && st_mask_q[g_fb0]) ? st_data_q[g_fb0*8 +: 8]
+                                                      : s2_ld0_data_mux[g_fb0*8 +: 8];
         end
     endgenerate
 
@@ -903,12 +971,92 @@ module p8_l1_dcache_4bank #(
     assign o_ld0_s2_miss          = s2_ld0_valid_q && (!s2_ld0_conflict_q) && (!s2_ld0_is_mmio_q) && (!s2_ld0_any_hit);
     assign o_ld0_s2_data          = s2_ld0_data_fwd;
 
-    assign o_ld1_s2_valid         = s2_ld1_valid_q;
-    assign o_ld1_s2_bank_conflict = s2_ld1_valid_q && s2_ld1_conflict_q;
-    assign o_ld1_s2_is_mmio       = s2_ld1_valid_q && s2_ld1_is_mmio_q;
-    assign o_ld1_s2_hit           = s2_ld1_valid_q && (!s2_ld1_conflict_q) && (!s2_ld1_is_mmio_q) && s2_ld1_any_hit;
-    assign o_ld1_s2_miss          = s2_ld1_valid_q && (!s2_ld1_conflict_q) && (!s2_ld1_is_mmio_q) && (!s2_ld1_any_hit);
-    assign o_ld1_s2_data          = s2_ld1_data_fwd;
+    // -------------------------------------------------------------------------
+    // MEM2 Pipeline, Tag Compare & Way Data Selection (Port 1, optional)
+    // -------------------------------------------------------------------------
+    generate
+        if (P_NUM_RD > 1) begin : g_ld1_pipe
+            logic                     s2_ld1_valid_q;
+            logic                     s2_ld1_conflict_q;
+            logic                     s2_ld1_is_mmio_q;
+            logic                     s2_ld1_st_fwd_q;
+            logic [p_tag_w-1:0]       s2_ld1_pa_tag_q;
+            logic [P_NUM_WAYS-1:0]    s2_ld1_way_valid_q;
+            logic [P_NUM_WAYS-1:0]    s2_ld1_hit_vec;
+            logic                     s2_ld1_any_hit;
+            logic [p_bus_w-1:0]       s2_ld1_data_mux;
+            logic [p_bus_w-1:0]       s2_ld1_data_fwd;
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    s2_ld1_valid_q     <= 1'b0;
+                    s2_ld1_conflict_q  <= 1'b0;
+                    s2_ld1_is_mmio_q   <= 1'b0;
+                    s2_ld1_st_fwd_q    <= 1'b0;
+                    s2_ld1_way_valid_q <= '0;
+                end
+                else if (i_flush) begin
+                    s2_ld1_valid_q     <= 1'b0;
+                    s2_ld1_conflict_q  <= 1'b0;
+                    s2_ld1_is_mmio_q   <= 1'b0;
+                    s2_ld1_st_fwd_q    <= 1'b0;
+                    s2_ld1_way_valid_q <= '0;
+                end
+                else begin
+                    s2_ld1_valid_q     <= i_ld1_valid;
+                    s2_ld1_conflict_q  <= ld1_conflict;
+                    s2_ld1_is_mmio_q   <= ld1_is_mmio;
+                    s2_ld1_st_fwd_q    <= i_ld1_valid && st_cache_hazard && ld1_st_pa_match;
+                    s2_ld1_way_valid_q <= ld1_valid_comb;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                if (i_ld1_valid) s2_ld1_pa_tag_q <= ld1_pa_tag;
+            end
+
+            for (genvar g_m2_1 = 0; g_m2_1 < P_NUM_WAYS; g_m2_1 = g_m2_1 + 1) begin : g_m2_cmp1
+                assign s2_ld1_hit_vec[g_m2_1] =
+                    s2_ld1_way_valid_q[g_m2_1] && (s2_ld1_way_tag[g_m2_1] == s2_ld1_pa_tag_q);
+            end
+
+            assign s2_ld1_any_hit = |s2_ld1_hit_vec;
+
+            always_comb begin
+                s2_ld1_data_mux = '0;
+                for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                    s2_ld1_data_mux = s2_ld1_data_mux | ({p_bus_w{s2_ld1_hit_vec[w]}} & way_rdata_b[w]);
+                end
+            end
+
+            for (genvar g_fb1 = 0; g_fb1 < 8; g_fb1 = g_fb1 + 1) begin : g_st_fwd_mux1
+                assign s2_ld1_data_fwd[g_fb1*8 +: 8] =
+                    (s2_ld1_st_fwd_q && st_mask_q[g_fb1]) ? st_data_q[g_fb1*8 +: 8]
+                                                          : s2_ld1_data_mux[g_fb1*8 +: 8];
+            end
+
+            assign o_ld1_s2_valid         = s2_ld1_valid_q;
+            assign o_ld1_s2_bank_conflict = s2_ld1_valid_q && s2_ld1_conflict_q;
+            assign o_ld1_s2_is_mmio       = s2_ld1_valid_q && s2_ld1_is_mmio_q;
+            assign o_ld1_s2_hit           = s2_ld1_valid_q && (!s2_ld1_conflict_q) && (!s2_ld1_is_mmio_q) && s2_ld1_any_hit;
+            assign o_ld1_s2_miss          = s2_ld1_valid_q && (!s2_ld1_conflict_q) && (!s2_ld1_is_mmio_q) && (!s2_ld1_any_hit);
+            assign o_ld1_s2_data          = s2_ld1_data_fwd;
+        end
+        else begin : g_no_ld1_pipe
+            logic unused_ld1_misc;
+            assign unused_ld1_misc        = ld1_cache_req ^ ld1_st_pa_match ^ ld1_st_addr_coll
+                                          ^ ld1_conflict ^ ld1_grant ^ ld1_is_mmio ^ (^ld1_set)
+                                          ^ (^ld1_pa_tag) ^ (^ld1_line_addr) ^ (^s2_ld1_way_tag[0])
+                                          ^ (^port_b_addr) ^ (^way_rdata_b[0]) ^ (^ld1_valid_comb)
+                                          ^ ld0_grant ^ port_a_wr ^ (^wr_line_addr);
+            assign o_ld1_s2_valid         = 1'b0;
+            assign o_ld1_s2_bank_conflict = 1'b0;
+            assign o_ld1_s2_is_mmio       = 1'b0;
+            assign o_ld1_s2_hit           = 1'b0;
+            assign o_ld1_s2_miss          = 1'b0;
+            assign o_ld1_s2_data          = '0;
+        end
+    endgenerate
 
     assign o_mmio_ld_resp_valid        = mmio_resp_valid_q;
     assign o_mmio_ld_resp_data         = mmio_resp_data_q;

@@ -29,7 +29,14 @@ module p8_core_top #(
     parameter int                  P_ENABLE_ZBB      = p8_pkg::p_enable_zbb,
     parameter int                  P_ENABLE_ZBS      = p8_pkg::p_enable_zbs,
     parameter int                  P_ENABLE_ZBC      = p8_pkg::p_enable_zbc,
-    parameter int                  P_ENABLE_ZICOND   = p8_pkg::p_enable_zicond
+    parameter bit P_USE_BOOTH_MUL  = 1'b0,
+    parameter int                  P_ENABLE_ZICOND   = p8_pkg::p_enable_zicond,
+    parameter bit                  P_ENABLE_COMMIT_PC_OBS = 1'b0,
+    parameter bit                  P_ENABLE_LATE_ALU = 1'b0,
+    parameter bit                  P_ENABLE_ZMV      = 1'b0,
+    parameter int unsigned         P_CORE_W          = 3,
+    parameter int unsigned         P_NUM_MEM         = 1,
+    parameter bit                  P_ENABLE_SLOW_WB  = 1'b0
 ) (
     input  wire logic                   clk,
     input  wire logic                   rst_n,
@@ -188,13 +195,14 @@ module p8_core_top #(
     // Local Parameters
     // ========================================================================
     localparam int p_fetch_w     = p8_pkg::p_fetch_w;
-    localparam int p_issue_w     = p8_pkg::p_issue_w;
-    localparam int p_num_agu     = p8_pkg::p_num_agu_def;
-    localparam int p_num_wakeup  = 8;
+    localparam int p_issue_w     = P_CORE_W;
+    localparam int p_num_agu     = P_NUM_MEM;
+    localparam int p_num_wakeup  = ((P_NUM_ALU >= 2) ? 2 : 1) + ((P_NUM_MEM >= 2) ? 2 : 1) + (P_ENABLE_SLOW_WB ? 1 : 0);
     localparam int p_rob_depth   = p8_pkg::p_rob_depth;
     localparam int p_tag_w       = p8_pkg::p_tag_w;
     localparam int p_uop_w       = p8_pkg::p_uop_w; // Bit width of p8_pkg::dec_uop_t
-    localparam int p_icq_cnt_w   = $clog2(p8_pkg::p_icq_depth + 1);
+    localparam int p_icq_depth   = p8_pkg::p_icq_depth;
+    localparam int p_icq_cnt_w   = $clog2(p_icq_depth + 1);
     localparam int p_itcm_addr_w = 17;
     localparam int p_dtcm_addr_w = 16;
 
@@ -353,16 +361,17 @@ module p8_core_top #(
     logic [p_issue_w*p_uop_w-1:0]  icq_i_enq_uop;
     logic [p_issue_w*p_tag_w-1:0]  icq_i_enq_tag;
     logic [p_issue_w-1:0]          icq_i_enq_rs1_rdy;
+    logic [p_issue_w-1:0]          icq_i_enq_rs1_from_rob;
     logic [p_issue_w*p_tag_w-1:0]  icq_i_enq_rs1_tag;
-    logic [p_issue_w*P_XLEN-1:0]   icq_i_enq_rs1_data;
     logic [p_issue_w-1:0]          icq_i_enq_rs2_rdy;
+    logic [p_issue_w-1:0]          icq_i_enq_rs2_from_rob;
     logic [p_issue_w*p_tag_w-1:0]  icq_i_enq_rs2_tag;
-    logic [p_issue_w*P_XLEN-1:0]   icq_i_enq_rs2_data;
     logic [p_issue_w-1:0]          icq_o_enq_ready;
 
-    logic [p_num_wakeup-1:0]       icq_i_wk_valid;
+    logic [p_num_wakeup-1:0]         icq_i_wk_valid;
     logic [p_num_wakeup*p_tag_w-1:0] icq_i_wk_tag;
-    logic [p_num_wakeup*P_XLEN-1:0]  icq_i_wk_data;
+    logic [2:0]                      icq_i_ret_valid;
+    logic [3*p_tag_w-1:0]            icq_i_ret_tag;
 
     logic [P_NUM_ALU-1:0]          icq_i_alu_ready;
     logic                          icq_i_bru_ready;
@@ -374,8 +383,10 @@ module p8_core_top #(
     logic [p_issue_w-1:0]          icq_o_iss_valid;
     logic [p_issue_w*p_uop_w-1:0]  icq_o_iss_uop;
     logic [p_issue_w*p_tag_w-1:0]  icq_o_iss_tag;
-    logic [p_issue_w*P_XLEN-1:0]   icq_o_iss_rs1_data;
-    logic [p_issue_w*P_XLEN-1:0]   icq_o_iss_rs2_data;
+    logic [p_issue_w*p_tag_w-1:0]  icq_o_iss_rs1_tag;
+    logic [p_issue_w*p_tag_w-1:0]  icq_o_iss_rs2_tag;
+    logic [p_issue_w-1:0]          icq_o_iss_rs1_from_rob;
+    logic [p_issue_w-1:0]          icq_o_iss_rs2_from_rob;
     logic                          icq_i_ex1_wk0_valid;
     logic [p_tag_w-1:0]            icq_i_ex1_wk0_tag;
     logic                          icq_i_ex1_wk1_valid;
@@ -969,8 +980,30 @@ module p8_core_top #(
     logic [P_XLEN-1:0]             wb_o_rob_rdata4;
     logic                          wb_o_rob_rdone5;
     logic [P_XLEN-1:0]             wb_o_rob_rdata5;
+    logic [p_tag_w-1:0]            wb_i_rob_done_rtag0;
+    logic [p_tag_w-1:0]            wb_i_rob_done_rtag1;
+    logic [p_tag_w-1:0]            wb_i_rob_done_rtag2;
+    logic [p_tag_w-1:0]            wb_i_rob_done_rtag3;
+    logic [p_tag_w-1:0]            wb_i_rob_done_rtag4;
+    logic [p_tag_w-1:0]            wb_i_rob_done_rtag5;
+    logic                          wb_o_rob_id_rdone0;
+    logic                          wb_o_rob_id_rdone1;
+    logic                          wb_o_rob_id_rdone2;
+    logic                          wb_o_rob_id_rdone3;
+    logic                          wb_o_rob_id_rdone4;
+    logic                          wb_o_rob_id_rdone5;
     logic [31:1]                   wb_o_surv_busy;
     logic [32*p_tag_w-1:p_tag_w]   wb_o_surv_tag;
+    logic                          wb_o_br_recov_busy;
+    logic                          wb_o_sb_recov_valid;
+    logic [4:0]                    wb_o_sb_recov_rd;
+    logic [p_tag_w-1:0]            wb_o_sb_recov_tag;
+    logic                          wb_o_sb_recov_valid1;
+    logic [4:0]                    wb_o_sb_recov_rd1;
+    logic [p_tag_w-1:0]            wb_o_sb_recov_tag1;
+    logic                          wb_o_sb_recov_valid2;
+    logic [4:0]                    wb_o_sb_recov_rd2;
+    logic [p_tag_w-1:0]            wb_o_sb_recov_tag2;
 
     // ========================================================================
     // Instance-Boundary Signals: Memory Bridge (u_mem_bridge)
@@ -1151,7 +1184,7 @@ module p8_core_top #(
     assign unused_amo_res_valid = amo_o_res_valid;
 
     // ========================================================================
-    // Local Glue State Registers (*_q)
+    // Local Glue State Registers (_q)
     // ========================================================================
     // 1-cycle dynamic boot redirect to i_reset_pc on reset release
     logic                          reset_boot_pending_q;
@@ -1225,6 +1258,17 @@ module p8_core_top #(
         logic                rd_we;
     } mem_rpl_entry_t;
 
+    typedef struct packed {
+        logic [P_XLEN-1:0]   va;
+        logic                is_load;
+        logic                is_store;
+        logic [P_XLEN-1:0]   st_data;
+        logic [2:0]          mem_size;
+        logic                mem_unsigned;
+        logic [4:0]          rd;
+        logic                rd_we;
+    } mem_rpl_payload_t;
+
     mem_rpl_entry_t                m1_trk_p0_s1_q;
     mem_rpl_entry_t                m1_trk_p0_s2_q;
     mem_rpl_entry_t                m1_trk_p1_s1_q;
@@ -1232,19 +1276,17 @@ module p8_core_top #(
     logic                          m1_trk_p0_s1_v_q;
     logic                          m1_trk_p1_s1_v_q;
 
-    mem_rpl_entry_t                mem_rpl_q [0:7];
+    // Distributed RAM for replay payload + 8-entry tag FF array for partial-rollback tag-kill check
+    mem_rpl_payload_t              mem_rpl_ram_even [0:3];
+    mem_rpl_payload_t              mem_rpl_ram_odd  [0:3];
+    mem_rpl_payload_t              mem_rpl_ram_1b   [0:7];
+    logic [p_tag_w-1:0]            mem_rpl_tag_q    [0:7];
     logic [2:0]                    mem_rpl_head_q;
     logic [2:0]                    mem_rpl_tail_q;
     logic [3:0]                    mem_rpl_count_q;
     logic [1:0]                    mem_rpl_wait_q;
     logic                          mem_rpl_busy;
     logic                          mem_rpl_pop;
-
-    // Shadow PC table for o_commit_pc0..2 observability (12 ROB entries)
-    logic [P_XLEN-1:0]             commit_pc_tbl_q [0:p_rob_depth-1];
-    logic [P_XLEN-1:0]             commit_pc0_q;
-    logic [P_XLEN-1:0]             commit_pc1_q;
-    logic [P_XLEN-1:0]             commit_pc2_q;
 
     // ========================================================================
     // Global Redirect & Flush Control
@@ -1263,12 +1305,10 @@ module p8_core_top #(
     logic [P_XLEN-1:0]             late_ex2_br_pc_q;
     logic [P_XLEN-1:0]             late_ex2_br_taken_pc_q;
     logic [P_XLEN-1:0]             late_ex2_br_fall_pc_q;
-    logic                          late_ex2_br_tgt_mismatch_q;
     logic                          late_br_mispred;
     logic [P_XLEN-1:0]             late_br_redirect_pc;
 
-    assign late_br_mispred      = late_alu_o_br_valid
-                               && (late_alu_o_br_mispred || (late_alu_o_br_taken && late_ex2_br_tgt_mismatch_q));
+    assign late_br_mispred      = late_alu_o_br_mispred;
     assign late_br_redirect_pc  = late_alu_o_br_taken ? late_ex2_br_taken_pc_q : late_ex2_br_fall_pc_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
@@ -1330,12 +1370,23 @@ module p8_core_top #(
     end
 
     assign if_i_fence_i          = csrsys_o_fence_i;
-    logic [31:0] br_meta_ghr_q      [0:p_rob_depth-1];
-    logic [11:0] br_meta_tage_q     [0:p_rob_depth-1];
-    logic [2:0] br_meta_ras_tos_q [0:p_rob_depth-1];
-    logic       br_meta_is_call_q [0:p_rob_depth-1];
-    logic       br_meta_is_ret_q  [0:p_rob_depth-1];
-    logic       br_meta_is_rvc_q  [0:p_rob_depth-1];
+
+    localparam int p_br_meta_banks      = (P_CORE_W >= 3) ? 4 : 2;
+    localparam int p_br_meta_bank_depth = p_rob_depth / p_br_meta_banks;
+    localparam int p_br_meta_row_w      = (p_br_meta_bank_depth > 1) ? $clog2(p_br_meta_bank_depth) : 1;
+
+    typedef struct packed {
+        logic [23:0] ghr;
+        logic [5:0]  tage;
+        logic [2:0]  ras_tos;
+        logic        is_call;
+        logic        is_ret;
+        logic        is_rvc;
+    } br_meta_entry_t;
+
+    br_meta_entry_t br_meta_rd_bank [0:p_br_meta_banks-1];
+    br_meta_entry_t br_meta_rd_sel;
+    logic [1:0]     bm_lvt_q        [0:p_rob_depth-1];
 
     function automatic logic f_is_call_uop(input p8_pkg::dec_uop_t u);
         logic is_j;
@@ -1365,13 +1416,27 @@ module p8_core_top #(
     assign if_i_btb_upd_is_uncond = late_btb_upd_sel ? 1'b0                   : (ex1_o_btb_upd_is_jal || ex1_o_btb_upd_is_jalr);
     assign if_i_btb_upd_target    = late_btb_upd_sel ? late_ex2_br_taken_pc_q : ex1_o_btb_upd_target;
     assign if_i_btb_upd_is_cond   = late_btb_upd_sel ? 1'b1                   : ex1_o_btb_upd_is_cond;
-    assign if_i_btb_upd_is_call   = br_meta_is_call_q[btb_upd_tag];
-    assign if_i_btb_upd_is_ret    = br_meta_is_ret_q[btb_upd_tag];
-    assign if_i_btb_upd_is_rvc    = br_meta_is_rvc_q[btb_upd_tag];
+    generate
+        if (P_CORE_W >= 3) begin : g_bm_rd_3b_lvt
+            always_comb begin
+                case (bm_lvt_q[btb_upd_tag])
+                    2'd0:    br_meta_rd_sel = br_meta_rd_bank[0];
+                    2'd1:    br_meta_rd_sel = br_meta_rd_bank[1];
+                    default: br_meta_rd_sel = br_meta_rd_bank[2];
+                endcase
+            end
+        end
+        else begin : g_bm_rd_2b
+            assign br_meta_rd_sel = br_meta_rd_bank[btb_upd_tag[0]];
+        end
+    endgenerate
+    assign if_i_btb_upd_is_call   = br_meta_rd_sel.is_call;
+    assign if_i_btb_upd_is_ret    = br_meta_rd_sel.is_ret;
+    assign if_i_btb_upd_is_rvc    = br_meta_rd_sel.is_rvc;
     assign if_i_btb_upd_mispred   = late_btb_upd_sel ? late_br_mispred        : ex1_o_btb_upd_mispred;
-    assign if_i_btb_upd_ghr       = br_meta_ghr_q[btb_upd_tag];
-    assign if_i_btb_upd_tage_meta = br_meta_tage_q[btb_upd_tag];
-    assign if_i_btb_upd_ras_tos   = br_meta_ras_tos_q[btb_upd_tag];
+    assign if_i_btb_upd_ghr       = {8'd0, br_meta_rd_sel.ghr};
+    assign if_i_btb_upd_tage_meta = {6'd0, br_meta_rd_sel.tage};
+    assign if_i_btb_upd_ras_tos   = br_meta_rd_sel.ras_tos;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1403,14 +1468,28 @@ module p8_core_top #(
     assign dec_i_slot1.exc_valid   = if_o_fb_exc_valid[1];
     assign dec_i_slot1.exc_cause   = if_o_fb_exc_cause[1*4 +: 4];
 
-    assign dec_i_slot2.valid       = if_o_fb_valid[2];
-    assign dec_i_slot2.pc          = if_o_fb_pc[2*P_XLEN +: P_XLEN];
-    assign dec_i_slot2.inst        = if_o_fb_inst[2*32 +: 32];
-    assign dec_i_slot2.is_rvc      = if_o_fb_is_rvc[2];
-    assign dec_i_slot2.pred_taken  = if_o_fb_pred_taken[2];
-    assign dec_i_slot2.pred_target = if_o_fb_pred_target[2*P_XLEN +: P_XLEN];
-    assign dec_i_slot2.exc_valid   = if_o_fb_exc_valid[2];
-    assign dec_i_slot2.exc_cause   = if_o_fb_exc_cause[2*4 +: 4];
+    generate
+        if (P_CORE_W >= 3) begin : g_dec_slot2
+            assign dec_i_slot2.valid       = if_o_fb_valid[2];
+            assign dec_i_slot2.pc          = if_o_fb_pc[2*P_XLEN +: P_XLEN];
+            assign dec_i_slot2.inst        = if_o_fb_inst[2*32 +: 32];
+            assign dec_i_slot2.is_rvc      = if_o_fb_is_rvc[2];
+            assign dec_i_slot2.pred_taken  = if_o_fb_pred_taken[2];
+            assign dec_i_slot2.pred_target = if_o_fb_pred_target[2*P_XLEN +: P_XLEN];
+            assign dec_i_slot2.exc_valid   = if_o_fb_exc_valid[2];
+            assign dec_i_slot2.exc_cause   = if_o_fb_exc_cause[2*4 +: 4];
+        end
+        else begin : g_no_dec_slot2
+            assign dec_i_slot2 = '0;
+            logic unused_fb_slot2;
+            assign unused_fb_slot2 = if_o_fb_valid[2] ^ (^if_o_fb_pc[2*P_XLEN +: P_XLEN])
+                                   ^ (^if_o_fb_inst[2*32 +: 32]) ^ if_o_fb_is_rvc[2]
+                                   ^ if_o_fb_pred_taken[2] ^ (^if_o_fb_pred_target[2*P_XLEN +: P_XLEN])
+                                   ^ if_o_fb_exc_valid[2] ^ (^if_o_fb_exc_cause[2*4 +: 4])
+                                   ^ (^if_o_fb_pred_ghr[2*32 +: 32]) ^ (^if_o_fb_pred_tage_meta[2*12 +: 12])
+                                   ^ (^if_o_fb_pred_ras_tos[2*3 +: 3]);
+        end
+    endgenerate
 
     // ========================================================================
     // ID -> RN Pipeline Register (3-Wide Shifting Decode Stage)
@@ -1419,11 +1498,11 @@ module p8_core_top #(
     // Direct ID -> RN dispatch (pure RTL)
 
     // Pre-decode ZMV constant/LUI/ADDI predicates in ID stage (pure RTL, registered into RN)
-    p8_pkg::dec_uop_t id_dec_uop [0:2];
-    logic [2:0]       id_zmv_base_ok;
-    logic [2:0]       id_zmv_is_lui;
-    logic [2:0]       id_zmv_is_addi;
-    logic [2:0]       id_zmv_is_const;
+    p8_pkg::dec_uop_t     id_dec_uop [0:2];
+    logic [p_issue_w-1:0] id_zmv_base_ok;
+    logic [p_issue_w-1:0] id_zmv_is_lui;
+    logic [p_issue_w-1:0] id_zmv_is_addi;
+    logic [p_issue_w-1:0] id_zmv_is_const;
 
     assign id_dec_uop[0] = dec_o_uop0;
     assign id_dec_uop[1] = dec_o_uop1;
@@ -1480,28 +1559,31 @@ module p8_core_top #(
 
     assign disp_rdy0  = (!front_flush) && icq_o_enq_ready[0] && wb_o_alloc0_ready;
     assign disp_rdy1  = disp_rdy0 && icq_o_enq_ready[1] && wb_o_alloc1_ready;
-    assign disp_rdy2  = disp_rdy1 && icq_o_enq_ready[2] && wb_o_alloc2_ready;
+    generate
+        if (P_CORE_W >= 3) begin : g_disp_rdy2
+            assign disp_rdy2  = disp_rdy1 && icq_o_enq_ready[2] && wb_o_alloc2_ready;
+            assign disp_fire2 = disp_fire1 && id_dec_uop[2].valid && disp_rdy2;
+        end
+        else begin : g_no_disp_rdy2
+            assign disp_rdy2  = 1'b0;
+            assign disp_fire2 = 1'b0;
+            logic unused_wb_alloc2;
+            assign unused_wb_alloc2 = wb_o_alloc2_ready ^ (^wb_o_alloc2_id);
+        end
+    endgenerate
 
     assign disp_fire0 = id_dec_uop[0].valid && disp_rdy0;
     assign disp_fire1 = disp_fire0 && id_dec_uop[1].valid && disp_rdy1;
-    assign disp_fire2 = disp_fire1 && id_dec_uop[2].valid && disp_rdy2;
 
     assign if_i_id_ready = {disp_fire2, disp_fire1, disp_fire0};
 
-    // GPR 6-port read addresses & Scoreboard 6-port queries (from RN stage)
-    assign gpr_i_raddr0 = id_dec_uop[0].rs1;
-    assign gpr_i_raddr1 = id_dec_uop[0].rs2;
-    assign gpr_i_raddr2 = id_dec_uop[1].rs1;
-    assign gpr_i_raddr3 = id_dec_uop[1].rs2;
-    assign gpr_i_raddr4 = id_dec_uop[2].rs1;
-    assign gpr_i_raddr5 = id_dec_uop[2].rs2;
-
+    // Scoreboard queries (from ID stage; GPR read moved to IS stage for Tag-Only ICQ)
     assign sb_i_rs1_0   = id_dec_uop[0].rs1;
     assign sb_i_rs2_0   = id_dec_uop[0].rs2;
     assign sb_i_rs1_1   = id_dec_uop[1].rs1;
     assign sb_i_rs2_1   = id_dec_uop[1].rs2;
-    assign sb_i_rs1_2   = id_dec_uop[2].rs1;
-    assign sb_i_rs2_2   = id_dec_uop[2].rs2;
+    assign sb_i_rs1_2   = (P_CORE_W >= 3) ? id_dec_uop[2].rs1 : 5'd0;
+    assign sb_i_rs2_2   = (P_CORE_W >= 3) ? id_dec_uop[2].rs2 : 5'd0;
 
     assign id_we0     = id_dec_uop[0].valid && id_dec_uop[0].rd_we && (!id_dec_uop[0].exc_valid) && (id_dec_uop[0].rd != 5'd0);
     assign id_we1     = id_dec_uop[1].valid && id_dec_uop[1].rd_we && (!id_dec_uop[1].exc_valid) && (id_dec_uop[1].rd != 5'd0);
@@ -1516,61 +1598,135 @@ module p8_core_top #(
     logic unused_id_waw;
     assign unused_id_waw = id_waw_1_0 ^ id_waw_2_0 ^ id_waw_2_1 ^ id_waw_sb0 ^ id_waw_sb1 ^ id_waw_sb2;
 
-    always_ff @(posedge clk) begin
-        if (disp_fire0) begin
-            br_meta_ghr_q[wb_o_alloc0_id]     <= if_o_fb_pred_ghr[0*32 +: 32];
-            br_meta_tage_q[wb_o_alloc0_id]    <= if_o_fb_pred_tage_meta[0*12 +: 12];
-            br_meta_ras_tos_q[wb_o_alloc0_id] <= if_o_fb_pred_ras_tos[0*3 +: 3];
-            br_meta_is_call_q[wb_o_alloc0_id] <= f_is_call_uop(id_dec_uop[0]);
-            br_meta_is_ret_q[wb_o_alloc0_id]  <= f_is_ret_uop(id_dec_uop[0]);
-            br_meta_is_rvc_q[wb_o_alloc0_id]  <= id_dec_uop[0].is_rvc;
+    br_meta_entry_t br_meta_wdata [0:2];
+    assign br_meta_wdata[0] = '{
+        ghr:     if_o_fb_pred_ghr[0*32 +: 24],
+        tage:    if_o_fb_pred_tage_meta[0*12 +: 6],
+        ras_tos: if_o_fb_pred_ras_tos[0*3 +: 3],
+        is_call: f_is_call_uop(id_dec_uop[0]),
+        is_ret:  f_is_ret_uop(id_dec_uop[0]),
+        is_rvc:  id_dec_uop[0].is_rvc
+    };
+    assign br_meta_wdata[1] = '{
+        ghr:     if_o_fb_pred_ghr[1*32 +: 24],
+        tage:    if_o_fb_pred_tage_meta[1*12 +: 6],
+        ras_tos: if_o_fb_pred_ras_tos[1*3 +: 3],
+        is_call: f_is_call_uop(id_dec_uop[1]),
+        is_ret:  f_is_ret_uop(id_dec_uop[1]),
+        is_rvc:  id_dec_uop[1].is_rvc
+    };
+    assign br_meta_wdata[2] = '{
+        ghr:     if_o_fb_pred_ghr[2*32 +: 24],
+        tage:    if_o_fb_pred_tage_meta[2*12 +: 6],
+        ras_tos: if_o_fb_pred_ras_tos[2*3 +: 3],
+        is_call: f_is_call_uop(id_dec_uop[2]),
+        is_ret:  f_is_ret_uop(id_dec_uop[2]),
+        is_rvc:  id_dec_uop[2].is_rvc
+    };
+
+    logic unused_fb_pred_hi;
+    assign unused_fb_pred_hi = (^if_o_fb_pred_ghr[31:24]) ^ (^if_o_fb_pred_ghr[63:56])
+                             ^ (^if_o_fb_pred_tage_meta[11:6]) ^ (^if_o_fb_pred_tage_meta[23:18]);
+
+    genvar g_bm;
+    generate
+        if (P_CORE_W >= 3) begin : g_br_meta_3b_lvt
+            br_meta_entry_t bm_ram0 [0:p_rob_depth-1];
+            br_meta_entry_t bm_ram1 [0:p_rob_depth-1];
+            br_meta_entry_t bm_ram2 [0:p_rob_depth-1];
+
+            always_ff @(posedge clk) begin
+                if (disp_fire0) bm_ram0[wb_o_alloc0_id] <= br_meta_wdata[0];
+                if (disp_fire1) bm_ram1[wb_o_alloc1_id] <= br_meta_wdata[1];
+                if (disp_fire2) bm_ram2[wb_o_alloc2_id] <= br_meta_wdata[2];
+            end
+
+            for (g_bm = 0; g_bm < p_rob_depth; g_bm = g_bm + 1) begin : g_bm_lvt
+                localparam logic [p_tag_w-1:0] p_bm_tag = g_bm[p_tag_w-1:0];
+                always_ff @(posedge clk) begin
+                    if (disp_fire0 && (wb_o_alloc0_id == p_bm_tag)) begin
+                        bm_lvt_q[g_bm] <= 2'd0;
+                    end
+                    else if (disp_fire1 && (wb_o_alloc1_id == p_bm_tag)) begin
+                        bm_lvt_q[g_bm] <= 2'd1;
+                    end
+                    else if (disp_fire2 && (wb_o_alloc2_id == p_bm_tag)) begin
+                        bm_lvt_q[g_bm] <= 2'd2;
+                    end
+                end
+            end
+
+            assign br_meta_rd_bank[0] = bm_ram0[btb_upd_tag];
+            assign br_meta_rd_bank[1] = bm_ram1[btb_upd_tag];
+            assign br_meta_rd_bank[2] = bm_ram2[btb_upd_tag];
+            assign br_meta_rd_bank[3] = '0;
         end
-        if (disp_fire1) begin
-            br_meta_ghr_q[wb_o_alloc1_id]     <= if_o_fb_pred_ghr[1*32 +: 32];
-            br_meta_tage_q[wb_o_alloc1_id]    <= if_o_fb_pred_tage_meta[1*12 +: 12];
-            br_meta_ras_tos_q[wb_o_alloc1_id] <= if_o_fb_pred_ras_tos[1*3 +: 3];
-            br_meta_is_call_q[wb_o_alloc1_id] <= f_is_call_uop(id_dec_uop[1]);
-            br_meta_is_ret_q[wb_o_alloc1_id]  <= f_is_ret_uop(id_dec_uop[1]);
-            br_meta_is_rvc_q[wb_o_alloc1_id]  <= id_dec_uop[1].is_rvc;
+        else begin : g_br_meta_2b
+            for (g_bm = 0; g_bm < 2; g_bm = g_bm + 1) begin : g_br_meta_bank
+                br_meta_entry_t ram [0:p_br_meta_bank_depth-1];
+                logic m0, m1, we_b;
+                logic [p_br_meta_row_w-1:0] wrow_b;
+                br_meta_entry_t wdata_b;
+
+                assign m0      = disp_fire0 && (wb_o_alloc0_id[0] == g_bm[0]);
+                assign m1      = disp_fire1 && (wb_o_alloc1_id[0] == g_bm[0]);
+                assign we_b    = m0 || m1;
+                assign wrow_b  = m1 ? wb_o_alloc1_id[p_tag_w-1:1] : wb_o_alloc0_id[p_tag_w-1:1];
+                assign wdata_b = m1 ? br_meta_wdata[1]            : br_meta_wdata[0];
+
+                always_ff @(posedge clk) begin
+                    if (we_b) begin
+                        ram[wrow_b] <= wdata_b;
+                    end
+                end
+
+                assign br_meta_rd_bank[g_bm] = ram[btb_upd_tag[p_tag_w-1:1]];
+            end
+            logic unused_bm2;
+            assign unused_bm2 = ^br_meta_wdata[2];
         end
-        if (disp_fire2) begin
-            br_meta_ghr_q[wb_o_alloc2_id]     <= if_o_fb_pred_ghr[2*32 +: 32];
-            br_meta_tage_q[wb_o_alloc2_id]    <= if_o_fb_pred_tage_meta[2*12 +: 12];
-            br_meta_ras_tos_q[wb_o_alloc2_id] <= if_o_fb_pred_ras_tos[2*3 +: 3];
-            br_meta_is_call_q[wb_o_alloc2_id] <= f_is_call_uop(id_dec_uop[2]);
-            br_meta_is_ret_q[wb_o_alloc2_id]  <= f_is_ret_uop(id_dec_uop[2]);
-            br_meta_is_rvc_q[wb_o_alloc2_id]  <= id_dec_uop[2].is_rvc;
-        end
-    end
+    endgenerate
 
     // Scoreboard branch-mispredict kill tag mask (entries younger than br_tag)
     logic [p_tag_w-1:0] br_age;
-    logic [p_tag_w:0]   br_age_wrap;
-    logic               unused_br_age_co;
-
-    assign br_age_wrap      = {1'b0, wb_i_br_tag} + {1'b0, p_rob_depth_tag} - {1'b0, wb_o_rob_head_id};
-    assign br_age           = (wb_i_br_tag >= wb_o_rob_head_id) ?
-                              (wb_i_br_tag - wb_o_rob_head_id) : br_age_wrap[p_tag_w-1:0];
-    assign unused_br_age_co = br_age_wrap[p_tag_w];
 
     genvar g_kill;
     generate
-        for (g_kill = 0; g_kill < p_rob_depth; g_kill = g_kill + 1) begin : g_sb_kill_mask
-            localparam logic [p_tag_w-1:0] p_idx_tag = g_kill[p_tag_w-1:0];
-            logic [p_tag_w-1:0] e_age;
-            logic [p_tag_w:0]   e_age_wrap;
-            logic               unused_e_co;
-
-            assign e_age_wrap  = {1'b0, p_idx_tag} + {1'b0, p_rob_depth_tag} - {1'b0, wb_o_rob_head_id};
-            if (g_kill == ((1 << p_tag_w) - 1)) begin : g_kill_max
+        if (p_rob_depth == (1 << p_tag_w)) begin : g_sb_kill_pow2
+            assign br_age = wb_i_br_tag - wb_o_rob_head_id;
+            for (g_kill = 0; g_kill < p_rob_depth; g_kill = g_kill + 1) begin : g_sb_kill_mask
+                localparam logic [p_tag_w-1:0] p_idx_tag = g_kill[p_tag_w-1:0];
+                logic [p_tag_w-1:0] e_age;
                 assign e_age = p_idx_tag - wb_o_rob_head_id;
+                assign sb_i_kill_tag_mask[g_kill] = (e_age > br_age);
             end
-            else begin : g_kill_gen
-                assign e_age = (p_idx_tag >= wb_o_rob_head_id) ?
-                               (p_idx_tag - wb_o_rob_head_id) : e_age_wrap[p_tag_w-1:0];
+        end
+        else begin : g_sb_kill_gen
+            logic [p_tag_w:0] br_age_wrap;
+            logic             unused_br_age_co;
+
+            assign br_age_wrap      = {1'b0, wb_i_br_tag} + {1'b0, p_rob_depth_tag} - {1'b0, wb_o_rob_head_id};
+            assign br_age           = (wb_i_br_tag >= wb_o_rob_head_id) ?
+                                      (wb_i_br_tag - wb_o_rob_head_id) : br_age_wrap[p_tag_w-1:0];
+            assign unused_br_age_co = br_age_wrap[p_tag_w];
+
+            for (g_kill = 0; g_kill < p_rob_depth; g_kill = g_kill + 1) begin : g_sb_kill_mask
+                localparam logic [p_tag_w-1:0] p_idx_tag = g_kill[p_tag_w-1:0];
+                logic [p_tag_w-1:0] e_age;
+                logic [p_tag_w:0]   e_age_wrap;
+                logic               unused_e_co;
+
+                assign e_age_wrap  = {1'b0, p_idx_tag} + {1'b0, p_rob_depth_tag} - {1'b0, wb_o_rob_head_id};
+                if (g_kill == ((1 << p_tag_w) - 1)) begin : g_kill_max
+                    assign e_age = p_idx_tag - wb_o_rob_head_id;
+                end
+                else begin : g_kill_norm
+                    assign e_age = (p_idx_tag >= wb_o_rob_head_id) ?
+                                   (p_idx_tag - wb_o_rob_head_id) : e_age_wrap[p_tag_w-1:0];
+                end
+                assign unused_e_co = e_age_wrap[p_tag_w];
+                assign sb_i_kill_tag_mask[g_kill] = (e_age > br_age);
             end
-            assign unused_e_co = e_age_wrap[p_tag_w];
-            assign sb_i_kill_tag_mask[g_kill] = (e_age > br_age);
         end
     endgenerate
 
@@ -1578,21 +1734,21 @@ module p8_core_top #(
     assign sb_i_br_mispred   = partial_rollback_fire;
     assign sb_i_surv_busy    = wb_o_surv_busy;
     assign sb_i_surv_tag     = wb_o_surv_tag;
-    assign sb_i_alloc_en     = disp_fire0;
-    assign sb_i_alloc_valid0 = disp_fire0;
-    assign sb_i_alloc_rd_we0 = id_dec_uop[0].rd_we && (!id_dec_uop[0].exc_valid);
-    assign sb_i_alloc_rd0    = id_dec_uop[0].rd;
-    assign sb_i_alloc_tag0   = wb_o_alloc0_id;
+    assign sb_i_alloc_en     = wb_o_br_recov_busy || disp_fire0;
+    assign sb_i_alloc_valid0 = wb_o_br_recov_busy ? wb_o_sb_recov_valid  : disp_fire0;
+    assign sb_i_alloc_rd_we0 = wb_o_br_recov_busy ? 1'b1                 : (id_dec_uop[0].rd_we && (!id_dec_uop[0].exc_valid));
+    assign sb_i_alloc_rd0    = wb_o_br_recov_busy ? wb_o_sb_recov_rd     : id_dec_uop[0].rd;
+    assign sb_i_alloc_tag0   = wb_o_br_recov_busy ? wb_o_sb_recov_tag    : wb_o_alloc0_id;
 
-    assign sb_i_alloc_valid1 = disp_fire1;
-    assign sb_i_alloc_rd_we1 = id_dec_uop[1].rd_we && (!id_dec_uop[1].exc_valid);
-    assign sb_i_alloc_rd1    = id_dec_uop[1].rd;
-    assign sb_i_alloc_tag1   = wb_o_alloc1_id;
+    assign sb_i_alloc_valid1 = wb_o_br_recov_busy ? wb_o_sb_recov_valid1 : disp_fire1;
+    assign sb_i_alloc_rd_we1 = wb_o_br_recov_busy ? 1'b1                 : (id_dec_uop[1].rd_we && (!id_dec_uop[1].exc_valid));
+    assign sb_i_alloc_rd1    = wb_o_br_recov_busy ? wb_o_sb_recov_rd1    : id_dec_uop[1].rd;
+    assign sb_i_alloc_tag1   = wb_o_br_recov_busy ? wb_o_sb_recov_tag1   : wb_o_alloc1_id;
 
-    assign sb_i_alloc_valid2 = disp_fire2;
-    assign sb_i_alloc_rd_we2 = id_dec_uop[2].rd_we && (!id_dec_uop[2].exc_valid);
-    assign sb_i_alloc_rd2    = id_dec_uop[2].rd;
-    assign sb_i_alloc_tag2   = wb_o_alloc2_id;
+    assign sb_i_alloc_valid2 = (P_CORE_W >= 3) ? (wb_o_br_recov_busy ? wb_o_sb_recov_valid2 : disp_fire2)                                           : 1'b0;
+    assign sb_i_alloc_rd_we2 = (P_CORE_W >= 3) ? (wb_o_br_recov_busy ? 1'b1                 : (id_dec_uop[2].rd_we && (!id_dec_uop[2].exc_valid)))  : 1'b0;
+    assign sb_i_alloc_rd2    = (P_CORE_W >= 3) ? (wb_o_br_recov_busy ? wb_o_sb_recov_rd2    : id_dec_uop[2].rd)                                     : 5'd0;
+    assign sb_i_alloc_tag2   = (P_CORE_W >= 3) ? (wb_o_br_recov_busy ? wb_o_sb_recov_tag2   : wb_o_alloc2_id)                                       : {p_tag_w{1'b0}};
 
     assign sb_i_wb_valid0    = wb_o_sb_rel_valid0;
     assign sb_i_wb_rd0       = wb_o_sb_rel_rd0;
@@ -1600,125 +1756,159 @@ module p8_core_top #(
     assign sb_i_wb_valid1    = wb_o_sb_rel_valid1;
     assign sb_i_wb_rd1       = wb_o_sb_rel_rd1;
     assign sb_i_wb_tag1      = wb_o_sb_rel_tag1;
-    assign sb_i_wb_valid2    = wb_o_sb_rel_valid2;
-    assign sb_i_wb_rd2       = wb_o_sb_rel_rd2;
-    assign sb_i_wb_tag2      = wb_o_sb_rel_tag2;
+    assign sb_i_wb_valid2    = (P_CORE_W >= 3) ? wb_o_sb_rel_valid2 : 1'b0;
+    assign sb_i_wb_rd2       = (P_CORE_W >= 3) ? wb_o_sb_rel_rd2    : 5'd0;
+    assign sb_i_wb_tag2      = (P_CORE_W >= 3) ? wb_o_sb_rel_tag2   : {p_tag_w{1'b0}};
 
-    // ALU0 / ALU1 / BRU WB Skid FIFOs (depth 3 each for 2-stage IS->EX1->WB flight) & Late Skid (depth 2)
-    p8_pkg::wb_pkt_t alu0_skid_q [0:2];
-    logic [1:0]      alu0_skid_cnt_q;
-    p8_pkg::wb_pkt_t alu1_skid_q [0:2];
-    logic [1:0]      alu1_skid_cnt_q;
-    p8_pkg::wb_pkt_t bru_skid_q  [0:2];
+    // BRU WB Skid FIFO (depth 2) & Late Skid (depth 2); ALU0/ALU1 WB ready is always 1'b1
+    typedef struct packed {
+        logic [p_tag_w-1:0] tag;
+        logic [4:0]         rd;
+        logic [P_XLEN-1:0]  data;
+    } bru_skid_entry_t;
+
+    bru_skid_entry_t bru_skid_q  [0:1];
     logic [1:0]      bru_skid_cnt_q;
     p8_pkg::wb_pkt_t late_skid_q [0:1];
     logic [1:0]      late_skid_cnt_q;
 
     // ========================================================================
-    // 7-Port Wakeup / Bypass Bus (2 EX1 + 2 MEM2/Async + 3 WB)
+    // 4-Port Unified WB-Aligned Wakeup / Bypass Bus (ALU0, MEM0, MEM1, SLOW-WB
+    // [+ ALU1 when P_NUM_ALU >= 2]). Every wakeup fires on the exact cycle its
+    // producer writes ROB data (wb_o_wb_*_ready == 1'b1), guaranteeing zero
+    // stale-ROB reads on the next cycle while halving wakeup/bypass LUTs.
     // ========================================================================
+    logic                    mem0_raw_valid;
+    logic                    slow_arb_ready;
+    logic                    slow_arb_valid;
+    logic [p_tag_w-1:0]      slow_arb_tag;
+    logic [4:0]              slow_arb_rd;
+    logic                    slow_arb_rd_we;
+    logic [P_XLEN-1:0]       slow_arb_data;
+    logic                    slow_arb_exc_valid;
+    logic [3:0]              slow_arb_exc_cause;
+    logic [P_XLEN-1:0]       slow_arb_tval;
+    logic                    async_fifo_nonempty;
+    logic                    async_eff_valid;
+    logic [p_tag_w-1:0]      async_eff_tag;
+    logic [4:0]              async_eff_rd;
+    logic                    async_eff_rd_we;
+    logic [P_XLEN-1:0]       async_eff_data;
+    logic                    async_eff_exc_valid;
+    logic [3:0]              async_eff_exc_cause;
+
     logic [p_num_wakeup-1:0] wk_valid_bus;
     logic [p_tag_w-1:0]      wk_tag_bus  [0:p_num_wakeup-1];
     logic [P_XLEN-1:0]       wk_data_bus [0:p_num_wakeup-1];
 
-    assign wk_valid_bus[0] = ex1_o_ex1_wakeup0.valid;
-    assign wk_tag_bus[0]   = ex1_o_ex1_wakeup0.tag;
-    assign wk_data_bus[0]  = ex1_o_ex1_wakeup0.data;
+    logic slow_steer_alu1;
+    logic slow_steer_mem0;
+    logic slow_steer_alu0;
+    logic slow_wk_en;
 
-    assign wk_valid_bus[1] = ex1_o_ex1_wakeup1.valid;
-    assign wk_tag_bus[1]   = ex1_o_ex1_wakeup1.tag;
-    assign wk_data_bus[1]  = ex1_o_ex1_wakeup1.data;
+    assign slow_wk_en = slow_arb_valid && (!slow_arb_exc_valid) && slow_arb_rd_we && (slow_arb_rd != 5'd0);
 
-    assign wk_valid_bus[2] = mem_o_wakeup0_valid;
-    assign wk_tag_bus[2]   = mem_o_wakeup0_tag;
-    assign wk_data_bus[2]  = mem_o_wakeup0_data;
+    generate
+        if (P_ENABLE_SLOW_WB) begin : g_wk_slow_sep
+            localparam int p_wk_slow_idx = (P_NUM_MEM >= 2) ? 3 : 2;
+            assign slow_steer_alu1 = 1'b0;
+            assign slow_steer_mem0 = 1'b0;
+            assign slow_steer_alu0 = 1'b0;
 
-    assign wk_valid_bus[3] = mem_o_wakeup1_valid;
-    assign wk_tag_bus[3]   = mem_o_wakeup1_tag;
-    assign wk_data_bus[3]  = mem_o_wakeup1_data;
+            assign wk_valid_bus[0] = ex1_o_ex1_wakeup0.valid;
+            assign wk_tag_bus[0]   = ex1_o_ex1_wakeup0.tag;
+            assign wk_data_bus[0]  = ex1_o_ex1_wakeup0.data;
 
-    logic unused_ex1_bru_wk_rd;
-    assign unused_ex1_bru_wk_rd = |ex1_o_bru_wakeup.rd;
+            assign wk_valid_bus[1] = mem_o_wakeup0_valid;
+            assign wk_tag_bus[1]   = mem_o_wakeup0_tag;
+            assign wk_data_bus[1]  = mem_o_wakeup0_data;
 
-    logic               bru_wk_valid;
-    logic [p_tag_w-1:0] bru_wk_tag;
-    logic [P_XLEN-1:0]  bru_wk_data;
-    assign bru_wk_valid = (bru_skid_cnt_q != 2'd0)
-                        ? (bru_skid_q[0].rd_we && (bru_skid_q[0].rd != 5'd0))
-                        : ex1_o_bru_wakeup.valid;
-    assign bru_wk_tag   = (bru_skid_cnt_q != 2'd0) ? bru_skid_q[0].tag  : ex1_o_bru_wakeup.tag;
-    assign bru_wk_data  = (bru_skid_cnt_q != 2'd0) ? bru_skid_q[0].data : ex1_o_bru_wakeup.data;
+            assign wk_valid_bus[p_wk_slow_idx] = wb_i_wb_slow_valid && (!wb_i_wb_slow_exc_valid)
+                                              && wb_i_wb_slow_rd_we && (wb_i_wb_slow_rd != 5'd0);
+            assign wk_tag_bus[p_wk_slow_idx]   = wb_i_wb_slow_tag;
+            assign wk_data_bus[p_wk_slow_idx]  = wb_i_wb_slow_data;
 
-    assign wk_valid_bus[4] = bru_wk_valid
-                          || (csrsys_o_wb.valid && csrsys_o_wb.rd_we && (csrsys_o_wb.rd != 5'd0));
-    assign wk_tag_bus[4]   = bru_wk_valid ? bru_wk_tag  : csrsys_o_wb.tag;
-    assign wk_data_bus[4]  = bru_wk_valid ? bru_wk_data : csrsys_o_wb.data;
+            if (P_NUM_ALU >= 2) begin : g_wk_alu1_sep
+                assign wk_valid_bus[p_num_wakeup-1] = ex1_o_ex1_wakeup1.valid;
+                assign wk_tag_bus[p_num_wakeup-1]   = ex1_o_ex1_wakeup1.tag;
+                assign wk_data_bus[p_num_wakeup-1]  = ex1_o_ex1_wakeup1.data;
+            end
+        end
+        else begin : g_wk_slow_merged
+            // 3-port idle-slot steering priority: ALU1 > MEM0 > ALU0
+            assign slow_steer_alu1 = (P_NUM_ALU >= 2) && (!ex1_o_ex1_wb1.valid);
+            assign slow_steer_mem0 = (!slow_steer_alu1) && (!mem0_raw_valid);
+            assign slow_steer_alu0 = (!slow_steer_alu1) && (!slow_steer_mem0) && (!ex1_o_ex1_wb0.valid);
 
-    logic unused_late_alu_wk_rd;
-    assign unused_late_alu_wk_rd = |late_alu_o_wakeup.rd;
-    assign wk_valid_bus[5] = late_alu_o_wakeup.valid
-                          || (amo_o_wb_pkt.valid && (!amo_o_wb_pkt.exc_valid)
-                              && amo_o_wb_pkt.rd_we && (amo_o_wb_pkt.rd != 5'd0));
-    assign wk_tag_bus[5]   = late_alu_o_wakeup.valid ? late_alu_o_wakeup.tag  : amo_o_wb_pkt.tag;
-    assign wk_data_bus[5]  = late_alu_o_wakeup.valid ? late_alu_o_wakeup.data : amo_o_wb_pkt.data;
+            assign wk_valid_bus[0] = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wakeup0.valid : (slow_steer_alu0 && slow_wk_en);
+            assign wk_tag_bus[0]   = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wakeup0.tag   : slow_arb_tag;
+            assign wk_data_bus[0]  = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wakeup0.data  : slow_arb_data;
 
-    assign wk_valid_bus[6] = mem_o_async_wakeup_valid;
-    assign wk_tag_bus[6]   = mem_o_async_wakeup_tag;
-    assign wk_data_bus[6]  = mem_o_async_wakeup_data;
+            assign wk_valid_bus[1] = mem0_raw_valid ? mem_o_wakeup0_valid : (slow_steer_mem0 && slow_wk_en);
+            assign wk_tag_bus[1]   = mem0_raw_valid ? mem_o_wakeup0_tag   : slow_arb_tag;
+            assign wk_data_bus[1]  = mem0_raw_valid ? mem_o_wakeup0_data  : slow_arb_data;
 
-    assign wk_valid_bus[7] = muldiv_o_wk_valid;
-    assign wk_tag_bus[7]   = muldiv_o_wk_tag;
-    assign wk_data_bus[7]  = muldiv_o_wk_data;
+            if (P_NUM_ALU >= 2) begin : g_wk_alu1_merged
+                assign wk_valid_bus[p_num_wakeup-1] = ex1_o_ex1_wb1.valid ? ex1_o_ex1_wakeup1.valid : (slow_steer_alu1 && slow_wk_en);
+                assign wk_tag_bus[p_num_wakeup-1]   = ex1_o_ex1_wb1.valid ? ex1_o_ex1_wakeup1.tag   : slow_arb_tag;
+                assign wk_data_bus[p_num_wakeup-1]  = ex1_o_ex1_wb1.valid ? ex1_o_ex1_wakeup1.data  : slow_arb_data;
+            end
+        end
+    endgenerate
+
+    generate
+        if (P_NUM_MEM >= 2) begin : g_wk_mem1
+            assign wk_valid_bus[2] = mem_o_wakeup1_valid;
+            assign wk_tag_bus[2]   = mem_o_wakeup1_tag;
+            assign wk_data_bus[2]  = mem_o_wakeup1_data;
+        end
+        else begin : g_no_wk_mem1
+            logic unused_mem1_wk;
+            assign unused_mem1_wk = mem_o_wakeup1_valid ^ (^mem_o_wakeup1_tag)
+                                  ^ (^mem_o_wakeup1_rd) ^ (^mem_o_wakeup1_data);
+        end
+    endgenerate
 
     genvar g_wk;
     generate
         for (g_wk = 0; g_wk < p_num_wakeup; g_wk = g_wk + 1) begin : g_pack_wk
-            assign icq_i_wk_valid[g_wk]                     = wk_valid_bus[g_wk];
-            assign icq_i_wk_tag[g_wk*p_tag_w +: p_tag_w]    = wk_tag_bus[g_wk];
-            assign icq_i_wk_data[g_wk*P_XLEN +: P_XLEN]     = wk_data_bus[g_wk];
+            assign icq_i_wk_valid[g_wk]                  = wk_valid_bus[g_wk];
+            assign icq_i_wk_tag[g_wk*p_tag_w +: p_tag_w] = wk_tag_bus[g_wk];
         end
     endgenerate
 
+    assign icq_i_ret_valid = {wb_o_sb_rel_valid2, wb_o_sb_rel_valid1, wb_o_sb_rel_valid0};
+    assign icq_i_ret_tag   = {wb_o_sb_rel_tag2, wb_o_sb_rel_tag1, wb_o_sb_rel_tag0};
+
     // ========================================================================
-    // ID -> ICQ Operand Resolution (GPR + Scoreboard + Same-Cycle Wakeup Bypass)
+    // ID -> ICQ Tag-Only Readiness Resolution (Scoreboard + ROB-Done + Wakeup)
+    // Operand data is read AFTER issue in IS stage (GPR + ROB + Wakeup).
     // ========================================================================
     logic [p_issue_w-1:0]  id_rs1_re;
     logic [p_issue_w-1:0]  id_rs2_re;
-    logic [4:0]            id_rs1_idx   [0:p_issue_w-1];
-    logic [4:0]            id_rs2_idx   [0:p_issue_w-1];
+    logic [4:0]            id_rs1_idx      [0:p_issue_w-1];
+    logic [4:0]            id_rs2_idx      [0:p_issue_w-1];
     logic [p_issue_w-1:0]  id_rs1_busy;
     logic [p_issue_w-1:0]  id_rs2_busy;
     logic [p_issue_w-1:0]  id_rs1_intra;
     logic [p_issue_w-1:0]  id_rs2_intra;
-    logic [p_tag_w-1:0]    id_rs1_tag   [0:p_issue_w-1];
-    logic [p_tag_w-1:0]    id_rs2_tag   [0:p_issue_w-1];
-    logic [P_XLEN-1:0]     id_rs1_gpr   [0:p_issue_w-1];
-    logic [P_XLEN-1:0]     id_rs2_gpr   [0:p_issue_w-1];
+    logic [p_tag_w-1:0]    id_rs1_tag      [0:p_issue_w-1];
+    logic [p_tag_w-1:0]    id_rs2_tag      [0:p_issue_w-1];
     logic [p_issue_w-1:0]  id_rs1_rob_done;
     logic [p_issue_w-1:0]  id_rs2_rob_done;
-    logic [P_XLEN-1:0]     id_rs1_rob_data [0:p_issue_w-1];
-    logic [P_XLEN-1:0]     id_rs2_rob_data [0:p_issue_w-1];
+    logic [p_issue_w-1:0]  id_rs1_from_rob;
+    logic [p_issue_w-1:0]  id_rs2_from_rob;
 
-    assign id_rs1_intra    = sb_o_rs1_intra;
-    assign id_rs2_intra    = sb_o_rs2_intra;
-    assign wb_i_rob_rtag0  = id_rs1_tag[0];
-    assign wb_i_rob_rtag1  = id_rs2_tag[0];
-    assign wb_i_rob_rtag2  = id_rs1_tag[1];
-    assign wb_i_rob_rtag3  = id_rs2_tag[1];
-    assign wb_i_rob_rtag4  = id_rs1_tag[2];
-    assign wb_i_rob_rtag5  = id_rs2_tag[2];
-    assign id_rs1_rob_done[0] = wb_o_rob_rdone0;
-    assign id_rs1_rob_data[0] = wb_o_rob_rdata0;
-    assign id_rs2_rob_done[0] = wb_o_rob_rdone1;
-    assign id_rs2_rob_data[0] = wb_o_rob_rdata1;
-    assign id_rs1_rob_done[1] = wb_o_rob_rdone2;
-    assign id_rs1_rob_data[1] = wb_o_rob_rdata2;
-    assign id_rs2_rob_done[1] = wb_o_rob_rdone3;
-    assign id_rs2_rob_data[1] = wb_o_rob_rdata3;
-    assign id_rs1_rob_done[2] = wb_o_rob_rdone4;
-    assign id_rs1_rob_data[2] = wb_o_rob_rdata4;
-    assign id_rs2_rob_done[2] = wb_o_rob_rdone5;
-    assign id_rs2_rob_data[2] = wb_o_rob_rdata5;
+    assign id_rs1_intra         = sb_o_rs1_intra[p_issue_w-1:0];
+    assign id_rs2_intra         = sb_o_rs2_intra[p_issue_w-1:0];
+    assign wb_i_rob_done_rtag0  = id_rs1_tag[0];
+    assign wb_i_rob_done_rtag1  = id_rs2_tag[0];
+    assign wb_i_rob_done_rtag2  = id_rs1_tag[1];
+    assign wb_i_rob_done_rtag3  = id_rs2_tag[1];
+    assign id_rs1_rob_done[0]   = wb_o_rob_id_rdone0;
+    assign id_rs2_rob_done[0]   = wb_o_rob_id_rdone1;
+    assign id_rs1_rob_done[1]   = wb_o_rob_id_rdone2;
+    assign id_rs2_rob_done[1]   = wb_o_rob_id_rdone3;
 
     assign id_rs1_re[0]   = id_dec_uop[0].rs1_re;
     assign id_rs2_re[0]   = id_dec_uop[0].rs2_re;
@@ -1728,8 +1918,6 @@ module p8_core_top #(
     assign id_rs2_busy[0] = sb_o_rs2_busy0;
     assign id_rs1_tag[0]  = sb_o_rs1_tag0;
     assign id_rs2_tag[0]  = sb_o_rs2_tag0;
-    assign id_rs1_gpr[0]  = gpr_o_rdata0;
-    assign id_rs2_gpr[0]  = gpr_o_rdata1;
 
     assign id_rs1_re[1]   = id_dec_uop[1].rs1_re;
     assign id_rs2_re[1]   = id_dec_uop[1].rs2_re;
@@ -1739,99 +1927,84 @@ module p8_core_top #(
     assign id_rs2_busy[1] = sb_o_rs2_busy1;
     assign id_rs1_tag[1]  = sb_o_rs1_tag1;
     assign id_rs2_tag[1]  = sb_o_rs2_tag1;
-    assign id_rs1_gpr[1]  = gpr_o_rdata2;
-    assign id_rs2_gpr[1]  = gpr_o_rdata3;
 
-    assign id_rs1_re[2]   = id_dec_uop[2].rs1_re;
-    assign id_rs2_re[2]   = id_dec_uop[2].rs2_re;
-    assign id_rs1_idx[2]  = id_dec_uop[2].rs1;
-    assign id_rs2_idx[2]  = id_dec_uop[2].rs2;
-    assign id_rs1_busy[2] = sb_o_rs1_busy2;
-    assign id_rs2_busy[2] = sb_o_rs2_busy2;
-    assign id_rs1_tag[2]  = sb_o_rs1_tag2;
-    assign id_rs2_tag[2]  = sb_o_rs2_tag2;
-    assign id_rs1_gpr[2]  = gpr_o_rdata4;
-    assign id_rs2_gpr[2]  = gpr_o_rdata5;
-
-    p8_pkg::dec_uop_t      dec_uop        [0:p_issue_w-1];
-    logic [p_tag_w-1:0]    alloc_tag      [0:p_issue_w-1];
+    p8_pkg::dec_uop_t      dec_uop   [0:p_issue_w-1];
+    logic [p_tag_w-1:0]    alloc_tag [0:p_issue_w-1];
     logic [p_issue_w-1:0]  base_rs1_rdy;
     logic [p_issue_w-1:0]  base_rs2_rdy;
-    logic [P_XLEN-1:0]     base_rs1_data  [0:p_issue_w-1];
-    logic [P_XLEN-1:0]     base_rs2_data  [0:p_issue_w-1];
 
     assign dec_uop[0]   = id_dec_uop[0];
     assign dec_uop[1]   = id_dec_uop[1];
-    assign dec_uop[2]   = id_dec_uop[2];
     assign alloc_tag[0] = wb_o_alloc0_id;
     assign alloc_tag[1] = wb_o_alloc1_id;
-    assign alloc_tag[2] = wb_o_alloc2_id;
+
+    generate
+        if (P_CORE_W >= 3) begin : g_id_lane2
+            assign wb_i_rob_done_rtag4 = id_rs1_tag[2];
+            assign wb_i_rob_done_rtag5 = id_rs2_tag[2];
+            assign id_rs1_rob_done[2]  = wb_o_rob_id_rdone4;
+            assign id_rs2_rob_done[2]  = wb_o_rob_id_rdone5;
+            assign id_rs1_re[2]        = id_dec_uop[2].rs1_re;
+            assign id_rs2_re[2]        = id_dec_uop[2].rs2_re;
+            assign id_rs1_idx[2]       = id_dec_uop[2].rs1;
+            assign id_rs2_idx[2]       = id_dec_uop[2].rs2;
+            assign id_rs1_busy[2]      = sb_o_rs1_busy2;
+            assign id_rs2_busy[2]      = sb_o_rs2_busy2;
+            assign id_rs1_tag[2]       = sb_o_rs1_tag2;
+            assign id_rs2_tag[2]       = sb_o_rs2_tag2;
+            assign dec_uop[2]          = id_dec_uop[2];
+            assign alloc_tag[2]        = wb_o_alloc2_id;
+        end
+        else begin : g_no_id_lane2
+            assign wb_i_rob_done_rtag4 = {p_tag_w{1'b0}};
+            assign wb_i_rob_done_rtag5 = {p_tag_w{1'b0}};
+            logic unused_id_lane2;
+            assign unused_id_lane2 = wb_o_rob_id_rdone4 ^ wb_o_rob_id_rdone5
+                                   ^ sb_o_rs1_busy2 ^ sb_o_rs2_busy2
+                                   ^ (^sb_o_rs1_tag2) ^ (^sb_o_rs2_tag2)
+                                   ^ sb_o_rs1_intra[2] ^ sb_o_rs2_intra[2];
+        end
+    endgenerate
 
     genvar g_l;
     generate
         for (g_l = 0; g_l < p_issue_w; g_l = g_l + 1) begin : g_id_op_res
-            logic              rs1_wk_hit;
-            logic [P_XLEN-1:0] rs1_wk_val;
-            logic              rs2_wk_hit;
-            logic [P_XLEN-1:0] rs2_wk_val;
+            logic rs1_wk_hit;
+            logic rs2_wk_hit;
+            logic rs1_rob_hit;
+            logic rs2_rob_hit;
 
-            logic              rs1_rob_hit;
-            logic              rs2_rob_hit;
             assign rs1_rob_hit = (!id_rs1_intra[g_l]) && id_rs1_busy[g_l] && id_rs1_rob_done[g_l];
             assign rs2_rob_hit = (!id_rs2_intra[g_l]) && id_rs2_busy[g_l] && id_rs2_rob_done[g_l];
 
             always_comb begin
                 rs1_wk_hit = 1'b0;
-                rs1_wk_val = id_rs1_gpr[g_l];
                 for (int w = 0; w < p_num_wakeup; w = w + 1) begin
                     if ((!id_rs1_intra[g_l]) && wk_valid_bus[w] && (wk_tag_bus[w] == id_rs1_tag[g_l])) begin
                         rs1_wk_hit = 1'b1;
-                        rs1_wk_val = wk_data_bus[w];
                     end
                 end
             end
 
             always_comb begin
                 rs2_wk_hit = 1'b0;
-                rs2_wk_val = id_rs2_gpr[g_l];
                 for (int w = 0; w < p_num_wakeup; w = w + 1) begin
                     if ((!id_rs2_intra[g_l]) && wk_valid_bus[w] && (wk_tag_bus[w] == id_rs2_tag[g_l])) begin
                         rs2_wk_hit = 1'b1;
-                        rs2_wk_val = wk_data_bus[w];
                     end
                 end
             end
 
             assign base_rs1_rdy[g_l] =
                 (!id_rs1_re[g_l]) || (id_rs1_idx[g_l] == 5'd0) || (!id_rs1_busy[g_l]) || rs1_wk_hit || rs1_rob_hit;
-            assign base_rs1_data[g_l] =
-                ((!id_rs1_re[g_l]) || (id_rs1_idx[g_l] == 5'd0)) ? {P_XLEN{1'b0}} :
-                (id_rs1_busy[g_l] && rs1_wk_hit)                 ? rs1_wk_val     :
-                rs1_rob_hit                                      ? id_rs1_rob_data[g_l] :
-                                                                   id_rs1_gpr[g_l];
-
             assign base_rs2_rdy[g_l] =
                 (!id_rs2_re[g_l]) || (id_rs2_idx[g_l] == 5'd0) || (!id_rs2_busy[g_l]) || rs2_wk_hit || rs2_rob_hit;
-            assign base_rs2_data[g_l] =
-                ((!id_rs2_re[g_l]) || (id_rs2_idx[g_l] == 5'd0)) ? {P_XLEN{1'b0}} :
-                (id_rs2_busy[g_l] && rs2_wk_hit)                 ? rs2_wk_val     :
-                rs2_rob_hit                                      ? id_rs2_rob_data[g_l] :
-                                                                   id_rs2_gpr[g_l];
+            assign id_rs1_from_rob[g_l] = id_rs1_re[g_l] && (id_rs1_idx[g_l] != 5'd0) && id_rs1_busy[g_l];
+            assign id_rs2_from_rob[g_l] = id_rs2_re[g_l] && (id_rs2_idx[g_l] != 5'd0) && id_rs2_busy[g_l];
         end
     endgenerate
 
-    // ========================================================================
-    // Cortex-A520 Zero-Cycle MV & Zero-Cycle Constant (LUI / ADDI x0 / NOP)
-    // Elimination + Intra-Group Forwarding + Order-Preserving ICQ Compaction
-    // ========================================================================
-    logic [p_issue_w-1:0]  zmv_base_ok;
-    logic [p_issue_w-1:0]  zmv_is_const;
-    logic [p_issue_w-1:0]  zmv_is_lui;
-    logic [p_issue_w-1:0]  zmv_is_addi;
-
-    logic                  zmv_is_mv0;
-    logic                  zmv_is_mv1;
-    logic                  zmv_is_mv2;
+    // Constant + AUIPC + Intra-Group LUI/AUIPC+ADDI Zero-Cycle Elimination (no GPR reads needed)
     logic                  zmv_elim0;
     logic                  zmv_elim1;
     logic                  zmv_elim2;
@@ -1839,226 +2012,187 @@ module p8_core_top #(
     logic [P_XLEN-1:0]     zmv_data1;
     logic [P_XLEN-1:0]     zmv_data2;
 
-    logic                  eff_rs1_rdy0;
-    logic                  eff_rs1_rdy1;
-    logic                  eff_rs1_rdy2;
-    logic                  eff_rs2_rdy0;
-    logic                  eff_rs2_rdy1;
-    logic                  eff_rs2_rdy2;
-    logic [P_XLEN-1:0]     eff_rs1_data0;
-    logic [P_XLEN-1:0]     eff_rs1_data1;
-    logic [P_XLEN-1:0]     eff_rs1_data2;
-    logic [P_XLEN-1:0]     eff_rs2_data0;
-    logic [P_XLEN-1:0]     eff_rs2_data1;
-    logic [P_XLEN-1:0]     eff_rs2_data2;
+    logic [p_issue_w-1:0]  zmv_ok;
+    logic [p_issue_w-1:0]  zmv_is_lui_d;
+    logic [p_issue_w-1:0]  zmv_is_auipc_d;
+    logic [p_issue_w-1:0]  zmv_is_li_d;
+    logic [p_issue_w-1:0]  zmv_is_addi_d;
+    logic [p_issue_w-1:0]  zmv_is_const_d;
+    logic [P_XLEN-1:0]     zmv_auipc_val [0:p_issue_w-1];
 
-    assign zmv_base_ok  = id_zmv_base_ok;
-    assign zmv_is_lui   = id_zmv_is_lui;
-    assign zmv_is_addi  = id_zmv_is_addi;
-    assign zmv_is_const = id_zmv_is_const;
-
-    // Parallel 3-lane ZMV eligibility: uses registered sb_o_busy_bitmap & raw FB rs1/rs2/rd
-    // (cuts serial lane0->lane1->lane2 & wakeup/ROB-done dependency before ICQ enq_room_nxt)
-    logic [p_issue_w-1:0]  mv_rs1_rdy_pre;
-    logic [p_issue_w-1:0]  mv_rs2_rdy_pre;
-    logic                  mv1_raw0;
-    logic                  mv2_raw01;
-
-    genvar g_mvr;
     generate
-        for (g_mvr = 0; g_mvr < p_issue_w; g_mvr = g_mvr + 1) begin : g_mv_rdy_pre
-            assign mv_rs1_rdy_pre[g_mvr] = (id_raw_rs1[g_mvr] == 5'd0) || (!sb_o_busy_bitmap[id_raw_rs1[g_mvr]]);
-            assign mv_rs2_rdy_pre[g_mvr] = (id_raw_rs2[g_mvr] == 5'd0) || (!sb_o_busy_bitmap[id_raw_rs2[g_mvr]]);
+        for (genvar g_z = 0; g_z < p_issue_w; g_z = g_z + 1) begin : g_zmv_dec
+            assign zmv_ok[g_z]         = P_ENABLE_ZMV && dec_uop[g_z].valid && (!dec_uop[g_z].exc_valid) && (!dec_uop[g_z].is_serial)
+                                      && (dec_uop[g_z].fu == p8_pkg::FU_ALU);
+            assign zmv_is_lui_d[g_z]   = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_LUI);
+            assign zmv_is_auipc_d[g_z] = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_AUIPC);
+            assign zmv_is_li_d[g_z]    = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_ADD)
+                                      && (!dec_uop[g_z].is_word_op) && dec_uop[g_z].use_imm && (dec_uop[g_z].rs1 == 5'd0);
+            assign zmv_is_addi_d[g_z]  = zmv_ok[g_z] && (dec_uop[g_z].alu_op == p8_pkg::ALU_ADD)
+                                      && dec_uop[g_z].use_imm && (dec_uop[g_z].rs1 != 5'd0);
+            assign zmv_is_const_d[g_z] = zmv_is_lui_d[g_z] || zmv_is_auipc_d[g_z] || zmv_is_li_d[g_z];
+            assign zmv_auipc_val[g_z]  = dec_uop[g_z].pc + dec_uop[g_z].imm;
         end
     endgenerate
 
-    assign mv1_raw0  = (id_raw_rd[0] != 5'd0)
-                    && ((id_raw_rs1[1] == id_raw_rd[0]) || (id_raw_rs2[1] == id_raw_rd[0]));
-    assign mv2_raw01 = ((id_raw_rd[0] != 5'd0)
-                        && ((id_raw_rs1[2] == id_raw_rd[0]) || (id_raw_rs2[2] == id_raw_rd[0])))
-                    || ((id_raw_rd[1] != 5'd0)
-                        && ((id_raw_rs1[2] == id_raw_rd[1]) || (id_raw_rs2[2] == id_raw_rd[1])));
+    logic                  zmv_wr0;
+    logic                  zmv_wr1;
+    logic                  zmv_pair1_0;
+    logic [P_XLEN-1:0]     zmv_pair1_sum;
+    logic [P_XLEN-1:0]     zmv_pair1_data;
+    logic                  zmv_pair2_1;
+    logic                  zmv_pair2_0;
+    logic [P_XLEN-1:0]     zmv_pair2_base;
+    logic [P_XLEN-1:0]     zmv_pair2_sum;
+    logic [P_XLEN-1:0]     zmv_pair2_data;
 
-    // Adjacent LUI rd, imm20 + ADDI/ADDIW rd, rd, imm12 constant folding (parallel predicates)
-    logic              zmv_is_lui_addi1;
-    logic [20:0]       lui_addi1_hi21;
-    logic              unused_lui_addi1_bo;
-    logic [P_XLEN-1:0] lui_addi1_data;
-    logic              zmv_is_lui_addi2;
-    logic [20:0]       lui_addi2_hi21;
-    logic              unused_lui_addi2_bo;
-    logic [P_XLEN-1:0] lui_addi2_data;
+    assign zmv_elim0      = zmv_is_const_d[0];
+    assign zmv_data0      = zmv_is_auipc_d[0] ? zmv_auipc_val[0] : dec_uop[0].imm;
+    assign zmv_wr0        = disp_fire0 && dec_uop[0].rd_we && (!dec_uop[0].exc_valid) && (dec_uop[0].rd != 5'd0);
 
-    assign zmv_is_lui_addi1 = zmv_is_lui[0] && (id_raw_rd[0] != 5'd0) && zmv_is_addi[1]
-                           && (id_raw_rs1[1] == id_raw_rd[0])
-                           && (id_raw_rd[1]  == id_raw_rd[0]);
-    assign {unused_lui_addi1_bo, lui_addi1_hi21} =
-        {1'b0, dec_uop[0].imm[31], dec_uop[0].imm[31:12]} - {21'd0, dec_uop[1].imm[11]};
+    assign zmv_pair1_0    = zmv_is_addi_d[1] && zmv_wr0 && zmv_elim0 && (dec_uop[1].rs1 == dec_uop[0].rd);
+    assign zmv_pair1_sum  = zmv_data0 + dec_uop[1].imm;
+    assign zmv_pair1_data = dec_uop[1].is_word_op ? {{(P_XLEN-32){zmv_pair1_sum[31]}}, zmv_pair1_sum[31:0]} : zmv_pair1_sum;
+    assign zmv_elim1      = zmv_is_const_d[1] || zmv_pair1_0;
+    assign zmv_data1      = zmv_is_auipc_d[1] ? zmv_auipc_val[1] :
+                            zmv_pair1_0       ? zmv_pair1_data   : dec_uop[1].imm;
+    assign zmv_wr1        = disp_fire1 && dec_uop[1].rd_we && (!dec_uop[1].exc_valid) && (dec_uop[1].rd != 5'd0);
+
     generate
-        if (P_XLEN == 64) begin : g_lui_addi1_64
-            assign lui_addi1_data = dec_uop[1].is_word_op ?
-                {{32{lui_addi1_hi21[19]}}, lui_addi1_hi21[19:0], dec_uop[1].imm[11:0]} :
-                {{31{lui_addi1_hi21[20]}}, lui_addi1_hi21[20:0], dec_uop[1].imm[11:0]};
+        if (P_CORE_W >= 3) begin : g_zmv_l2
+            logic raw2_hit1;
+            assign raw2_hit1      = zmv_wr1 && (dec_uop[2].rs1 == dec_uop[1].rd);
+            assign zmv_pair2_1    = zmv_is_addi_d[2] && raw2_hit1 && zmv_elim1;
+            assign zmv_pair2_0    = zmv_is_addi_d[2] && (!raw2_hit1) && zmv_wr0 && zmv_elim0 && (dec_uop[2].rs1 == dec_uop[0].rd);
+            assign zmv_pair2_base = zmv_pair2_1 ? zmv_data1 : zmv_data0;
+            assign zmv_pair2_sum  = zmv_pair2_base + dec_uop[2].imm;
+            assign zmv_pair2_data = dec_uop[2].is_word_op ? {{(P_XLEN-32){zmv_pair2_sum[31]}}, zmv_pair2_sum[31:0]} : zmv_pair2_sum;
+            assign zmv_elim2      = zmv_is_const_d[2] || zmv_pair2_1 || zmv_pair2_0;
+            assign zmv_data2      = zmv_is_auipc_d[2]            ? zmv_auipc_val[2] :
+                                    (zmv_pair2_1 || zmv_pair2_0) ? zmv_pair2_data   : dec_uop[2].imm;
         end
-        else begin : g_lui_addi1_32
-            logic unused_lui_addi1_hi20;
-            assign unused_lui_addi1_hi20 = lui_addi1_hi21[20];
-            assign lui_addi1_data = {lui_addi1_hi21[19:0], dec_uop[1].imm[11:0]};
+        else begin : g_no_zmv_l2
+            assign zmv_pair2_1    = 1'b0;
+            assign zmv_pair2_0    = 1'b0;
+            assign zmv_pair2_base = {P_XLEN{1'b0}};
+            assign zmv_pair2_sum  = {P_XLEN{1'b0}};
+            assign zmv_pair2_data = {P_XLEN{1'b0}};
+            assign zmv_elim2      = 1'b0;
+            assign zmv_data2      = {P_XLEN{1'b0}};
         end
     endgenerate
 
-    assign zmv_is_lui_addi2 = zmv_is_lui[1] && (id_raw_rd[1] != 5'd0) && zmv_is_addi[2]
-                           && (id_raw_rs1[2] == id_raw_rd[1])
-                           && (id_raw_rd[2]  == id_raw_rd[1]);
-    assign {unused_lui_addi2_bo, lui_addi2_hi21} =
-        {1'b0, dec_uop[1].imm[31], dec_uop[1].imm[31:12]} - {21'd0, dec_uop[2].imm[11]};
+    // Intra-group RAW readiness boost when producer lane was ZMV-eliminated into ROB
+    logic [p_issue_w-1:0] eff_rs1_rdy;
+    logic [p_issue_w-1:0] eff_rs2_rdy;
+    assign eff_rs1_rdy[0] = base_rs1_rdy[0];
+    assign eff_rs2_rdy[0] = base_rs2_rdy[0];
+    assign eff_rs1_rdy[1] = base_rs1_rdy[1] || (id_rs1_re[1] && zmv_wr0 && zmv_elim0 && (id_rs1_idx[1] == dec_uop[0].rd));
+    assign eff_rs2_rdy[1] = base_rs2_rdy[1] || (id_rs2_re[1] && zmv_wr0 && zmv_elim0 && (id_rs2_idx[1] == dec_uop[0].rd));
+
     generate
-        if (P_XLEN == 64) begin : g_lui_addi2_64
-            assign lui_addi2_data = dec_uop[2].is_word_op ?
-                {{32{lui_addi2_hi21[19]}}, lui_addi2_hi21[19:0], dec_uop[2].imm[11:0]} :
-                {{31{lui_addi2_hi21[20]}}, lui_addi2_hi21[20:0], dec_uop[2].imm[11:0]};
-        end
-        else begin : g_lui_addi2_32
-            logic unused_lui_addi2_hi20;
-            assign unused_lui_addi2_hi20 = lui_addi2_hi21[20];
-            assign lui_addi2_data = {lui_addi2_hi21[19:0], dec_uop[2].imm[11:0]};
+        if (P_CORE_W >= 3) begin : g_eff_rdy_l2
+            logic r2_s1_h1, r2_s1_h0, r2_s2_h1, r2_s2_h0;
+            assign r2_s1_h1       = id_rs1_re[2] && zmv_wr1 && (id_rs1_idx[2] == dec_uop[1].rd);
+            assign r2_s1_h0       = id_rs1_re[2] && zmv_wr0 && (id_rs1_idx[2] == dec_uop[0].rd);
+            assign r2_s2_h1       = id_rs2_re[2] && zmv_wr1 && (id_rs2_idx[2] == dec_uop[1].rd);
+            assign r2_s2_h0       = id_rs2_re[2] && zmv_wr0 && (id_rs2_idx[2] == dec_uop[0].rd);
+            assign eff_rs1_rdy[2] = base_rs1_rdy[2] || (r2_s1_h1 && zmv_elim1) || ((!r2_s1_h1) && r2_s1_h0 && zmv_elim0);
+            assign eff_rs2_rdy[2] = base_rs2_rdy[2] || (r2_s2_h1 && zmv_elim1) || ((!r2_s2_h1) && r2_s2_h0 && zmv_elim0);
         end
     endgenerate
 
-    // Parallel ZMV elimination flags and data
-    assign zmv_is_mv0    = zmv_base_ok[0] && dec_o_is_zero_mv[0] && mv_rs1_rdy_pre[0] && mv_rs2_rdy_pre[0];
-    assign zmv_elim0     = zmv_is_const[0] || zmv_is_mv0;
-    assign zmv_data0     = zmv_is_const[0] ? dec_uop[0].imm :
-                           (id_raw_rs1[0] != 5'd0) ? id_rs1_gpr[0] : id_rs2_gpr[0];
+    logic unused_zmv_pre;
+    assign unused_zmv_pre = (^id_zmv_base_ok) ^ (^id_zmv_is_lui) ^ (^id_zmv_is_addi) ^ (^id_zmv_is_const)
+                          ^ (^dec_o_is_zero_mv)
+                          ^ (^id_raw_rs1[0]) ^ (^id_raw_rs1[1])
+                          ^ (^id_raw_rs2[0]) ^ (^id_raw_rs2[1])
+                          ^ (^id_raw_rd[0])  ^ (^id_raw_rd[1]);
 
-    assign zmv_is_mv1    = zmv_base_ok[1] && dec_o_is_zero_mv[1] && mv_rs1_rdy_pre[1] && mv_rs2_rdy_pre[1] && (!mv1_raw0);
-    assign zmv_elim1     = zmv_is_const[1] || zmv_is_lui_addi1 || zmv_is_mv1;
-    assign zmv_data1     = zmv_is_const[1]  ? dec_uop[1].imm :
-                           zmv_is_lui_addi1 ? lui_addi1_data :
-                           (id_raw_rs1[1] != 5'd0) ? id_rs1_gpr[1] : id_rs2_gpr[1];
+    // Compact non-eliminated lanes into contiguous ICQ enqueue prefix
+    generate
+        if (P_CORE_W >= 3) begin : g_icq_enq_3w
+            logic [2:0] enq_raw_v;
+            logic       enq_s0_v, enq_s1_v, enq_s2_v;
+            logic       enq_s0_use0, enq_s0_use1, enq_s1_use1;
 
-    assign zmv_is_mv2    = zmv_base_ok[2] && dec_o_is_zero_mv[2] && mv_rs1_rdy_pre[2] && mv_rs2_rdy_pre[2] && (!mv2_raw01);
-    assign zmv_elim2     = zmv_is_const[2] || zmv_is_lui_addi2 || zmv_is_mv2;
-    assign zmv_data2     = zmv_is_const[2]  ? dec_uop[2].imm :
-                           zmv_is_lui_addi2 ? lui_addi2_data :
-                           (id_raw_rs1[2] != 5'd0) ? id_rs1_gpr[2] : id_rs2_gpr[2];
+            assign enq_raw_v[0] = disp_fire0 && (!zmv_elim0);
+            assign enq_raw_v[1] = disp_fire1 && (!zmv_elim1);
+            assign enq_raw_v[2] = disp_fire2 && (!zmv_elim2);
 
-    // Lane 0 operand resolution
-    assign eff_rs1_rdy0  = base_rs1_rdy[0];
-    assign eff_rs1_data0 = base_rs1_data[0];
-    assign eff_rs2_rdy0  = base_rs2_rdy[0];
-    assign eff_rs2_data0 = base_rs2_data[0];
+            assign enq_s0_v     = enq_raw_v[0] || enq_raw_v[1] || enq_raw_v[2];
+            assign enq_s1_v     = (enq_raw_v[0] && enq_raw_v[1])
+                               || (enq_raw_v[0] && enq_raw_v[2])
+                               || (enq_raw_v[1] && enq_raw_v[2]);
+            assign enq_s2_v     = enq_raw_v[0] && enq_raw_v[1] && enq_raw_v[2];
 
-    // Intra-group writer predicates (matching scoreboard lane_we0 / lane_we1)
-    logic zmv_wr0;
-    logic zmv_wr1;
-    assign zmv_wr0 = disp_fire0 && dec_uop[0].rd_we && (!dec_uop[0].exc_valid) && (dec_uop[0].rd != 5'd0);
-    assign zmv_wr1 = disp_fire1 && dec_uop[1].rd_we && (!dec_uop[1].exc_valid) && (dec_uop[1].rd != 5'd0);
+            assign enq_s0_use0  = enq_raw_v[0];
+            assign enq_s0_use1  = (!enq_raw_v[0]) && enq_raw_v[1];
+            assign enq_s1_use1  = enq_raw_v[0] && enq_raw_v[1];
 
-    // Lane 1 (forward from eliminated lane 0 on intra-group RAW)
-    logic fwd1_rs1_from0;
-    logic fwd1_rs2_from0;
-    assign fwd1_rs1_from0 = id_rs1_re[1] && zmv_wr0 && (id_rs1_idx[1] == dec_uop[0].rd) && zmv_elim0;
-    assign fwd1_rs2_from0 = id_rs2_re[1] && zmv_wr0 && (id_rs2_idx[1] == dec_uop[0].rd) && zmv_elim0;
+            assign icq_i_enq_valid = {enq_s2_v, enq_s1_v, enq_s0_v};
 
-    assign eff_rs1_rdy1  = fwd1_rs1_from0 ? 1'b1      : base_rs1_rdy[1];
-    assign eff_rs1_data1 = fwd1_rs1_from0 ? zmv_data0 : base_rs1_data[1];
-    assign eff_rs2_rdy1  = fwd1_rs2_from0 ? 1'b1      : base_rs2_rdy[1];
-    assign eff_rs2_data1 = fwd1_rs2_from0 ? zmv_data0 : base_rs2_data[1];
+            assign icq_i_enq_uop[0*p_uop_w +: p_uop_w]     = enq_s0_use0 ? dec_uop[0] : enq_s0_use1 ? dec_uop[1] : dec_uop[2];
+            assign icq_i_enq_uop[1*p_uop_w +: p_uop_w]     = enq_s1_use1 ? dec_uop[1] : dec_uop[2];
+            assign icq_i_enq_uop[2*p_uop_w +: p_uop_w]     = dec_uop[2];
 
-    // Lane 2 (youngest writer priority: lane 1 > lane 0)
-    logic raw2_rs1_hit1;
-    logic raw2_rs1_hit0;
-    logic fwd2_rs1_from1;
-    logic fwd2_rs1_from0;
-    logic raw2_rs2_hit1;
-    logic raw2_rs2_hit0;
-    logic fwd2_rs2_from1;
-    logic fwd2_rs2_from0;
+            assign icq_i_enq_tag[0*p_tag_w +: p_tag_w]     = enq_s0_use0 ? alloc_tag[0] : enq_s0_use1 ? alloc_tag[1] : alloc_tag[2];
+            assign icq_i_enq_tag[1*p_tag_w +: p_tag_w]     = enq_s1_use1 ? alloc_tag[1] : alloc_tag[2];
+            assign icq_i_enq_tag[2*p_tag_w +: p_tag_w]     = alloc_tag[2];
 
-    assign raw2_rs1_hit1  = id_rs1_re[2] && zmv_wr1 && (id_rs1_idx[2] == dec_uop[1].rd);
-    assign raw2_rs1_hit0  = id_rs1_re[2] && zmv_wr0 && (id_rs1_idx[2] == dec_uop[0].rd);
-    assign fwd2_rs1_from1 = raw2_rs1_hit1 && zmv_elim1;
-    assign fwd2_rs1_from0 = (!raw2_rs1_hit1) && raw2_rs1_hit0 && zmv_elim0;
+            assign icq_i_enq_rs1_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? id_rs1_tag[0] : enq_s0_use1 ? id_rs1_tag[1] : id_rs1_tag[2];
+            assign icq_i_enq_rs1_tag[1*p_tag_w +: p_tag_w] = enq_s1_use1 ? id_rs1_tag[1] : id_rs1_tag[2];
+            assign icq_i_enq_rs1_tag[2*p_tag_w +: p_tag_w] = id_rs1_tag[2];
 
-    assign raw2_rs2_hit1  = id_rs2_re[2] && zmv_wr1 && (id_rs2_idx[2] == dec_uop[1].rd);
-    assign raw2_rs2_hit0  = id_rs2_re[2] && zmv_wr0 && (id_rs2_idx[2] == dec_uop[0].rd);
-    assign fwd2_rs2_from1 = raw2_rs2_hit1 && zmv_elim1;
-    assign fwd2_rs2_from0 = (!raw2_rs2_hit1) && raw2_rs2_hit0 && zmv_elim0;
+            assign icq_i_enq_rs2_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? id_rs2_tag[0] : enq_s0_use1 ? id_rs2_tag[1] : id_rs2_tag[2];
+            assign icq_i_enq_rs2_tag[1*p_tag_w +: p_tag_w] = enq_s1_use1 ? id_rs2_tag[1] : id_rs2_tag[2];
+            assign icq_i_enq_rs2_tag[2*p_tag_w +: p_tag_w] = id_rs2_tag[2];
 
-    assign eff_rs1_rdy2  = (fwd2_rs1_from1 || fwd2_rs1_from0) ? 1'b1 : base_rs1_rdy[2];
-    assign eff_rs1_data2 = fwd2_rs1_from1 ? zmv_data1 :
-                           fwd2_rs1_from0 ? zmv_data0 :
-                                            base_rs1_data[2];
-    assign eff_rs2_rdy2  = (fwd2_rs2_from1 || fwd2_rs2_from0) ? 1'b1 : base_rs2_rdy[2];
-    assign eff_rs2_data2 = fwd2_rs2_from1 ? zmv_data1 :
-                           fwd2_rs2_from0 ? zmv_data0 :
-                                            base_rs2_data[2];
+            assign icq_i_enq_rs1_rdy[0]      = enq_s0_use0 ? eff_rs1_rdy[0]     : enq_s0_use1 ? eff_rs1_rdy[1]     : eff_rs1_rdy[2];
+            assign icq_i_enq_rs1_rdy[1]      = enq_s1_use1 ? eff_rs1_rdy[1]     : eff_rs1_rdy[2];
+            assign icq_i_enq_rs1_rdy[2]      = eff_rs1_rdy[2];
 
-    // Dense, order-preserving compaction of non-eliminated lanes into u_icq_issue
-    logic [p_issue_w-1:0] enq_raw_v;
-    logic                 enq_s0_v;
-    logic                 enq_s1_v;
-    logic                 enq_s2_v;
-    logic                 enq_s0_use0;
-    logic                 enq_s0_use1;
-    logic                 enq_s1_use1;
+            assign icq_i_enq_rs2_rdy[0]      = enq_s0_use0 ? eff_rs2_rdy[0]     : enq_s0_use1 ? eff_rs2_rdy[1]     : eff_rs2_rdy[2];
+            assign icq_i_enq_rs2_rdy[1]      = enq_s1_use1 ? eff_rs2_rdy[1]     : eff_rs2_rdy[2];
+            assign icq_i_enq_rs2_rdy[2]      = eff_rs2_rdy[2];
 
-    assign enq_raw_v[0] = disp_fire0 && (!zmv_elim0);
-    assign enq_raw_v[1] = disp_fire1 && (!zmv_elim1);
-    assign enq_raw_v[2] = disp_fire2 && (!zmv_elim2);
+            assign icq_i_enq_rs1_from_rob[0] = enq_s0_use0 ? id_rs1_from_rob[0] : enq_s0_use1 ? id_rs1_from_rob[1] : id_rs1_from_rob[2];
+            assign icq_i_enq_rs1_from_rob[1] = enq_s1_use1 ? id_rs1_from_rob[1] : id_rs1_from_rob[2];
+            assign icq_i_enq_rs1_from_rob[2] = id_rs1_from_rob[2];
 
-    assign enq_s0_v     = enq_raw_v[0] || enq_raw_v[1] || enq_raw_v[2];
-    assign enq_s1_v     = (enq_raw_v[0] && enq_raw_v[1])
-                       || (enq_raw_v[0] && enq_raw_v[2])
-                       || (enq_raw_v[1] && enq_raw_v[2]);
-    assign enq_s2_v     = enq_raw_v[0] && enq_raw_v[1] && enq_raw_v[2];
+            assign icq_i_enq_rs2_from_rob[0] = enq_s0_use0 ? id_rs2_from_rob[0] : enq_s0_use1 ? id_rs2_from_rob[1] : id_rs2_from_rob[2];
+            assign icq_i_enq_rs2_from_rob[1] = enq_s1_use1 ? id_rs2_from_rob[1] : id_rs2_from_rob[2];
+            assign icq_i_enq_rs2_from_rob[2] = id_rs2_from_rob[2];
 
-    assign enq_s0_use0  = enq_raw_v[0];
-    assign enq_s0_use1  = (!enq_raw_v[0]) && enq_raw_v[1];
-    assign enq_s1_use1  = enq_raw_v[0] && enq_raw_v[1];
+            logic unused_raw_2;
+            assign unused_raw_2 = (^id_raw_rs1[2]) ^ (^id_raw_rs2[2]) ^ (^id_raw_rd[2]);
+        end
+        else begin : g_icq_enq_2w
+            logic [1:0] enq_raw_v;
+            logic       enq_s0_use0;
+            assign enq_raw_v[0]              = disp_fire0 && (!zmv_elim0);
+            assign enq_raw_v[1]              = disp_fire1 && (!zmv_elim1);
+            assign enq_s0_use0               = enq_raw_v[0];
+            assign icq_i_enq_valid           = {enq_raw_v[0] && enq_raw_v[1], enq_raw_v[0] || enq_raw_v[1]};
+            assign icq_i_enq_uop[0*p_uop_w +: p_uop_w]     = enq_s0_use0 ? dec_uop[0] : dec_uop[1];
+            assign icq_i_enq_uop[1*p_uop_w +: p_uop_w]     = dec_uop[1];
+            assign icq_i_enq_tag[0*p_tag_w +: p_tag_w]     = enq_s0_use0 ? alloc_tag[0] : alloc_tag[1];
+            assign icq_i_enq_tag[1*p_tag_w +: p_tag_w]     = alloc_tag[1];
+            assign icq_i_enq_rs1_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? id_rs1_tag[0] : id_rs1_tag[1];
+            assign icq_i_enq_rs1_tag[1*p_tag_w +: p_tag_w] = id_rs1_tag[1];
+            assign icq_i_enq_rs2_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? id_rs2_tag[0] : id_rs2_tag[1];
+            assign icq_i_enq_rs2_tag[1*p_tag_w +: p_tag_w] = id_rs2_tag[1];
+            assign icq_i_enq_rs1_rdy[0]      = enq_s0_use0 ? eff_rs1_rdy[0]     : eff_rs1_rdy[1];
+            assign icq_i_enq_rs1_rdy[1]      = eff_rs1_rdy[1];
+            assign icq_i_enq_rs2_rdy[0]      = enq_s0_use0 ? eff_rs2_rdy[0]     : eff_rs2_rdy[1];
+            assign icq_i_enq_rs2_rdy[1]      = eff_rs2_rdy[1];
+            assign icq_i_enq_rs1_from_rob[0] = enq_s0_use0 ? id_rs1_from_rob[0] : id_rs1_from_rob[1];
+            assign icq_i_enq_rs1_from_rob[1] = id_rs1_from_rob[1];
+            assign icq_i_enq_rs2_from_rob[0] = enq_s0_use0 ? id_rs2_from_rob[0] : id_rs2_from_rob[1];
+            assign icq_i_enq_rs2_from_rob[1] = id_rs2_from_rob[1];
+        end
+    endgenerate
 
-    assign icq_i_enq_valid = {enq_s2_v, enq_s1_v, enq_s0_v};
-
-    assign icq_i_enq_uop[0*p_uop_w +: p_uop_w] = enq_s0_use0 ? dec_uop[0] :
-                                                 enq_s0_use1 ? dec_uop[1] : dec_uop[2];
-    assign icq_i_enq_uop[1*p_uop_w +: p_uop_w] = enq_s1_use1 ? dec_uop[1] : dec_uop[2];
-    assign icq_i_enq_uop[2*p_uop_w +: p_uop_w] = dec_uop[2];
-
-    assign icq_i_enq_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? alloc_tag[0] :
-                                                 enq_s0_use1 ? alloc_tag[1] : alloc_tag[2];
-    assign icq_i_enq_tag[1*p_tag_w +: p_tag_w] = enq_s1_use1 ? alloc_tag[1] : alloc_tag[2];
-    assign icq_i_enq_tag[2*p_tag_w +: p_tag_w] = alloc_tag[2];
-
-    assign icq_i_enq_rs1_rdy[0] = enq_s0_use0 ? eff_rs1_rdy0 :
-                                  enq_s0_use1 ? eff_rs1_rdy1 : eff_rs1_rdy2;
-    assign icq_i_enq_rs1_rdy[1] = enq_s1_use1 ? eff_rs1_rdy1 : eff_rs1_rdy2;
-    assign icq_i_enq_rs1_rdy[2] = eff_rs1_rdy2;
-
-    assign icq_i_enq_rs1_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? id_rs1_tag[0] :
-                                                     enq_s0_use1 ? id_rs1_tag[1] : id_rs1_tag[2];
-    assign icq_i_enq_rs1_tag[1*p_tag_w +: p_tag_w] = enq_s1_use1 ? id_rs1_tag[1] : id_rs1_tag[2];
-    assign icq_i_enq_rs1_tag[2*p_tag_w +: p_tag_w] = id_rs1_tag[2];
-
-    assign icq_i_enq_rs1_data[0*P_XLEN +: P_XLEN] = enq_s0_use0 ? eff_rs1_data0 :
-                                                    enq_s0_use1 ? eff_rs1_data1 : eff_rs1_data2;
-    assign icq_i_enq_rs1_data[1*P_XLEN +: P_XLEN] = enq_s1_use1 ? eff_rs1_data1 : eff_rs1_data2;
-    assign icq_i_enq_rs1_data[2*P_XLEN +: P_XLEN] = eff_rs1_data2;
-
-    assign icq_i_enq_rs2_rdy[0] = enq_s0_use0 ? eff_rs2_rdy0 :
-                                  enq_s0_use1 ? eff_rs2_rdy1 : eff_rs2_rdy2;
-    assign icq_i_enq_rs2_rdy[1] = enq_s1_use1 ? eff_rs2_rdy1 : eff_rs2_rdy2;
-    assign icq_i_enq_rs2_rdy[2] = eff_rs2_rdy2;
-
-    assign icq_i_enq_rs2_tag[0*p_tag_w +: p_tag_w] = enq_s0_use0 ? id_rs2_tag[0] :
-                                                     enq_s0_use1 ? id_rs2_tag[1] : id_rs2_tag[2];
-    assign icq_i_enq_rs2_tag[1*p_tag_w +: p_tag_w] = enq_s1_use1 ? id_rs2_tag[1] : id_rs2_tag[2];
-    assign icq_i_enq_rs2_tag[2*p_tag_w +: p_tag_w] = id_rs2_tag[2];
-
-    assign icq_i_enq_rs2_data[0*P_XLEN +: P_XLEN] = enq_s0_use0 ? eff_rs2_data0 :
-                                                    enq_s0_use1 ? eff_rs2_data1 : eff_rs2_data2;
-    assign icq_i_enq_rs2_data[1*P_XLEN +: P_XLEN] = enq_s1_use1 ? eff_rs2_data1 : eff_rs2_data2;
-    assign icq_i_enq_rs2_data[2*P_XLEN +: P_XLEN] = eff_rs2_data2;
     assign icq_i_flush     = reset_boot_pending_q
                           || global_flush;
 
@@ -2070,30 +2204,171 @@ module p8_core_top #(
     logic [P_XLEN-1:0] iss_rs1_data [0:p_issue_w-1];
     logic [P_XLEN-1:0] iss_rs2_data [0:p_issue_w-1];
 
-    assign iss_uop[0]      = icq_o_iss_uop[0*p_uop_w +: p_uop_w];
-    assign iss_uop[1]      = icq_o_iss_uop[1*p_uop_w +: p_uop_w];
-    assign iss_uop[2]      = icq_o_iss_uop[2*p_uop_w +: p_uop_w];
+    logic [p_tag_w-1:0] iss_rs1_tag      [0:p_issue_w-1];
+    logic [p_tag_w-1:0] iss_rs2_tag      [0:p_issue_w-1];
+    logic [P_XLEN-1:0]  iss_rs1_gpr      [0:p_issue_w-1];
+    logic [P_XLEN-1:0]  iss_rs2_gpr      [0:p_issue_w-1];
+    logic [P_XLEN-1:0]  iss_rs1_rob_data [0:p_issue_w-1];
+    logic [P_XLEN-1:0]  iss_rs2_rob_data [0:p_issue_w-1];
 
-    assign iss_tag[0]      = icq_o_iss_tag[0*p_tag_w +: p_tag_w];
-    assign iss_tag[1]      = icq_o_iss_tag[1*p_tag_w +: p_tag_w];
-    assign iss_tag[2]      = icq_o_iss_tag[2*p_tag_w +: p_tag_w];
+    generate
+        for (genvar g_is = 0; g_is < p_issue_w; g_is = g_is + 1) begin : g_iss_unpack
+            assign iss_uop[g_is]     = icq_o_iss_uop[g_is*p_uop_w +: p_uop_w];
+            assign iss_tag[g_is]     = icq_o_iss_tag[g_is*p_tag_w +: p_tag_w];
+            assign iss_rs1_tag[g_is] = icq_o_iss_rs1_tag[g_is*p_tag_w +: p_tag_w];
+            assign iss_rs2_tag[g_is] = icq_o_iss_rs2_tag[g_is*p_tag_w +: p_tag_w];
+        end
+    endgenerate
 
-    assign iss_rs1_data[0] = icq_o_iss_rs1_data[0*P_XLEN +: P_XLEN];
-    assign iss_rs1_data[1] = icq_o_iss_rs1_data[1*P_XLEN +: P_XLEN];
-    assign iss_rs1_data[2] = icq_o_iss_rs1_data[2*P_XLEN +: P_XLEN];
+    assign gpr_i_raddr0        = iss_uop[0].rs1_re ? iss_uop[0].rs1 : 5'd0;
+    assign gpr_i_raddr1        = iss_uop[0].rs2_re ? iss_uop[0].rs2 : 5'd0;
+    assign gpr_i_raddr2        = iss_uop[1].rs1_re ? iss_uop[1].rs1 : 5'd0;
+    assign gpr_i_raddr3        = iss_uop[1].rs2_re ? iss_uop[1].rs2 : 5'd0;
+    assign iss_rs1_gpr[0]      = gpr_o_rdata0;
+    assign iss_rs2_gpr[0]      = gpr_o_rdata1;
+    assign iss_rs1_gpr[1]      = gpr_o_rdata2;
+    assign iss_rs2_gpr[1]      = gpr_o_rdata3;
 
-    assign iss_rs2_data[0] = icq_o_iss_rs2_data[0*P_XLEN +: P_XLEN];
-    assign iss_rs2_data[1] = icq_o_iss_rs2_data[1*P_XLEN +: P_XLEN];
-    assign iss_rs2_data[2] = icq_o_iss_rs2_data[2*P_XLEN +: P_XLEN];
+    assign wb_i_rob_rtag0      = iss_rs1_tag[0];
+    assign wb_i_rob_rtag1      = iss_rs2_tag[0];
+    assign wb_i_rob_rtag2      = iss_rs1_tag[1];
+    assign wb_i_rob_rtag3      = iss_rs2_tag[1];
+    assign iss_rs1_rob_data[0] = wb_o_rob_rdata0;
+    assign iss_rs2_rob_data[0] = wb_o_rob_rdata1;
+    assign iss_rs1_rob_data[1] = wb_o_rob_rdata2;
+    assign iss_rs2_rob_data[1] = wb_o_rob_rdata3;
 
-    logic [2:0] iss_rs1_ex1_byp [0:p_issue_w-1];
-    logic [2:0] iss_rs2_ex1_byp [0:p_issue_w-1];
-    assign iss_rs1_ex1_byp[0] = icq_o_iss_rs1_ex1_byp[2:0];
-    assign iss_rs1_ex1_byp[1] = icq_o_iss_rs1_ex1_byp[5:3];
-    assign iss_rs1_ex1_byp[2] = icq_o_iss_rs1_ex1_byp[8:6];
-    assign iss_rs2_ex1_byp[0] = icq_o_iss_rs2_ex1_byp[2:0];
-    assign iss_rs2_ex1_byp[1] = icq_o_iss_rs2_ex1_byp[5:3];
-    assign iss_rs2_ex1_byp[2] = icq_o_iss_rs2_ex1_byp[8:6];
+    generate
+        if (P_CORE_W >= 3) begin : g_iss_lane2
+            assign gpr_i_raddr4        = iss_uop[2].rs1_re ? iss_uop[2].rs1 : 5'd0;
+            assign gpr_i_raddr5        = iss_uop[2].rs2_re ? iss_uop[2].rs2 : 5'd0;
+            assign iss_rs1_gpr[2]      = gpr_o_rdata4;
+            assign iss_rs2_gpr[2]      = gpr_o_rdata5;
+            assign wb_i_rob_rtag4      = iss_rs1_tag[2];
+            assign wb_i_rob_rtag5      = iss_rs2_tag[2];
+            assign iss_rs1_rob_data[2] = wb_o_rob_rdata4;
+            assign iss_rs2_rob_data[2] = wb_o_rob_rdata5;
+        end
+        else begin : g_no_iss_lane2
+            assign gpr_i_raddr4        = 5'd0;
+            assign gpr_i_raddr5        = 5'd0;
+            assign wb_i_rob_rtag4      = {p_tag_w{1'b0}};
+            assign wb_i_rob_rtag5      = {p_tag_w{1'b0}};
+            logic unused_iss_lane2;
+            assign unused_iss_lane2    = (^gpr_o_rdata4) ^ (^gpr_o_rdata5)
+                                       ^ (^wb_o_rob_rdata4) ^ (^wb_o_rob_rdata5);
+        end
+    endgenerate
+
+    logic unused_iss_rob_rdone;
+    assign unused_iss_rob_rdone = wb_o_rob_rdone0 ^ wb_o_rob_rdone1 ^ wb_o_rob_rdone2
+                                ^ wb_o_rob_rdone3 ^ wb_o_rob_rdone4 ^ wb_o_rob_rdone5;
+
+    genvar g_isop;
+    generate
+        for (g_isop = 0; g_isop < p_issue_w; g_isop = g_isop + 1) begin : g_is_op_rd
+            logic                    r1_nz;
+            logic                    r2_nz;
+            logic                    r1_from_rob;
+            logic                    r2_from_rob;
+            logic [p_num_wakeup-1:0] r1_wk_m;
+            logic [p_num_wakeup-1:0] r2_wk_m;
+            logic                    r1_use_wk;
+            logic                    r2_use_wk;
+            logic [P_XLEN-1:0]       r1_base_val;
+            logic [P_XLEN-1:0]       r2_base_val;
+            logic [P_XLEN-1:0]       r1_wk_val;
+            logic [P_XLEN-1:0]       r2_wk_val;
+
+            assign r1_nz       = iss_uop[g_isop].rs1_re && (iss_uop[g_isop].rs1 != 5'd0);
+            assign r2_nz       = iss_uop[g_isop].rs2_re && (iss_uop[g_isop].rs2 != 5'd0);
+            assign r1_from_rob = r1_nz && icq_o_iss_rs1_from_rob[g_isop];
+            assign r2_from_rob = r2_nz && icq_o_iss_rs2_from_rob[g_isop];
+
+            for (genvar gw = 0; gw < p_num_wakeup; gw = gw + 1) begin : g_isop_wk
+                assign r1_wk_m[gw] = wk_valid_bus[gw] && (wk_tag_bus[gw] == iss_rs1_tag[g_isop]);
+                assign r2_wk_m[gw] = wk_valid_bus[gw] && (wk_tag_bus[gw] == iss_rs2_tag[g_isop]);
+            end
+
+            if (p_num_wakeup == 3) begin : g_wk_mux_3_factored
+                // 2-LUT factored 5:1 bypass tree: Stage 0 = {wk0, rob, gpr} (1 LUT5/bit), Stage 1 = {wk2, wk1, s0} (1 LUT5/bit)
+                logic r1_w0, r1_w1, r1_w2;
+                logic r2_w0, r2_w1, r2_w2;
+                assign r1_w0 = r1_from_rob && r1_wk_m[0];
+                assign r1_w1 = r1_from_rob && r1_wk_m[1];
+                assign r1_w2 = r1_from_rob && r1_wk_m[2];
+                assign r2_w0 = r2_from_rob && r2_wk_m[0];
+                assign r2_w1 = r2_from_rob && r2_wk_m[1];
+                assign r2_w2 = r2_from_rob && r2_wk_m[2];
+
+                assign r1_base_val = r1_w0 ? wk_data_bus[0] : (r1_from_rob ? iss_rs1_rob_data[g_isop] : iss_rs1_gpr[g_isop]);
+                assign r2_base_val = r2_w0 ? wk_data_bus[0] : (r2_from_rob ? iss_rs2_rob_data[g_isop] : iss_rs2_gpr[g_isop]);
+
+                assign iss_rs1_data[g_isop] = r1_w2 ? wk_data_bus[2] : (r1_w1 ? wk_data_bus[1] : r1_base_val);
+                assign iss_rs2_data[g_isop] = r2_w2 ? wk_data_bus[2] : (r2_w1 ? wk_data_bus[1] : r2_base_val);
+
+                assign r1_use_wk = 1'b0;
+                assign r2_use_wk = 1'b0;
+                assign r1_wk_val = {P_XLEN{1'b0}};
+                assign r2_wk_val = {P_XLEN{1'b0}};
+            end
+            else begin : g_wk_mux_gen
+                assign r1_use_wk   = r1_from_rob && (|r1_wk_m);
+                assign r2_use_wk   = r2_from_rob && (|r2_wk_m);
+                assign r1_base_val = r1_from_rob ? iss_rs1_rob_data[g_isop] : iss_rs1_gpr[g_isop];
+                assign r2_base_val = r2_from_rob ? iss_rs2_rob_data[g_isop] : iss_rs2_gpr[g_isop];
+
+                if (p_num_wakeup == 2) begin : g_wk_mux_2
+                    assign r1_wk_val = r1_wk_m[1] ? wk_data_bus[1] : wk_data_bus[0];
+                    assign r2_wk_val = r2_wk_m[1] ? wk_data_bus[1] : wk_data_bus[0];
+                end
+                else begin : g_wk_mux_n
+                    always_comb begin
+                        r1_wk_val = wk_data_bus[0];
+                        r2_wk_val = wk_data_bus[0];
+                        for (int w = 1; w < p_num_wakeup; w = w + 1) begin
+                            if (r1_wk_m[w]) r1_wk_val = wk_data_bus[w];
+                            if (r2_wk_m[w]) r2_wk_val = wk_data_bus[w];
+                        end
+                    end
+                end
+
+                assign iss_rs1_data[g_isop] = r1_use_wk ? r1_wk_val : r1_base_val;
+                assign iss_rs2_data[g_isop] = r2_use_wk ? r2_wk_val : r2_base_val;
+            end
+        end
+    endgenerate
+
+    function automatic logic [1:0] f_enc_ex1_byp(input logic [2:0] oh);
+        if (oh[0])                           return 2'd1;
+        else if ((P_NUM_ALU >= 2) && oh[1])  return 2'd2;
+        else if (P_ENABLE_LATE_ALU && oh[2]) return 2'd3;
+        else                                 return 2'd0;
+    endfunction
+
+    function automatic logic [P_XLEN-1:0] f_ex1_byp4(
+        input logic [1:0]        sel,
+        input logic [P_XLEN-1:0] reg_v,
+        input logic [P_XLEN-1:0] wb0_v,
+        input logic [P_XLEN-1:0] wb1_v,
+        input logic [P_XLEN-1:0] late_v
+    );
+        case (sel)
+            2'd1:    return wb0_v;
+            2'd2:    return (P_NUM_ALU >= 2)   ? wb1_v  : reg_v;
+            2'd3:    return P_ENABLE_LATE_ALU  ? late_v : reg_v;
+            default: return reg_v;
+        endcase
+    endfunction
+
+    logic [1:0] iss_rs1_ex1_byp [0:p_issue_w-1];
+    logic [1:0] iss_rs2_ex1_byp [0:p_issue_w-1];
+    generate
+        for (genvar g_eb = 0; g_eb < p_issue_w; g_eb = g_eb + 1) begin : g_iss_ex1_byp
+            assign iss_rs1_ex1_byp[g_eb] = f_enc_ex1_byp(icq_o_iss_rs1_ex1_byp[g_eb*3 +: 3]);
+            assign iss_rs2_ex1_byp[g_eb] = f_enc_ex1_byp(icq_o_iss_rs2_ex1_byp[g_eb*3 +: 3]);
+        end
+    endgenerate
 
     // IS -> EX1 Pipeline Registers (ALU0 / ALU1 / BRU / AGU0 / AGU1)
     logic               iss_ex1_alu0_valid_q;
@@ -2105,8 +2380,8 @@ module p8_core_top #(
     logic               iss_ex1_alu0_is_word_op_q;
     logic [P_XLEN-1:0]  iss_ex1_alu0_op_a_q;
     logic [P_XLEN-1:0]  iss_ex1_alu0_op_b_q;
-    logic [2:0]         iss_ex1_alu0_op_a_byp_q;
-    logic [2:0]         iss_ex1_alu0_op_b_byp_q;
+    logic [1:0]         iss_ex1_alu0_op_a_byp_q;
+    logic [1:0]         iss_ex1_alu0_op_b_byp_q;
 
     logic               iss_ex1_alu1_valid_q;
     logic [p_tag_w-1:0] iss_ex1_alu1_tag_q;
@@ -2117,8 +2392,8 @@ module p8_core_top #(
     logic               iss_ex1_alu1_is_word_op_q;
     logic [P_XLEN-1:0]  iss_ex1_alu1_op_a_q;
     logic [P_XLEN-1:0]  iss_ex1_alu1_op_b_q;
-    logic [2:0]         iss_ex1_alu1_op_a_byp_q;
-    logic [2:0]         iss_ex1_alu1_op_b_byp_q;
+    logic [1:0]         iss_ex1_alu1_op_a_byp_q;
+    logic [1:0]         iss_ex1_alu1_op_b_byp_q;
 
     logic               iss_ex1_bru_valid_q;
     logic [p_tag_w-1:0] iss_ex1_bru_tag_q;
@@ -2129,8 +2404,8 @@ module p8_core_top #(
     logic [P_XLEN-1:0]  iss_ex1_bru_pc_q;
     logic [P_XLEN-1:0]  iss_ex1_bru_rs1_q;
     logic [P_XLEN-1:0]  iss_ex1_bru_rs2_q;
-    logic [2:0]         iss_ex1_bru_rs1_byp_q;
-    logic [2:0]         iss_ex1_bru_rs2_byp_q;
+    logic [1:0]         iss_ex1_bru_rs1_byp_q;
+    logic [1:0]         iss_ex1_bru_rs2_byp_q;
     logic [P_XLEN-1:0]  iss_ex1_bru_imm_q;
     logic               iss_ex1_bru_pred_taken_q;
     logic [P_XLEN-1:0]  iss_ex1_bru_pred_target_q;
@@ -2206,28 +2481,30 @@ module p8_core_top #(
         && (!ex1_o_ex1_wb1.valid)
         && (!ex1_o_bru_wb.valid)
         && (!ex1_o_agu0_valid)
-        && (!ex1_o_agu1_valid)
+        && ((P_NUM_MEM < 2) || (!ex1_o_agu1_valid))
         && (!iss_ex1_alu0_valid_q)
         && (!iss_ex1_alu1_valid_q)
         && (!iss_ex1_bru_valid_q)
-        && (!ex1_o_agu1_bank_replay)
-        && (!agu1_rpl_valid_q)
+        && ((P_NUM_MEM < 2) || (!ex1_o_agu1_bank_replay))
+        && ((P_NUM_MEM < 2) || (!agu1_rpl_valid_q))
         && (!mem_rpl_busy)
         && (!late_iss_valid_q)
         && (late_rpl_cnt_q == 2'd0)
         && (!late_alu_o_wb.valid)
-        && (alu0_skid_cnt_q == 2'd0)
-        && (alu1_skid_cnt_q == 2'd0)
         && (bru_skid_cnt_q == 2'd0)
         && (late_skid_cnt_q == 2'd0);
 
     assign mem_rpl_busy       = (mem_rpl_count_q != 4'd0)
                              || mem_o_replay0_valid
-                             || mem_o_replay1_valid
+                             || ((P_NUM_MEM >= 2) && mem_o_replay1_valid)
                              || (mem_rpl_wait_q != 2'd0);
 
-    assign icq_i_alu_ready[0]   = (alu0_skid_cnt_q == 2'd0) && (!csrsys_o_busy);
-    assign icq_i_alu_ready[1]   = (alu1_skid_cnt_q == 2'd0) && (!csrsys_o_busy);
+    assign icq_i_alu_ready[0]   = (!csrsys_o_busy);
+    generate
+        if (P_NUM_ALU >= 2) begin : g_alu1_rdy
+            assign icq_i_alu_ready[1] = (!csrsys_o_busy);
+        end
+    endgenerate
     assign icq_i_bru_ready      = (bru_skid_cnt_q == 2'd0) && (!csrsys_o_busy) && (!late_br_inflight);
     assign icq_i_late_alu_ready = (late_rpl_cnt_q == 2'd0) && (late_skid_cnt_q == 2'd0)
                                && (!csrsys_o_busy) && (!amo_pipe_busy);
@@ -2250,24 +2527,26 @@ module p8_core_top #(
     logic mem_st_ex1_busy;
     logic mem_dual_st_ex1;
     assign mem_st_ex1_busy = (ex1_o_agu0_valid && (!agu0_sb_is_load_q))
-                          || (ex1_o_agu1_valid && (!agu1_sb_is_load_q));
-    assign mem_dual_st_ex1 = (ex1_o_agu0_valid && (!agu0_sb_is_load_q))
+                          || ((P_NUM_MEM >= 2) && ex1_o_agu1_valid && (!agu1_sb_is_load_q));
+    assign mem_dual_st_ex1 = (P_NUM_MEM >= 2)
+                          && (ex1_o_agu0_valid && (!agu0_sb_is_load_q))
                           && (ex1_o_agu1_valid && (!agu1_sb_is_load_q));
 
-    assign icq_i_agu_ready[0] = (!mem_o_mshr_full) && (!mem_o_mmio_busy)
-                             && (!ex1_o_agu1_bank_replay)
+    logic agu_common_rdy;
+    assign agu_common_rdy     = (!mem_o_mshr_full) && (!mem_o_mmio_busy)
+                             && ((P_NUM_MEM < 2) || (!ex1_o_agu1_bank_replay))
                              && (!mem_rpl_busy) && (!amo_pipe_busy)
+                             && (P_ENABLE_SLOW_WB || ((!async_fifo_nonempty) && (!mem_o_async_wb_valid)))
                              && (!(mem_o_sbuf_full && mem_st_ex1_busy))
                              && (!mem_dual_st_ex1)
                              && (!mem_o_st_replay_pend)
                              && (!csrsys_o_busy);
-    assign icq_i_agu_ready[1] = (!mem_o_mshr_full) && (!mem_o_mmio_busy)
-                             && (!ex1_o_agu1_bank_replay)
-                             && (!mem_rpl_busy) && (!amo_pipe_busy)
-                             && (!(mem_o_sbuf_full && mem_st_ex1_busy))
-                             && (!mem_dual_st_ex1)
-                             && (!mem_o_st_replay_pend)
-                             && (!csrsys_o_busy);
+    assign icq_i_agu_ready[0] = agu_common_rdy;
+    generate
+        if (P_NUM_MEM >= 2) begin : g_agu1_rdy
+            assign icq_i_agu_ready[1] = agu_common_rdy;
+        end
+    endgenerate
     assign icq_i_sbuf_ready   = (!mem_o_sbuf_full) && (!late_br_inflight);
     assign icq_i_muldiv_ready = muldiv_o_ready && (!(iss_md_valid_q && (iss_md_funct3_q[2] || iss_md_is_clmul_q))) && (!csrsys_o_busy) && (!late_br_inflight);
     assign icq_i_csrsys_ready = csrsys_o_ready;
@@ -2278,7 +2557,14 @@ module p8_core_top #(
     logic [1:0] sel_bru_s;
 
     assign sel_alu0_s       = icq_o_alu_slot[1:0];
-    assign sel_alu1_s       = (P_NUM_ALU >= 2) ? icq_o_alu_slot[3:2] : 2'd0;
+    generate
+        if (P_NUM_ALU >= 2) begin : g_sel_alu1
+            assign sel_alu1_s = icq_o_alu_slot[3:2];
+        end
+        else begin : g_no_sel_alu1
+            assign sel_alu1_s = 2'd0;
+        end
+    endgenerate
     assign sel_bru_s        = icq_o_bru_slot;
 
     p8_pkg::dec_uop_t  alu0_uop;
@@ -2286,42 +2572,69 @@ module p8_core_top #(
     logic [P_XLEN-1:0] alu0_rs1;
     logic [P_XLEN-1:0] alu0_rs2;
 
-    assign alu0_uop = (sel_alu0_s == 2'd2) ? iss_uop[2]      : (sel_alu0_s == 2'd1) ? iss_uop[1]      : iss_uop[0];
-    assign alu0_tag = (sel_alu0_s == 2'd2) ? iss_tag[2]      : (sel_alu0_s == 2'd1) ? iss_tag[1]      : iss_tag[0];
-    logic [2:0] alu0_rs1_byp;
-    logic [2:0] alu0_rs2_byp;
-    assign alu0_rs1     = (sel_alu0_s == 2'd2) ? iss_rs1_data[2]    : (sel_alu0_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
-    assign alu0_rs2     = (sel_alu0_s == 2'd2) ? iss_rs2_data[2]    : (sel_alu0_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
-    assign alu0_rs1_byp = (sel_alu0_s == 2'd2) ? iss_rs1_ex1_byp[2] : (sel_alu0_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
-    assign alu0_rs2_byp = (sel_alu0_s == 2'd2) ? iss_rs2_ex1_byp[2] : (sel_alu0_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
-
+    logic [1:0] alu0_rs1_byp;
+    logic [1:0] alu0_rs2_byp;
     p8_pkg::dec_uop_t  alu1_uop;
     logic [p_tag_w-1:0] alu1_tag;
     logic [P_XLEN-1:0] alu1_rs1;
     logic [P_XLEN-1:0] alu1_rs2;
-    logic [2:0]        alu1_rs1_byp;
-    logic [2:0]        alu1_rs2_byp;
-
-    assign alu1_uop     = (sel_alu1_s == 2'd2) ? iss_uop[2]         : (sel_alu1_s == 2'd1) ? iss_uop[1]         : iss_uop[0];
-    assign alu1_tag     = (sel_alu1_s == 2'd2) ? iss_tag[2]         : (sel_alu1_s == 2'd1) ? iss_tag[1]         : iss_tag[0];
-    assign alu1_rs1     = (sel_alu1_s == 2'd2) ? iss_rs1_data[2]    : (sel_alu1_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
-    assign alu1_rs2     = (sel_alu1_s == 2'd2) ? iss_rs2_data[2]    : (sel_alu1_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
-    assign alu1_rs1_byp = (sel_alu1_s == 2'd2) ? iss_rs1_ex1_byp[2] : (sel_alu1_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
-    assign alu1_rs2_byp = (sel_alu1_s == 2'd2) ? iss_rs2_ex1_byp[2] : (sel_alu1_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
-
+    logic [1:0]        alu1_rs1_byp;
+    logic [1:0]        alu1_rs2_byp;
     p8_pkg::dec_uop_t  bru_uop;
     logic [p_tag_w-1:0] bru_tag;
     logic [P_XLEN-1:0] bru_rs1;
     logic [P_XLEN-1:0] bru_rs2;
-    logic [2:0]        bru_rs1_byp;
-    logic [2:0]        bru_rs2_byp;
+    logic [1:0]        bru_rs1_byp;
+    logic [1:0]        bru_rs2_byp;
 
-    assign bru_uop     = (sel_bru_s == 2'd2) ? iss_uop[2]         : (sel_bru_s == 2'd1) ? iss_uop[1]         : iss_uop[0];
-    assign bru_tag     = (sel_bru_s == 2'd2) ? iss_tag[2]         : (sel_bru_s == 2'd1) ? iss_tag[1]         : iss_tag[0];
-    assign bru_rs1     = (sel_bru_s == 2'd2) ? iss_rs1_data[2]    : (sel_bru_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
-    assign bru_rs2     = (sel_bru_s == 2'd2) ? iss_rs2_data[2]    : (sel_bru_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
-    assign bru_rs1_byp = (sel_bru_s == 2'd2) ? iss_rs1_ex1_byp[2] : (sel_bru_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
-    assign bru_rs2_byp = (sel_bru_s == 2'd2) ? iss_rs2_ex1_byp[2] : (sel_bru_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+    generate
+        if (P_CORE_W >= 3) begin : g_slot_mux_3w
+            assign alu0_uop     = (sel_alu0_s == 2'd2) ? iss_uop[2]         : (sel_alu0_s == 2'd1) ? iss_uop[1]         : iss_uop[0];
+            assign alu0_tag     = (sel_alu0_s == 2'd2) ? iss_tag[2]         : (sel_alu0_s == 2'd1) ? iss_tag[1]         : iss_tag[0];
+            assign alu0_rs1     = (sel_alu0_s == 2'd2) ? iss_rs1_data[2]    : (sel_alu0_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
+            assign alu0_rs2     = (sel_alu0_s == 2'd2) ? iss_rs2_data[2]    : (sel_alu0_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
+            assign alu0_rs1_byp = (sel_alu0_s == 2'd2) ? iss_rs1_ex1_byp[2] : (sel_alu0_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
+            assign alu0_rs2_byp = (sel_alu0_s == 2'd2) ? iss_rs2_ex1_byp[2] : (sel_alu0_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+
+            assign alu1_uop     = sel_alu1_s[1] ? iss_uop[2]         : iss_uop[1];
+            assign alu1_tag     = sel_alu1_s[1] ? iss_tag[2]         : iss_tag[1];
+            assign alu1_rs1     = sel_alu1_s[1] ? iss_rs1_data[2]    : iss_rs1_data[1];
+            assign alu1_rs2     = sel_alu1_s[1] ? iss_rs2_data[2]    : iss_rs2_data[1];
+            assign alu1_rs1_byp = sel_alu1_s[1] ? iss_rs1_ex1_byp[2] : iss_rs1_ex1_byp[1];
+            assign alu1_rs2_byp = sel_alu1_s[1] ? iss_rs2_ex1_byp[2] : iss_rs2_ex1_byp[1];
+
+            assign bru_uop      = (sel_bru_s == 2'd2) ? iss_uop[2]          : (sel_bru_s == 2'd1) ? iss_uop[1]          : iss_uop[0];
+            assign bru_tag      = (sel_bru_s == 2'd2) ? iss_tag[2]          : (sel_bru_s == 2'd1) ? iss_tag[1]          : iss_tag[0];
+            assign bru_rs1      = (sel_bru_s == 2'd2) ? iss_rs1_data[2]     : (sel_bru_s == 2'd1) ? iss_rs1_data[1]     : iss_rs1_data[0];
+            assign bru_rs2      = (sel_bru_s == 2'd2) ? iss_rs2_data[2]     : (sel_bru_s == 2'd1) ? iss_rs2_data[1]     : iss_rs2_data[0];
+            assign bru_rs1_byp  = (sel_bru_s == 2'd2) ? iss_rs1_ex1_byp[2]  : (sel_bru_s == 2'd1) ? iss_rs1_ex1_byp[1]  : iss_rs1_ex1_byp[0];
+            assign bru_rs2_byp  = (sel_bru_s == 2'd2) ? iss_rs2_ex1_byp[2]  : (sel_bru_s == 2'd1) ? iss_rs2_ex1_byp[1]  : iss_rs2_ex1_byp[0];
+        end
+        else begin : g_slot_mux_2w
+            assign alu0_uop     = sel_alu0_s[0] ? iss_uop[1]         : iss_uop[0];
+            assign alu0_tag     = sel_alu0_s[0] ? iss_tag[1]         : iss_tag[0];
+            assign alu0_rs1     = sel_alu0_s[0] ? iss_rs1_data[1]    : iss_rs1_data[0];
+            assign alu0_rs2     = sel_alu0_s[0] ? iss_rs2_data[1]    : iss_rs2_data[0];
+            assign alu0_rs1_byp = sel_alu0_s[0] ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
+            assign alu0_rs2_byp = sel_alu0_s[0] ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+
+            assign alu1_uop     = sel_alu1_s[0] ? iss_uop[1]         : iss_uop[0];
+            assign alu1_tag     = sel_alu1_s[0] ? iss_tag[1]         : iss_tag[0];
+            assign alu1_rs1     = sel_alu1_s[0] ? iss_rs1_data[1]    : iss_rs1_data[0];
+            assign alu1_rs2     = sel_alu1_s[0] ? iss_rs2_data[1]    : iss_rs2_data[0];
+            assign alu1_rs1_byp = sel_alu1_s[0] ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
+            assign alu1_rs2_byp = sel_alu1_s[0] ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+
+            assign bru_uop      = sel_bru_s[0] ? iss_uop[1]          : iss_uop[0];
+            assign bru_tag      = sel_bru_s[0] ? iss_tag[1]          : iss_tag[0];
+            assign bru_rs1      = sel_bru_s[0] ? iss_rs1_data[1]     : iss_rs1_data[0];
+            assign bru_rs2      = sel_bru_s[0] ? iss_rs2_data[1]     : iss_rs2_data[0];
+            assign bru_rs1_byp  = sel_bru_s[0] ? iss_rs1_ex1_byp[1]  : iss_rs1_ex1_byp[0];
+            assign bru_rs2_byp  = sel_bru_s[0] ? iss_rs2_ex1_byp[1]  : iss_rs2_ex1_byp[0];
+            logic unused_sel_hi;
+            assign unused_sel_hi = sel_alu0_s[1] ^ sel_alu1_s[1] ^ sel_bru_s[1];
+        end
+    endgenerate
 
     // Pure-FF early-EX1 tag wakeup for 0-bubble back-to-back ALU0/ALU1 -> EX1
     assign icq_i_ex1_wk0_valid = iss_ex1_alu0_valid_q && iss_ex1_alu0_rd_we_q && (iss_ex1_alu0_rd_q != 5'd0);
@@ -2329,13 +2642,7 @@ module p8_core_top #(
     assign icq_i_ex1_wk1_valid = (P_NUM_ALU >= 2)
                               && iss_ex1_alu1_valid_q && iss_ex1_alu1_rd_we_q && (iss_ex1_alu1_rd_q != 5'd0);
     assign icq_i_ex1_wk1_tag   = iss_ex1_alu1_tag_q;
-    assign icq_i_ex1_wk2_valid = (late_iss_valid_q && (!late_need_ld0) && (!late_need_ld1)
-                                  && late_iss_rd_we_q && (late_iss_rd_q != 5'd0) && (!late_iss_br_killed))
-                              || ((!late_iss_valid_q) && (late_rpl_cnt_q >= 2'd1)
-                                  && (!late_rpl_e0_killed) && (!global_flush)
-                                  && late_rpl_q[0].r1_rdy && late_rpl_q[0].r2_rdy
-                                  && late_rpl_q[0].rd_we && (late_rpl_q[0].rd != 5'd0));
-    assign icq_i_ex1_wk2_tag   = late_iss_valid_q ? late_iss_tag_q : late_rpl_q[0].tag;
+    // icq_i_ex1_wk2_valid/tag assigned inside g_late_alu_ctrl / g_no_late_alu_ctrl below
 
     // Registered IS -> EX1 pipeline outputs (severs ICQ Pick-3 from EX1 ALU/BRU)
     // with 4:1 EX1-input bypass from registered ex1_o_ex1_wb0/1.data and late_alu_o_wb.data (+1 LUT)
@@ -2347,31 +2654,19 @@ module p8_core_top #(
     assign ex1_i_alu0_op         = iss_ex1_alu0_op_q;
     assign ex1_i_alu0_z_op       = iss_ex1_alu0_z_op_q;
     assign ex1_i_alu0_is_word_op = iss_ex1_alu0_is_word_op_q;
-    assign ex1_i_alu0_op_a       = iss_ex1_alu0_op_a_byp_q[0] ? ex1_o_ex1_wb0.data
-                                 : iss_ex1_alu0_op_a_byp_q[1] ? ex1_o_ex1_wb1.data
-                                 : iss_ex1_alu0_op_a_byp_q[2] ? late_alu_o_wb.data
-                                 : iss_ex1_alu0_op_a_q;
-    assign ex1_i_alu0_op_b       = iss_ex1_alu0_op_b_byp_q[0] ? ex1_o_ex1_wb0.data
-                                 : iss_ex1_alu0_op_b_byp_q[1] ? ex1_o_ex1_wb1.data
-                                 : iss_ex1_alu0_op_b_byp_q[2] ? late_alu_o_wb.data
-                                 : iss_ex1_alu0_op_b_q;
+    assign ex1_i_alu0_op_a       = f_ex1_byp4(iss_ex1_alu0_op_a_byp_q, iss_ex1_alu0_op_a_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data);
+    assign ex1_i_alu0_op_b       = f_ex1_byp4(iss_ex1_alu0_op_b_byp_q, iss_ex1_alu0_op_b_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data);
 
     assign ex1_i_alu1_valid      = (P_NUM_ALU >= 2) ? (iss_ex1_alu1_valid_q
                                 && !(partial_rollback_fire && sb_i_kill_tag_mask[iss_ex1_alu1_tag_q])) : 1'b0;
-    assign ex1_i_alu1_tag        = iss_ex1_alu1_tag_q;
-    assign ex1_i_alu1_rd         = iss_ex1_alu1_rd_q;
-    assign ex1_i_alu1_rd_we      = iss_ex1_alu1_rd_we_q;
-    assign ex1_i_alu1_op         = iss_ex1_alu1_op_q;
-    assign ex1_i_alu1_z_op       = iss_ex1_alu1_z_op_q;
-    assign ex1_i_alu1_is_word_op = iss_ex1_alu1_is_word_op_q;
-    assign ex1_i_alu1_op_a       = iss_ex1_alu1_op_a_byp_q[0] ? ex1_o_ex1_wb0.data
-                                 : iss_ex1_alu1_op_a_byp_q[1] ? ex1_o_ex1_wb1.data
-                                 : iss_ex1_alu1_op_a_byp_q[2] ? late_alu_o_wb.data
-                                 : iss_ex1_alu1_op_a_q;
-    assign ex1_i_alu1_op_b       = iss_ex1_alu1_op_b_byp_q[0] ? ex1_o_ex1_wb0.data
-                                 : iss_ex1_alu1_op_b_byp_q[1] ? ex1_o_ex1_wb1.data
-                                 : iss_ex1_alu1_op_b_byp_q[2] ? late_alu_o_wb.data
-                                 : iss_ex1_alu1_op_b_q;
+    assign ex1_i_alu1_tag        = (P_NUM_ALU >= 2) ? iss_ex1_alu1_tag_q        : {p_tag_w{1'b0}};
+    assign ex1_i_alu1_rd         = (P_NUM_ALU >= 2) ? iss_ex1_alu1_rd_q         : 5'd0;
+    assign ex1_i_alu1_rd_we      = (P_NUM_ALU >= 2) ? iss_ex1_alu1_rd_we_q      : 1'b0;
+    assign ex1_i_alu1_op         = (P_NUM_ALU >= 2) ? iss_ex1_alu1_op_q         : 4'd0;
+    assign ex1_i_alu1_z_op       = (P_NUM_ALU >= 2) ? iss_ex1_alu1_z_op_q       : 5'd0;
+    assign ex1_i_alu1_is_word_op = (P_NUM_ALU >= 2) ? iss_ex1_alu1_is_word_op_q : 1'b0;
+    assign ex1_i_alu1_op_a       = (P_NUM_ALU >= 2) ? f_ex1_byp4(iss_ex1_alu1_op_a_byp_q, iss_ex1_alu1_op_a_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data) : {P_XLEN{1'b0}};
+    assign ex1_i_alu1_op_b       = (P_NUM_ALU >= 2) ? f_ex1_byp4(iss_ex1_alu1_op_b_byp_q, iss_ex1_alu1_op_b_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data) : {P_XLEN{1'b0}};
 
     assign ex1_i_bru_valid       = iss_ex1_bru_valid_q
                                 && !(partial_rollback_fire && sb_i_kill_tag_mask[iss_ex1_bru_tag_q]);
@@ -2381,297 +2676,377 @@ module p8_core_top #(
     assign ex1_i_bru_op          = iss_ex1_bru_op_q;
     assign ex1_i_bru_is_rvc      = iss_ex1_bru_is_rvc_q;
     assign ex1_i_bru_pc          = iss_ex1_bru_pc_q;
-    assign ex1_i_bru_rs1_data    = iss_ex1_bru_rs1_byp_q[0] ? ex1_o_ex1_wb0.data
-                                 : iss_ex1_bru_rs1_byp_q[1] ? ex1_o_ex1_wb1.data
-                                 : iss_ex1_bru_rs1_byp_q[2] ? late_alu_o_wb.data
-                                 : iss_ex1_bru_rs1_q;
-    assign ex1_i_bru_rs2_data    = iss_ex1_bru_rs2_byp_q[0] ? ex1_o_ex1_wb0.data
-                                 : iss_ex1_bru_rs2_byp_q[1] ? ex1_o_ex1_wb1.data
-                                 : iss_ex1_bru_rs2_byp_q[2] ? late_alu_o_wb.data
-                                 : iss_ex1_bru_rs2_q;
+    assign ex1_i_bru_rs1_data    = f_ex1_byp4(iss_ex1_bru_rs1_byp_q, iss_ex1_bru_rs1_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data);
+    assign ex1_i_bru_rs2_data    = f_ex1_byp4(iss_ex1_bru_rs2_byp_q, iss_ex1_bru_rs2_q, ex1_o_ex1_wb0.data, ex1_o_ex1_wb1.data, late_alu_o_wb.data);
     assign ex1_i_bru_imm         = iss_ex1_bru_imm_q;
     assign ex1_i_bru_pred_taken  = iss_ex1_bru_pred_taken_q;
     assign ex1_i_bru_pred_target = iss_ex1_bru_pred_target_q;
 
     // ========================================================================
     // Late-ALU / Late-BRU Early-Wakeup Issue, Speculative Cancel & Replay
+    // (Disabled by default when P_ENABLE_LATE_ALU = 0)
     // ========================================================================
-    // Pure-FF early wakeup from EX1->MEM1 AGU loads (severs u_commit_wb/mem_rpl_pop from ICQ!)
-    assign icq_i_early_wk0_valid = (!mem_rpl_busy) && (
-                                   agu1_rpl_valid_q
-                                   ? (agu1_rpl_is_load_q && agu1_rpl_rd_we_q && (agu1_rpl_rd_q != 5'd0))
-                                   : (ex1_o_agu0_valid && agu0_sb_is_load_q && agu0_sb_rd_we_q && (agu0_sb_rd_q != 5'd0))
-                                );
-    assign icq_i_early_wk0_tag   = agu1_rpl_valid_q ? agu1_rpl_tag_q : ex1_o_agu0_tag;
-    assign icq_i_early_wk1_valid = (!mem_rpl_busy) && (!agu1_rpl_valid_q)
-                                && ex1_o_agu1_valid && (!ex1_o_agu1_bank_replay)
-                                && agu1_sb_is_load_q && agu1_sb_rd_we_q && (agu1_sb_rd_q != 5'd0);
-    assign icq_i_early_wk1_tag   = ex1_o_agu1_tag;
-
-    p8_pkg::dec_uop_t   late_uop;
-    logic [p_tag_w-1:0] late_tag;
-    logic [P_XLEN-1:0]  late_rs1;
-    logic [P_XLEN-1:0]  late_rs2;
-    logic               late_is_branch_c;
-    logic [P_XLEN-1:0]  late_op_a_c;
-    logic [P_XLEN-1:0]  late_op_b_c;
-    logic               late_use_ld0_a_c;
-    logic               late_use_ld1_a_c;
-    logic               late_use_ld0_b_c;
-    logic               late_use_ld1_b_c;
-    logic [P_XLEN-1:0]  late_taken_pc_c;
-    logic               unused_late_tkn_co;
-    logic [P_XLEN-1:0]  late_fall_pc_c;
-    logic               unused_late_fall_co;
-    logic               late_tgt_mismatch_c;
-
-    assign late_uop = (icq_o_late_slot == 2'd2) ? iss_uop[2]      : (icq_o_late_slot == 2'd1) ? iss_uop[1]      : iss_uop[0];
-    assign late_tag = (icq_o_late_slot == 2'd2) ? iss_tag[2]      : (icq_o_late_slot == 2'd1) ? iss_tag[1]      : iss_tag[0];
-    assign late_rs1 = (icq_o_late_slot == 2'd2) ? iss_rs1_data[2] : (icq_o_late_slot == 2'd1) ? iss_rs1_data[1] : iss_rs1_data[0];
-    assign late_rs2 = (icq_o_late_slot == 2'd2) ? iss_rs2_data[2] : (icq_o_late_slot == 2'd1) ? iss_rs2_data[1] : iss_rs2_data[0];
-
-    assign late_is_branch_c    = (late_uop.fu == p8_pkg::FU_BRU);
-    assign late_op_a_c         = late_rs1;
-    assign late_op_b_c         = ((!late_is_branch_c) && late_uop.use_imm) ? late_uop.imm : late_rs2;
-    assign late_use_ld0_a_c    = icq_o_late_use_ld0_a;
-    assign late_use_ld1_a_c    = icq_o_late_use_ld1_a;
-    assign late_use_ld0_b_c    = icq_o_late_use_ld0_b && (late_is_branch_c || (!late_uop.use_imm));
-    assign late_use_ld1_b_c    = icq_o_late_use_ld1_b && (late_is_branch_c || (!late_uop.use_imm));
-    // Computed in EX2 from registered late_iss_*_q (severs 64b adder/cmp from ICQ issue!)
-    assign {unused_late_tkn_co, late_taken_pc_c}   = {1'b0, late_iss_pc_q} + {1'b0, late_iss_imm_q};
-    assign {unused_late_fall_co, late_fall_pc_c}   = {1'b0, late_iss_pc_q} + (late_iss_is_rvc_q ? (P_XLEN + 1)'(2) : (P_XLEN + 1)'(4));
-    assign late_tgt_mismatch_c = late_iss_pred_taken_q && (late_iss_pred_target_q != late_taken_pc_c);
-
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            late_iss_valid_q <= 1'b0;
-        end
-        else if (global_flush) begin
-            late_iss_valid_q <= 1'b0;
-        end
-        else begin
-            late_iss_valid_q <= icq_o_late_valid;
-        end
-    end
-
-    always_ff @(posedge clk) begin
-        if (icq_o_late_valid) begin
-            late_iss_tag_q          <= late_tag;
-            late_iss_rd_q           <= late_uop.rd;
-            late_iss_rd_we_q        <= late_uop.rd_we;
-            late_iss_op_q           <= late_uop.alu_op;
-            late_iss_is_word_op_q   <= late_uop.is_word_op;
-            late_iss_op_a_q         <= late_op_a_c;
-            late_iss_op_b_q         <= late_op_b_c;
-            late_iss_use_ld0_a_q    <= late_use_ld0_a_c;
-            late_iss_use_ld0_b_q    <= late_use_ld0_b_c;
-            late_iss_use_ld1_a_q    <= late_use_ld1_a_c;
-            late_iss_use_ld1_b_q    <= late_use_ld1_b_c;
-            late_iss_ld0_tag_q      <= icq_i_early_wk0_tag;
-            late_iss_ld1_tag_q      <= icq_i_early_wk1_tag;
-            late_iss_is_branch_q    <= late_is_branch_c;
-            late_iss_bru_op_q       <= late_uop.bru_op;
-            late_iss_pred_taken_q   <= late_uop.pred_taken;
-            late_iss_pc_q           <= late_uop.pc;
-            late_iss_imm_q          <= late_uop.imm;
-            late_iss_is_rvc_q       <= late_uop.is_rvc;
-            late_iss_pred_target_q  <= late_uop.pred_target;
-        end
-    end
-
-    // MEM2 load-hit verification & cancel generation
-    logic late_ld0_ok;
-    logic late_ld1_ok;
     logic late_need_ld0;
     logic late_need_ld1;
-    logic late_load_miss;
-    logic late_iss_br_killed;
-    logic late_rpl_push;
+    logic late_alu_i_tgt_mismatch;
 
-    assign late_ld0_ok        = mem_o_wakeup0_valid && (mem_o_wakeup0_tag == late_iss_ld0_tag_q);
-    assign late_ld1_ok        = mem_o_wakeup1_valid && (mem_o_wakeup1_tag == late_iss_ld1_tag_q);
-    assign late_need_ld0      = late_iss_use_ld0_a_q || late_iss_use_ld0_b_q;
-    assign late_need_ld1      = late_iss_use_ld1_a_q || late_iss_use_ld1_b_q;
-    assign late_load_miss     = late_iss_valid_q && ((late_need_ld0 && (!late_ld0_ok)) || (late_need_ld1 && (!late_ld1_ok)));
-    assign late_iss_br_killed = late_iss_valid_q && partial_rollback_fire && sb_i_kill_tag_mask[late_iss_tag_q];
-    assign late_rpl_push      = late_load_miss && (!late_iss_br_killed) && (!global_flush);
+    generate
+        if (P_ENABLE_LATE_ALU) begin : g_late_alu_ctrl
+            // ========================================================================
+            // Late-ALU / Late-BRU Early-Wakeup Issue, Speculative Cancel & Replay
+            // ========================================================================
+            // Pure-FF early wakeup from EX1->MEM1 AGU loads (severs u_commit_wb/mem_rpl_pop from ICQ!)
+            assign icq_i_early_wk0_valid = (!mem_rpl_busy) && (
+                                           agu1_rpl_valid_q
+                                           ? (agu1_rpl_is_load_q && agu1_rpl_rd_we_q && (agu1_rpl_rd_q != 5'd0))
+                                           : (ex1_o_agu0_valid && agu0_sb_is_load_q && agu0_sb_rd_we_q && (agu0_sb_rd_q != 5'd0))
+                                        );
+            assign icq_i_early_wk0_tag   = agu1_rpl_valid_q ? agu1_rpl_tag_q : ex1_o_agu0_tag;
+            assign icq_i_early_wk1_valid = (!mem_rpl_busy) && (!agu1_rpl_valid_q)
+                                        && ex1_o_agu1_valid && (!ex1_o_agu1_bank_replay)
+                                        && agu1_sb_is_load_q && agu1_sb_rd_we_q && (agu1_sb_rd_q != 5'd0);
+            assign icq_i_early_wk1_tag   = ex1_o_agu1_tag;
+            assign icq_i_ex1_wk2_valid   = (late_iss_valid_q && (!late_need_ld0) && (!late_need_ld1)
+                                            && late_iss_rd_we_q && (late_iss_rd_q != 5'd0))
+                                        || ((!late_iss_valid_q) && (late_rpl_cnt_q >= 2'd1)
+                                            && late_rpl_q[0].r1_rdy && late_rpl_q[0].r2_rdy
+                                            && late_rpl_q[0].rd_we && (late_rpl_q[0].rd != 5'd0));
+            assign icq_i_ex1_wk2_tag     = late_iss_valid_q ? late_iss_tag_q : late_rpl_q[0].tag;
 
-    // Build new replay entry on speculative cancel (capture any operand that DID hit in MEM2)
-    late_rpl_entry_t late_rpl_new;
-    always_comb begin
-        late_rpl_new.tag          = late_iss_tag_q;
-        late_rpl_new.rd           = late_iss_rd_q;
-        late_rpl_new.rd_we        = late_iss_rd_we_q;
-        late_rpl_new.op           = late_iss_op_q;
-        late_rpl_new.is_word_op   = late_iss_is_word_op_q;
-        late_rpl_new.is_branch    = late_iss_is_branch_q;
-        late_rpl_new.bru_op       = late_iss_bru_op_q;
-        late_rpl_new.pred_taken   = late_iss_pred_taken_q;
-        late_rpl_new.pc           = late_iss_pc_q;
-        late_rpl_new.taken_pc     = late_taken_pc_c;
-        late_rpl_new.fall_pc      = late_fall_pc_c;
-        late_rpl_new.tgt_mismatch = late_tgt_mismatch_c;
+            p8_pkg::dec_uop_t   late_uop;
+            logic [p_tag_w-1:0] late_tag;
+            logic [P_XLEN-1:0]  late_rs1;
+            logic [P_XLEN-1:0]  late_rs2;
+            logic               late_is_branch_c;
+            logic [P_XLEN-1:0]  late_op_a_c;
+            logic [P_XLEN-1:0]  late_op_b_c;
+            logic               late_use_ld0_a_c;
+            logic               late_use_ld1_a_c;
+            logic               late_use_ld0_b_c;
+            logic               late_use_ld1_b_c;
+            logic [P_XLEN-1:0]  late_taken_pc_c;
+            logic               unused_late_tkn_co;
+            logic [P_XLEN-1:0]  late_fall_pc_c;
+            logic               unused_late_fall_co;
+            logic               late_tgt_mismatch_c;
 
-        if (late_iss_use_ld0_a_q) begin
-            late_rpl_new.r1_rdy = late_ld0_ok;
-            late_rpl_new.r1_tag = late_iss_ld0_tag_q;
-            late_rpl_new.op_a   = late_ld0_ok ? mem_o_wakeup0_data : late_iss_op_a_q;
-        end
-        else if (late_iss_use_ld1_a_q) begin
-            late_rpl_new.r1_rdy = late_ld1_ok;
-            late_rpl_new.r1_tag = late_iss_ld1_tag_q;
-            late_rpl_new.op_a   = late_ld1_ok ? mem_o_wakeup1_data : late_iss_op_a_q;
-        end
-        else begin
-            late_rpl_new.r1_rdy = 1'b1;
-            late_rpl_new.r1_tag = {p_tag_w{1'b0}};
-            late_rpl_new.op_a   = late_iss_op_a_q;
-        end
+            if (P_CORE_W >= 3) begin : g_late_mux_3w
+                assign late_uop = (icq_o_late_slot == 2'd2) ? iss_uop[2]      : (icq_o_late_slot == 2'd1) ? iss_uop[1]      : iss_uop[0];
+                assign late_tag = (icq_o_late_slot == 2'd2) ? iss_tag[2]      : (icq_o_late_slot == 2'd1) ? iss_tag[1]      : iss_tag[0];
+                assign late_rs1 = (icq_o_late_slot == 2'd2) ? iss_rs1_data[2] : (icq_o_late_slot == 2'd1) ? iss_rs1_data[1] : iss_rs1_data[0];
+                assign late_rs2 = (icq_o_late_slot == 2'd2) ? iss_rs2_data[2] : (icq_o_late_slot == 2'd1) ? iss_rs2_data[1] : iss_rs2_data[0];
+            end
+            else begin : g_late_mux_2w
+                assign late_uop = icq_o_late_slot[0] ? iss_uop[1]      : iss_uop[0];
+                assign late_tag = icq_o_late_slot[0] ? iss_tag[1]      : iss_tag[0];
+                assign late_rs1 = icq_o_late_slot[0] ? iss_rs1_data[1] : iss_rs1_data[0];
+                assign late_rs2 = icq_o_late_slot[0] ? iss_rs2_data[1] : iss_rs2_data[0];
+            end
 
-        if (late_iss_use_ld0_b_q) begin
-            late_rpl_new.r2_rdy = late_ld0_ok;
-            late_rpl_new.r2_tag = late_iss_ld0_tag_q;
-            late_rpl_new.op_b   = late_ld0_ok ? mem_o_wakeup0_data : late_iss_op_b_q;
-        end
-        else if (late_iss_use_ld1_b_q) begin
-            late_rpl_new.r2_rdy = late_ld1_ok;
-            late_rpl_new.r2_tag = late_iss_ld1_tag_q;
-            late_rpl_new.op_b   = late_ld1_ok ? mem_o_wakeup1_data : late_iss_op_b_q;
-        end
-        else begin
-            late_rpl_new.r2_rdy = 1'b1;
-            late_rpl_new.r2_tag = {p_tag_w{1'b0}};
-            late_rpl_new.op_b   = late_iss_op_b_q;
-        end
-    end
+            assign late_is_branch_c    = (late_uop.fu == p8_pkg::FU_BRU);
+            assign late_op_a_c         = late_rs1;
+            assign late_op_b_c         = ((!late_is_branch_c) && late_uop.use_imm) ? late_uop.imm : late_rs2;
+            assign late_use_ld0_a_c    = icq_o_late_use_ld0_a;
+            assign late_use_ld1_a_c    = icq_o_late_use_ld1_a;
+            assign late_use_ld0_b_c    = icq_o_late_use_ld0_b && (late_is_branch_c || (!late_uop.use_imm));
+            assign late_use_ld1_b_c    = icq_o_late_use_ld1_b && (late_is_branch_c || (!late_uop.use_imm));
+            // Computed in EX2 from registered late_iss_*_q (severs 64b adder/cmp from ICQ issue!)
+            assign {unused_late_tkn_co, late_taken_pc_c}   = {1'b0, late_iss_pc_q} + {1'b0, late_iss_imm_q};
+            assign {unused_late_fall_co, late_fall_pc_c}   = {1'b0, late_iss_pc_q} + (late_iss_is_rvc_q ? (P_XLEN + 1)'(2) : (P_XLEN + 1)'(4));
+            assign late_tgt_mismatch_c = late_iss_pred_taken_q && (late_iss_pred_target_q != late_taken_pc_c);
 
-    // Wakeup snoop for 2-entry replay buffer
-    late_rpl_entry_t late_rpl_upd [0:1];
-    always_comb begin
-        for (int e = 0; e < 2; e = e + 1) begin
-            late_rpl_upd[e].tag          = late_rpl_q[e].tag;
-            late_rpl_upd[e].rd           = late_rpl_q[e].rd;
-            late_rpl_upd[e].rd_we        = late_rpl_q[e].rd_we;
-            late_rpl_upd[e].op           = late_rpl_q[e].op;
-            late_rpl_upd[e].is_word_op   = late_rpl_q[e].is_word_op;
-            late_rpl_upd[e].op_a         = late_rpl_q[e].op_a;
-            late_rpl_upd[e].op_b         = late_rpl_q[e].op_b;
-            late_rpl_upd[e].r1_rdy       = late_rpl_q[e].r1_rdy;
-            late_rpl_upd[e].r1_tag       = late_rpl_q[e].r1_tag;
-            late_rpl_upd[e].r2_rdy       = late_rpl_q[e].r2_rdy;
-            late_rpl_upd[e].r2_tag       = late_rpl_q[e].r2_tag;
-            late_rpl_upd[e].is_branch    = late_rpl_q[e].is_branch;
-            late_rpl_upd[e].bru_op       = late_rpl_q[e].bru_op;
-            late_rpl_upd[e].pred_taken   = late_rpl_q[e].pred_taken;
-            late_rpl_upd[e].pc           = late_rpl_q[e].pc;
-            late_rpl_upd[e].taken_pc     = late_rpl_q[e].taken_pc;
-            late_rpl_upd[e].fall_pc      = late_rpl_q[e].fall_pc;
-            late_rpl_upd[e].tgt_mismatch = late_rpl_q[e].tgt_mismatch;
-            if (!late_rpl_q[e].r1_rdy) begin
-                for (int w = 0; w < p_num_wakeup; w = w + 1) begin
-                    if (wk_valid_bus[w] && (wk_tag_bus[w] == late_rpl_q[e].r1_tag)) begin
-                        late_rpl_upd[e].r1_rdy = 1'b1;
-                        late_rpl_upd[e].op_a   = wk_data_bus[w];
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    late_iss_valid_q <= 1'b0;
+                end
+                else if (global_flush) begin
+                    late_iss_valid_q <= 1'b0;
+                end
+                else begin
+                    late_iss_valid_q <= icq_o_late_valid;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                begin
+                    late_iss_tag_q          <= late_tag;
+                    late_iss_rd_q           <= late_uop.rd;
+                    late_iss_rd_we_q        <= late_uop.rd_we;
+                    late_iss_op_q           <= late_uop.alu_op;
+                    late_iss_is_word_op_q   <= late_uop.is_word_op;
+                    late_iss_op_a_q         <= late_op_a_c;
+                    late_iss_op_b_q         <= late_op_b_c;
+                    late_iss_use_ld0_a_q    <= late_use_ld0_a_c;
+                    late_iss_use_ld0_b_q    <= late_use_ld0_b_c;
+                    late_iss_use_ld1_a_q    <= late_use_ld1_a_c;
+                    late_iss_use_ld1_b_q    <= late_use_ld1_b_c;
+                    late_iss_ld0_tag_q      <= icq_i_early_wk0_tag;
+                    late_iss_ld1_tag_q      <= icq_i_early_wk1_tag;
+                    late_iss_is_branch_q    <= late_is_branch_c;
+                    late_iss_bru_op_q       <= late_uop.bru_op;
+                    late_iss_pred_taken_q   <= late_uop.pred_taken;
+                    late_iss_pc_q           <= late_uop.pc;
+                    late_iss_imm_q          <= late_uop.imm;
+                    late_iss_is_rvc_q       <= late_uop.is_rvc;
+                    late_iss_pred_target_q  <= late_uop.pred_target;
+                end
+            end
+
+            // MEM2 load-hit verification & cancel generation
+            logic late_ld0_ok;
+            logic late_ld1_ok;
+            logic late_load_miss;
+            logic late_iss_br_killed;
+            logic late_rpl_push;
+
+            assign late_ld0_ok        = mem_o_wakeup0_valid && (mem_o_wakeup0_tag == late_iss_ld0_tag_q);
+            assign late_ld1_ok        = mem_o_wakeup1_valid && (mem_o_wakeup1_tag == late_iss_ld1_tag_q);
+            assign late_need_ld0      = late_iss_use_ld0_a_q || late_iss_use_ld0_b_q;
+            assign late_need_ld1      = late_iss_use_ld1_a_q || late_iss_use_ld1_b_q;
+            assign late_load_miss     = late_iss_valid_q && ((late_need_ld0 && (!late_ld0_ok)) || (late_need_ld1 && (!late_ld1_ok)));
+            assign late_iss_br_killed = late_iss_valid_q && partial_rollback_fire && sb_i_kill_tag_mask[late_iss_tag_q];
+            assign late_rpl_push      = late_load_miss && (!late_iss_br_killed) && (!global_flush);
+
+            // Build new replay entry on speculative cancel (capture any operand that DID hit in MEM2)
+            late_rpl_entry_t late_rpl_new;
+            always_comb begin
+                late_rpl_new.tag          = late_iss_tag_q;
+                late_rpl_new.rd           = late_iss_rd_q;
+                late_rpl_new.rd_we        = late_iss_rd_we_q;
+                late_rpl_new.op           = late_iss_op_q;
+                late_rpl_new.is_word_op   = late_iss_is_word_op_q;
+                late_rpl_new.is_branch    = late_iss_is_branch_q;
+                late_rpl_new.bru_op       = late_iss_bru_op_q;
+                late_rpl_new.pred_taken   = late_iss_pred_taken_q;
+                late_rpl_new.pc           = late_iss_pc_q;
+                late_rpl_new.taken_pc     = late_taken_pc_c;
+                late_rpl_new.fall_pc      = late_fall_pc_c;
+                late_rpl_new.tgt_mismatch = late_tgt_mismatch_c;
+
+                if (late_iss_use_ld0_a_q) begin
+                    late_rpl_new.r1_rdy = late_ld0_ok;
+                    late_rpl_new.r1_tag = late_iss_ld0_tag_q;
+                    late_rpl_new.op_a   = late_ld0_ok ? mem_o_wakeup0_data : late_iss_op_a_q;
+                end
+                else if (late_iss_use_ld1_a_q) begin
+                    late_rpl_new.r1_rdy = late_ld1_ok;
+                    late_rpl_new.r1_tag = late_iss_ld1_tag_q;
+                    late_rpl_new.op_a   = late_ld1_ok ? mem_o_wakeup1_data : late_iss_op_a_q;
+                end
+                else begin
+                    late_rpl_new.r1_rdy = 1'b1;
+                    late_rpl_new.r1_tag = {p_tag_w{1'b0}};
+                    late_rpl_new.op_a   = late_iss_op_a_q;
+                end
+
+                if (late_iss_use_ld0_b_q) begin
+                    late_rpl_new.r2_rdy = late_ld0_ok;
+                    late_rpl_new.r2_tag = late_iss_ld0_tag_q;
+                    late_rpl_new.op_b   = late_ld0_ok ? mem_o_wakeup0_data : late_iss_op_b_q;
+                end
+                else if (late_iss_use_ld1_b_q) begin
+                    late_rpl_new.r2_rdy = late_ld1_ok;
+                    late_rpl_new.r2_tag = late_iss_ld1_tag_q;
+                    late_rpl_new.op_b   = late_ld1_ok ? mem_o_wakeup1_data : late_iss_op_b_q;
+                end
+                else begin
+                    late_rpl_new.r2_rdy = 1'b1;
+                    late_rpl_new.r2_tag = {p_tag_w{1'b0}};
+                    late_rpl_new.op_b   = late_iss_op_b_q;
+                end
+            end
+
+            // Wakeup snoop for 2-entry replay buffer
+            late_rpl_entry_t late_rpl_upd [0:1];
+            always_comb begin
+                for (int e = 0; e < 2; e = e + 1) begin
+                    late_rpl_upd[e].tag          = late_rpl_q[e].tag;
+                    late_rpl_upd[e].rd           = late_rpl_q[e].rd;
+                    late_rpl_upd[e].rd_we        = late_rpl_q[e].rd_we;
+                    late_rpl_upd[e].op           = late_rpl_q[e].op;
+                    late_rpl_upd[e].is_word_op   = late_rpl_q[e].is_word_op;
+                    late_rpl_upd[e].op_a         = late_rpl_q[e].op_a;
+                    late_rpl_upd[e].op_b         = late_rpl_q[e].op_b;
+                    late_rpl_upd[e].r1_rdy       = late_rpl_q[e].r1_rdy;
+                    late_rpl_upd[e].r1_tag       = late_rpl_q[e].r1_tag;
+                    late_rpl_upd[e].r2_rdy       = late_rpl_q[e].r2_rdy;
+                    late_rpl_upd[e].r2_tag       = late_rpl_q[e].r2_tag;
+                    late_rpl_upd[e].is_branch    = late_rpl_q[e].is_branch;
+                    late_rpl_upd[e].bru_op       = late_rpl_q[e].bru_op;
+                    late_rpl_upd[e].pred_taken   = late_rpl_q[e].pred_taken;
+                    late_rpl_upd[e].pc           = late_rpl_q[e].pc;
+                    late_rpl_upd[e].taken_pc     = late_rpl_q[e].taken_pc;
+                    late_rpl_upd[e].fall_pc      = late_rpl_q[e].fall_pc;
+                    late_rpl_upd[e].tgt_mismatch = late_rpl_q[e].tgt_mismatch;
+                    if (!late_rpl_q[e].r1_rdy) begin
+                        for (int w = 0; w < p_num_wakeup; w = w + 1) begin
+                            if (wk_valid_bus[w] && (wk_tag_bus[w] == late_rpl_q[e].r1_tag)) begin
+                                late_rpl_upd[e].r1_rdy = 1'b1;
+                                late_rpl_upd[e].op_a   = wk_data_bus[w];
+                            end
+                        end
+                    end
+                    if (!late_rpl_q[e].r2_rdy) begin
+                        for (int w = 0; w < p_num_wakeup; w = w + 1) begin
+                            if (wk_valid_bus[w] && (wk_tag_bus[w] == late_rpl_q[e].r2_tag)) begin
+                                late_rpl_upd[e].r2_rdy = 1'b1;
+                                late_rpl_upd[e].op_b   = wk_data_bus[w];
+                            end
+                        end
                     end
                 end
             end
-            if (!late_rpl_q[e].r2_rdy) begin
-                for (int w = 0; w < p_num_wakeup; w = w + 1) begin
-                    if (wk_valid_bus[w] && (wk_tag_bus[w] == late_rpl_q[e].r2_tag)) begin
-                        late_rpl_upd[e].r2_rdy = 1'b1;
-                        late_rpl_upd[e].op_b   = wk_data_bus[w];
+
+            logic late_rpl_e0_killed;
+            logic late_rpl_e1_killed;
+            logic late_rpl_fire;
+            logic late_rpl_e0_keep;
+            logic late_rpl_e1_keep;
+
+            assign late_rpl_e0_killed = (late_rpl_cnt_q >= 2'd1) && partial_rollback_fire && sb_i_kill_tag_mask[late_rpl_q[0].tag];
+            assign late_rpl_e1_killed = (late_rpl_cnt_q == 2'd2) && partial_rollback_fire && sb_i_kill_tag_mask[late_rpl_q[1].tag];
+            assign late_rpl_fire      = (!late_iss_valid_q) && (late_rpl_cnt_q >= 2'd1)
+                                     && (!late_rpl_e0_killed) && (!global_flush)
+                                     && late_rpl_upd[0].r1_rdy && late_rpl_upd[0].r2_rdy;
+            assign late_rpl_e0_keep   = (late_rpl_cnt_q >= 2'd1) && (!late_rpl_fire) && (!late_rpl_e0_killed);
+            assign late_rpl_e1_keep   = (late_rpl_cnt_q == 2'd2) && (!late_rpl_e1_killed);
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    late_rpl_cnt_q <= 2'd0;
+                    late_rpl_q[0]  <= '0;
+                    late_rpl_q[1]  <= '0;
+                end
+                else if (global_flush) begin
+                    late_rpl_cnt_q <= 2'd0;
+                end
+                else begin
+                    if (late_rpl_e0_keep && late_rpl_e1_keep) begin
+                        late_rpl_q[0]  <= late_rpl_upd[0];
+                        late_rpl_q[1]  <= late_rpl_upd[1];
+                        late_rpl_cnt_q <= 2'd2;
+                    end
+                    else if (late_rpl_e0_keep && late_rpl_push) begin
+                        late_rpl_q[0]  <= late_rpl_upd[0];
+                        late_rpl_q[1]  <= late_rpl_new;
+                        late_rpl_cnt_q <= 2'd2;
+                    end
+                    else if (late_rpl_e0_keep) begin
+                        late_rpl_q[0]  <= late_rpl_upd[0];
+                        late_rpl_cnt_q <= 2'd1;
+                    end
+                    else if (late_rpl_e1_keep && late_rpl_push) begin
+                        late_rpl_q[0]  <= late_rpl_upd[1];
+                        late_rpl_q[1]  <= late_rpl_new;
+                        late_rpl_cnt_q <= 2'd2;
+                    end
+                    else if (late_rpl_e1_keep) begin
+                        late_rpl_q[0]  <= late_rpl_upd[1];
+                        late_rpl_cnt_q <= 2'd1;
+                    end
+                    else if (late_rpl_push) begin
+                        late_rpl_q[0]  <= late_rpl_new;
+                        late_rpl_cnt_q <= 2'd1;
+                    end
+                    else begin
+                        late_rpl_cnt_q <= 2'd0;
                     end
                 end
             end
-        end
-    end
 
-    logic late_rpl_e0_killed;
-    logic late_rpl_e1_killed;
-    logic late_rpl_fire;
-    logic late_rpl_e0_keep;
-    logic late_rpl_e1_keep;
+            // Drive u_ex2_late_alu inputs (live MEM2-aligned issue has priority over replay)
+            assign late_alu_i_flush      = global_flush;
+            assign late_alu_i_valid      = late_iss_valid_q || late_rpl_fire;
+            assign late_alu_i_cancel     = late_iss_valid_q ? (late_load_miss || late_iss_br_killed) : 1'b0;
+            assign late_alu_i_tag        = late_iss_valid_q ? late_iss_tag_q        : late_rpl_upd[0].tag;
+            assign late_alu_i_rd         = late_iss_valid_q ? late_iss_rd_q         : late_rpl_upd[0].rd;
+            assign late_alu_i_rd_we      = late_iss_valid_q ? late_iss_rd_we_q      : late_rpl_upd[0].rd_we;
+            assign late_alu_i_op         = late_iss_valid_q ? late_iss_op_q         : late_rpl_upd[0].op;
+            assign late_alu_i_is_word_op = late_iss_valid_q ? late_iss_is_word_op_q : late_rpl_upd[0].is_word_op;
+            assign late_alu_i_op_a       = late_iss_valid_q ? late_iss_op_a_q       : late_rpl_upd[0].op_a;
+            assign late_alu_i_op_b       = late_iss_valid_q ? late_iss_op_b_q       : late_rpl_upd[0].op_b;
+            assign late_alu_i_use_ld0_a  = late_iss_valid_q ? late_iss_use_ld0_a_q  : 1'b0;
+            assign late_alu_i_use_ld0_b  = late_iss_valid_q ? late_iss_use_ld0_b_q  : 1'b0;
+            assign late_alu_i_use_ld1_a  = late_iss_valid_q ? late_iss_use_ld1_a_q  : 1'b0;
+            assign late_alu_i_use_ld1_b  = late_iss_valid_q ? late_iss_use_ld1_b_q  : 1'b0;
+            assign late_alu_i_ld0_data   = mem_o_wakeup0_data;
+            assign late_alu_i_ld1_data   = mem_o_wakeup1_data;
+            assign late_alu_i_is_branch  = late_iss_valid_q ? late_iss_is_branch_q  : late_rpl_upd[0].is_branch;
+            assign late_alu_i_bru_op     = late_iss_valid_q ? late_iss_bru_op_q     : late_rpl_upd[0].bru_op;
+            assign late_alu_i_pred_taken = late_iss_valid_q ? late_iss_pred_taken_q : late_rpl_upd[0].pred_taken;
 
-    assign late_rpl_e0_killed = (late_rpl_cnt_q >= 2'd1) && partial_rollback_fire && sb_i_kill_tag_mask[late_rpl_q[0].tag];
-    assign late_rpl_e1_killed = (late_rpl_cnt_q == 2'd2) && partial_rollback_fire && sb_i_kill_tag_mask[late_rpl_q[1].tag];
-    assign late_rpl_fire      = (!late_iss_valid_q) && (late_rpl_cnt_q >= 2'd1)
-                             && (!late_rpl_e0_killed) && (!global_flush)
-                             && late_rpl_upd[0].r1_rdy && late_rpl_upd[0].r2_rdy;
-    assign late_rpl_e0_keep   = (late_rpl_cnt_q >= 2'd1) && (!late_rpl_fire) && (!late_rpl_e0_killed);
-    assign late_rpl_e1_keep   = (late_rpl_cnt_q == 2'd2) && (!late_rpl_e1_killed);
+            assign late_alu_i_tgt_mismatch = late_iss_valid_q ? late_tgt_mismatch_c : late_rpl_upd[0].tgt_mismatch;
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            late_rpl_cnt_q <= 2'd0;
-            late_rpl_q[0]  <= '0;
-            late_rpl_q[1]  <= '0;
-        end
-        else if (global_flush) begin
-            late_rpl_cnt_q <= 2'd0;
-        end
-        else begin
-            if (late_rpl_e0_keep && late_rpl_e1_keep) begin
-                late_rpl_q[0]  <= late_rpl_upd[0];
-                late_rpl_q[1]  <= late_rpl_upd[1];
-                late_rpl_cnt_q <= 2'd2;
-            end
-            else if (late_rpl_e0_keep && late_rpl_push) begin
-                late_rpl_q[0]  <= late_rpl_upd[0];
-                late_rpl_q[1]  <= late_rpl_new;
-                late_rpl_cnt_q <= 2'd2;
-            end
-            else if (late_rpl_e0_keep) begin
-                late_rpl_q[0]  <= late_rpl_upd[0];
-                late_rpl_cnt_q <= 2'd1;
-            end
-            else if (late_rpl_e1_keep && late_rpl_push) begin
-                late_rpl_q[0]  <= late_rpl_upd[1];
-                late_rpl_q[1]  <= late_rpl_new;
-                late_rpl_cnt_q <= 2'd2;
-            end
-            else if (late_rpl_e1_keep) begin
-                late_rpl_q[0]  <= late_rpl_upd[1];
-                late_rpl_cnt_q <= 2'd1;
-            end
-            else if (late_rpl_push) begin
-                late_rpl_q[0]  <= late_rpl_new;
-                late_rpl_cnt_q <= 2'd1;
-            end
-            else begin
-                late_rpl_cnt_q <= 2'd0;
+            always_ff @(posedge clk) begin
+                if (late_alu_i_valid && (!late_alu_i_flush) && (!late_alu_i_cancel) && late_alu_i_is_branch) begin
+                    late_ex2_br_pc_q       <= late_iss_valid_q ? late_iss_pc_q   : late_rpl_upd[0].pc;
+                    late_ex2_br_taken_pc_q <= late_iss_valid_q ? late_taken_pc_c : late_rpl_upd[0].taken_pc;
+                    late_ex2_br_fall_pc_q  <= late_iss_valid_q ? late_fall_pc_c  : late_rpl_upd[0].fall_pc;
+                end
             end
         end
-    end
-
-    // Drive u_ex2_late_alu inputs (live MEM2-aligned issue has priority over replay)
-    assign late_alu_i_flush      = global_flush;
-    assign late_alu_i_valid      = late_iss_valid_q || late_rpl_fire;
-    assign late_alu_i_cancel     = late_iss_valid_q ? (late_load_miss || late_iss_br_killed) : 1'b0;
-    assign late_alu_i_tag        = late_iss_valid_q ? late_iss_tag_q        : late_rpl_upd[0].tag;
-    assign late_alu_i_rd         = late_iss_valid_q ? late_iss_rd_q         : late_rpl_upd[0].rd;
-    assign late_alu_i_rd_we      = late_iss_valid_q ? late_iss_rd_we_q      : late_rpl_upd[0].rd_we;
-    assign late_alu_i_op         = late_iss_valid_q ? late_iss_op_q         : late_rpl_upd[0].op;
-    assign late_alu_i_is_word_op = late_iss_valid_q ? late_iss_is_word_op_q : late_rpl_upd[0].is_word_op;
-    assign late_alu_i_op_a       = late_iss_valid_q ? late_iss_op_a_q       : late_rpl_upd[0].op_a;
-    assign late_alu_i_op_b       = late_iss_valid_q ? late_iss_op_b_q       : late_rpl_upd[0].op_b;
-    assign late_alu_i_use_ld0_a  = late_iss_valid_q ? late_iss_use_ld0_a_q  : 1'b0;
-    assign late_alu_i_use_ld0_b  = late_iss_valid_q ? late_iss_use_ld0_b_q  : 1'b0;
-    assign late_alu_i_use_ld1_a  = late_iss_valid_q ? late_iss_use_ld1_a_q  : 1'b0;
-    assign late_alu_i_use_ld1_b  = late_iss_valid_q ? late_iss_use_ld1_b_q  : 1'b0;
-    assign late_alu_i_ld0_data   = mem_o_wakeup0_data;
-    assign late_alu_i_ld1_data   = mem_o_wakeup1_data;
-    assign late_alu_i_is_branch  = late_iss_valid_q ? late_iss_is_branch_q  : late_rpl_upd[0].is_branch;
-    assign late_alu_i_bru_op     = late_iss_valid_q ? late_iss_bru_op_q     : late_rpl_upd[0].bru_op;
-    assign late_alu_i_pred_taken = late_iss_valid_q ? late_iss_pred_taken_q : late_rpl_upd[0].pred_taken;
-
-    always_ff @(posedge clk) begin
-        if (late_alu_i_valid && (!late_alu_i_flush) && (!late_alu_i_cancel) && late_alu_i_is_branch) begin
-            late_ex2_br_pc_q           <= late_iss_valid_q ? late_iss_pc_q           : late_rpl_upd[0].pc;
-            late_ex2_br_taken_pc_q     <= late_iss_valid_q ? late_taken_pc_c         : late_rpl_upd[0].taken_pc;
-            late_ex2_br_fall_pc_q      <= late_iss_valid_q ? late_fall_pc_c          : late_rpl_upd[0].fall_pc;
-            late_ex2_br_tgt_mismatch_q <= late_iss_valid_q ? late_tgt_mismatch_c     : late_rpl_upd[0].tgt_mismatch;
+        else begin : g_no_late_alu_ctrl
+            assign icq_i_early_wk0_valid   = 1'b0;
+            assign icq_i_early_wk0_tag     = {p_tag_w{1'b0}};
+            assign icq_i_early_wk1_valid   = 1'b0;
+            assign icq_i_early_wk1_tag     = {p_tag_w{1'b0}};
+            assign icq_i_ex1_wk2_valid     = 1'b0;
+            assign icq_i_ex1_wk2_tag       = {p_tag_w{1'b0}};
+            assign late_need_ld0           = 1'b0;
+            assign late_need_ld1           = 1'b0;
+            assign late_iss_valid_q        = 1'b0;
+            assign late_iss_tag_q          = {p_tag_w{1'b0}};
+            assign late_iss_rd_q           = 5'd0;
+            assign late_iss_rd_we_q        = 1'b0;
+            assign late_iss_op_q           = 4'd0;
+            assign late_iss_is_word_op_q   = 1'b0;
+            assign late_iss_op_a_q         = {P_XLEN{1'b0}};
+            assign late_iss_op_b_q         = {P_XLEN{1'b0}};
+            assign late_iss_use_ld0_a_q    = 1'b0;
+            assign late_iss_use_ld0_b_q    = 1'b0;
+            assign late_iss_use_ld1_a_q    = 1'b0;
+            assign late_iss_use_ld1_b_q    = 1'b0;
+            assign late_iss_ld0_tag_q      = {p_tag_w{1'b0}};
+            assign late_iss_ld1_tag_q      = {p_tag_w{1'b0}};
+            assign late_iss_is_branch_q    = 1'b0;
+            assign late_iss_bru_op_q       = 4'd0;
+            assign late_iss_pred_taken_q   = 1'b0;
+            assign late_iss_pc_q           = {P_XLEN{1'b0}};
+            assign late_iss_imm_q          = {P_XLEN{1'b0}};
+            assign late_iss_is_rvc_q       = 1'b0;
+            assign late_iss_pred_target_q  = {P_XLEN{1'b0}};
+            assign late_rpl_q[0]           = '0;
+            assign late_rpl_q[1]           = '0;
+            assign late_rpl_cnt_q          = 2'd0;
+            assign late_ex2_br_pc_q        = {P_XLEN{1'b0}};
+            assign late_ex2_br_taken_pc_q  = {P_XLEN{1'b0}};
+            assign late_ex2_br_fall_pc_q   = {P_XLEN{1'b0}};
+            assign late_alu_i_flush        = 1'b0;
+            assign late_alu_i_valid        = 1'b0;
+            assign late_alu_i_cancel       = 1'b0;
+            assign late_alu_i_tag          = {p_tag_w{1'b0}};
+            assign late_alu_i_rd           = 5'd0;
+            assign late_alu_i_rd_we        = 1'b0;
+            assign late_alu_i_op           = 4'd0;
+            assign late_alu_i_is_word_op   = 1'b0;
+            assign late_alu_i_op_a         = {P_XLEN{1'b0}};
+            assign late_alu_i_op_b         = {P_XLEN{1'b0}};
+            assign late_alu_i_use_ld0_a    = 1'b0;
+            assign late_alu_i_use_ld0_b    = 1'b0;
+            assign late_alu_i_use_ld1_a    = 1'b0;
+            assign late_alu_i_use_ld1_b    = 1'b0;
+            assign late_alu_i_ld0_data     = {P_XLEN{1'b0}};
+            assign late_alu_i_ld1_data     = {P_XLEN{1'b0}};
+            assign late_alu_i_is_branch    = 1'b0;
+            assign late_alu_i_bru_op       = 4'd0;
+            assign late_alu_i_pred_taken   = 1'b0;
+            assign late_alu_i_tgt_mismatch = 1'b0;
+            logic unused_late_icq_o;
+            assign unused_late_icq_o = icq_o_late_valid ^ (^icq_o_late_slot)
+                                     ^ icq_o_late_use_ld0_a ^ icq_o_late_use_ld0_b
+                                     ^ icq_o_late_use_ld1_a ^ icq_o_late_use_ld1_b;
         end
-    end
+    endgenerate
 
     // Optional ALU2 tie-off when P_NUM_ALU == 2
     assign ex1_i_alu2_valid      = 1'b0;
@@ -2698,52 +3073,93 @@ module p8_core_top #(
     logic [P_XLEN-1:0] agu1_rs2;
 
     assign agu0_s   = icq_o_agu_slot[1:0];
-    assign agu1_s   = icq_o_agu_slot[3:2];
+    generate
+        if (P_NUM_MEM >= 2) begin : g_agu1_slot
+            assign agu1_s = icq_o_agu_slot[3:2];
+        end
+        else begin : g_no_agu1_slot
+            assign agu1_s = 2'd0;
+        end
+    endgenerate
 
-    assign agu0_uop = (agu0_s == 2'd2) ? iss_uop[2]      : (agu0_s == 2'd1) ? iss_uop[1]      : iss_uop[0];
-    assign agu0_tag = (agu0_s == 2'd2) ? iss_tag[2]      : (agu0_s == 2'd1) ? iss_tag[1]      : iss_tag[0];
-    logic [2:0] agu0_rs1_byp;
-    logic [2:0] agu0_rs2_byp;
-    logic [2:0] agu1_rs1_byp;
-    logic [2:0] agu1_rs2_byp;
-    assign agu0_rs1     = (agu0_s == 2'd2) ? iss_rs1_data[2]    : (agu0_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
-    assign agu0_rs2     = (agu0_s == 2'd2) ? iss_rs2_data[2]    : (agu0_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
-    assign agu0_rs1_byp = (agu0_s == 2'd2) ? iss_rs1_ex1_byp[2] : (agu0_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
-    assign agu0_rs2_byp = (agu0_s == 2'd2) ? iss_rs2_ex1_byp[2] : (agu0_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+    logic [1:0] agu0_rs1_byp;
+    logic [1:0] agu0_rs2_byp;
+    logic [1:0] agu1_rs1_byp;
+    logic [1:0] agu1_rs2_byp;
 
-    assign agu1_uop     = (agu1_s == 2'd2) ? iss_uop[2]         : (agu1_s == 2'd1) ? iss_uop[1]         : iss_uop[0];
-    assign agu1_tag     = (agu1_s == 2'd2) ? iss_tag[2]         : (agu1_s == 2'd1) ? iss_tag[1]         : iss_tag[0];
-    assign agu1_rs1     = (agu1_s == 2'd2) ? iss_rs1_data[2]    : (agu1_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
-    assign agu1_rs2     = (agu1_s == 2'd2) ? iss_rs2_data[2]    : (agu1_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
-    assign agu1_rs1_byp = (agu1_s == 2'd2) ? iss_rs1_ex1_byp[2] : (agu1_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
-    assign agu1_rs2_byp = (agu1_s == 2'd2) ? iss_rs2_ex1_byp[2] : (agu1_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+    generate
+        if (P_CORE_W >= 3) begin : g_agu_mux_3w
+            assign agu0_uop     = (agu0_s == 2'd2) ? iss_uop[2]         : (agu0_s == 2'd1) ? iss_uop[1]         : iss_uop[0];
+            assign agu0_tag     = (agu0_s == 2'd2) ? iss_tag[2]         : (agu0_s == 2'd1) ? iss_tag[1]         : iss_tag[0];
+            assign agu0_rs1     = (agu0_s == 2'd2) ? iss_rs1_data[2]    : (agu0_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
+            assign agu0_rs2     = (agu0_s == 2'd2) ? iss_rs2_data[2]    : (agu0_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
+            assign agu0_rs1_byp = (agu0_s == 2'd2) ? iss_rs1_ex1_byp[2] : (agu0_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
+            assign agu0_rs2_byp = (agu0_s == 2'd2) ? iss_rs2_ex1_byp[2] : (agu0_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+
+            assign agu1_uop     = (agu1_s == 2'd2) ? iss_uop[2]         : (agu1_s == 2'd1) ? iss_uop[1]         : iss_uop[0];
+            assign agu1_tag     = (agu1_s == 2'd2) ? iss_tag[2]         : (agu1_s == 2'd1) ? iss_tag[1]         : iss_tag[0];
+            assign agu1_rs1     = (agu1_s == 2'd2) ? iss_rs1_data[2]    : (agu1_s == 2'd1) ? iss_rs1_data[1]    : iss_rs1_data[0];
+            assign agu1_rs2     = (agu1_s == 2'd2) ? iss_rs2_data[2]    : (agu1_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
+            assign agu1_rs1_byp = (agu1_s == 2'd2) ? iss_rs1_ex1_byp[2] : (agu1_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
+            assign agu1_rs2_byp = (agu1_s == 2'd2) ? iss_rs2_ex1_byp[2] : (agu1_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+        end
+        else begin : g_agu_mux_2w
+            assign agu0_uop     = agu0_s[0] ? iss_uop[1]         : iss_uop[0];
+            assign agu0_tag     = agu0_s[0] ? iss_tag[1]         : iss_tag[0];
+            assign agu0_rs1     = agu0_s[0] ? iss_rs1_data[1]    : iss_rs1_data[0];
+            assign agu0_rs2     = agu0_s[0] ? iss_rs2_data[1]    : iss_rs2_data[0];
+            assign agu0_rs1_byp = agu0_s[0] ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
+            assign agu0_rs2_byp = agu0_s[0] ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+
+            assign agu1_uop     = agu1_s[0] ? iss_uop[1]         : iss_uop[0];
+            assign agu1_tag     = agu1_s[0] ? iss_tag[1]         : iss_tag[0];
+            assign agu1_rs1     = agu1_s[0] ? iss_rs1_data[1]    : iss_rs1_data[0];
+            assign agu1_rs2     = agu1_s[0] ? iss_rs2_data[1]    : iss_rs2_data[0];
+            assign agu1_rs1_byp = agu1_s[0] ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
+            assign agu1_rs2_byp = agu1_s[0] ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+            logic unused_agu_s_hi;
+            assign unused_agu_s_hi = agu0_s[1] ^ agu1_s[1];
+        end
+    endgenerate
 
     // Latch IS -> EX1 pipeline stage for ALU0 / ALU1 / BRU (AGU0/1 bypass IS->EX1)
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             iss_ex1_alu0_valid_q <= 1'b0;
-            iss_ex1_alu1_valid_q <= 1'b0;
             iss_ex1_bru_valid_q  <= 1'b0;
         end
         else if (global_flush) begin
             iss_ex1_alu0_valid_q <= 1'b0;
-            iss_ex1_alu1_valid_q <= 1'b0;
             iss_ex1_bru_valid_q  <= 1'b0;
         end
         else begin
-            iss_ex1_alu0_valid_q <= icq_o_alu_valid[0]
-                                 && !(partial_rollback_fire && sb_i_kill_tag_mask[alu0_tag]);
-            iss_ex1_alu1_valid_q <= (P_NUM_ALU >= 2)
-                                  ? (icq_o_alu_valid[1]
-                                     && !(partial_rollback_fire && sb_i_kill_tag_mask[alu1_tag]))
-                                  : 1'b0;
-            iss_ex1_bru_valid_q  <= icq_o_bru_valid
-                                 && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_tag]);
+            // icq_o_*_valid are already gated to 0 by u_icq_issue when global_flush or br_mispred_fire is asserted
+            iss_ex1_alu0_valid_q <= icq_o_alu_valid[0];
+            iss_ex1_bru_valid_q  <= icq_o_bru_valid;
         end
     end
 
+    generate
+        if (P_NUM_ALU >= 2) begin : g_iss_alu1_v
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    iss_ex1_alu1_valid_q <= 1'b0;
+                end
+                else if (global_flush) begin
+                    iss_ex1_alu1_valid_q <= 1'b0;
+                end
+                else begin
+                    iss_ex1_alu1_valid_q <= icq_o_alu_valid[1];
+                end
+            end
+        end
+        else begin : g_no_iss_alu1_v
+            assign iss_ex1_alu1_valid_q = 1'b0;
+        end
+    endgenerate
+
     always_ff @(posedge clk) begin
-        if (icq_o_alu_valid[0]) begin
+        begin
             iss_ex1_alu0_tag_q        <= alu0_tag;
             iss_ex1_alu0_rd_q         <= alu0_uop.rd;
             iss_ex1_alu0_rd_we_q      <= alu0_uop.rd_we;
@@ -2753,11 +3169,11 @@ module p8_core_top #(
             iss_ex1_alu0_op_a_q       <= (alu0_uop.alu_op == p8_pkg::ALU_AUIPC) ? alu0_uop.pc : alu0_rs1;
             iss_ex1_alu0_op_b_q       <= alu0_uop.use_imm ? alu0_uop.imm : alu0_rs2;
             iss_ex1_alu0_op_a_byp_q   <= ((alu0_uop.alu_op == p8_pkg::ALU_AUIPC) || (!alu0_uop.rs1_re))
-                                       ? 3'b000 : alu0_rs1_byp;
+                                       ? 2'd0 : alu0_rs1_byp;
             iss_ex1_alu0_op_b_byp_q   <= (alu0_uop.use_imm || (!alu0_uop.rs2_re))
-                                       ? 3'b000 : alu0_rs2_byp;
+                                       ? 2'd0 : alu0_rs2_byp;
         end
-        if ((P_NUM_ALU >= 2) && icq_o_alu_valid[1]) begin
+        if (P_NUM_ALU >= 2) begin
             iss_ex1_alu1_tag_q        <= alu1_tag;
             iss_ex1_alu1_rd_q         <= alu1_uop.rd;
             iss_ex1_alu1_rd_we_q      <= alu1_uop.rd_we;
@@ -2767,11 +3183,11 @@ module p8_core_top #(
             iss_ex1_alu1_op_a_q       <= (alu1_uop.alu_op == p8_pkg::ALU_AUIPC) ? alu1_uop.pc : alu1_rs1;
             iss_ex1_alu1_op_b_q       <= alu1_uop.use_imm ? alu1_uop.imm : alu1_rs2;
             iss_ex1_alu1_op_a_byp_q   <= ((alu1_uop.alu_op == p8_pkg::ALU_AUIPC) || (!alu1_uop.rs1_re))
-                                       ? 3'b000 : alu1_rs1_byp;
+                                       ? 2'd0 : alu1_rs1_byp;
             iss_ex1_alu1_op_b_byp_q   <= (alu1_uop.use_imm || (!alu1_uop.rs2_re))
-                                       ? 3'b000 : alu1_rs2_byp;
+                                       ? 2'd0 : alu1_rs2_byp;
         end
-        if (icq_o_bru_valid) begin
+        begin
             iss_ex1_bru_tag_q         <= bru_tag;
             iss_ex1_bru_rd_q          <= bru_uop.rd;
             iss_ex1_bru_rd_we_q       <= bru_uop.rd_we;
@@ -2780,8 +3196,8 @@ module p8_core_top #(
             iss_ex1_bru_pc_q          <= bru_uop.pc;
             iss_ex1_bru_rs1_q         <= bru_rs1;
             iss_ex1_bru_rs2_q         <= bru_rs2;
-            iss_ex1_bru_rs1_byp_q     <= bru_uop.rs1_re ? bru_rs1_byp : 3'b000;
-            iss_ex1_bru_rs2_byp_q     <= bru_uop.rs2_re ? bru_rs2_byp : 3'b000;
+            iss_ex1_bru_rs1_byp_q     <= bru_uop.rs1_re ? bru_rs1_byp : 2'd0;
+            iss_ex1_bru_rs2_byp_q     <= bru_uop.rs2_re ? bru_rs2_byp : 2'd0;
             iss_ex1_bru_imm_q         <= bru_uop.imm;
             iss_ex1_bru_pred_taken_q  <= bru_uop.pred_taken;
             iss_ex1_bru_pred_target_q <= bru_uop.pred_target;
@@ -2789,21 +3205,12 @@ module p8_core_top #(
     end
 
     assign ex1_i_flush         = global_flush;
-    assign ex1_i_agu0_valid    = icq_o_agu_valid[0]
-                              && !(partial_rollback_fire && sb_i_kill_tag_mask[agu0_tag]);
+    assign ex1_i_agu0_valid    = icq_o_agu_valid[0];
     assign ex1_i_agu0_tag      = agu0_tag;
     assign ex1_i_agu0_is_store = agu0_uop.is_store || agu0_uop.is_amo;
     assign ex1_i_agu0_mem_size = agu0_uop.mem_size;
     assign ex1_i_agu0_base     = agu0_rs1;
     assign ex1_i_agu0_imm      = agu0_uop.imm;
-
-    assign ex1_i_agu1_valid    = icq_o_agu_valid[1]
-                              && !(partial_rollback_fire && sb_i_kill_tag_mask[agu1_tag]);
-    assign ex1_i_agu1_tag      = agu1_tag;
-    assign ex1_i_agu1_is_store = agu1_uop.is_store;
-    assign ex1_i_agu1_mem_size = agu1_uop.mem_size;
-    assign ex1_i_agu1_base     = agu1_rs1;
-    assign ex1_i_agu1_imm      = agu1_uop.imm;
 
     always_ff @(posedge clk) begin
         agu0_sb_is_load_q      <= agu0_uop.is_load;
@@ -2816,39 +3223,79 @@ module p8_core_top #(
         agu0_sb_is_amo_q       <= agu0_uop.is_amo;
         agu0_sb_amo_f3_q       <= agu0_uop.raw_inst[14:12];
         agu0_sb_amo_op_q       <= agu0_uop.raw_inst[31:27];
-
-        agu1_sb_is_load_q      <= agu1_uop.is_load;
-        agu1_sb_is_store_q     <= agu1_uop.is_store;
-        agu1_sb_st_data_q      <= agu1_rs2;
-        agu1_sb_mem_size_q     <= agu1_uop.mem_size;
-        agu1_sb_mem_unsigned_q <= agu1_uop.mem_unsigned;
-        agu1_sb_rd_q           <= agu1_uop.rd;
-        agu1_sb_rd_we_q        <= agu1_uop.rd_we;
-
-        if (ex1_o_agu1_bank_replay && (!global_flush) && (!(br_mispred_fire && sb_i_kill_tag_mask[ex1_o_agu1_tag]))) begin
-            agu1_rpl_tag_q          <= ex1_o_agu1_tag;
-            agu1_rpl_va_q           <= ex1_o_agu1_va;
-            agu1_rpl_is_load_q      <= agu1_sb_is_load_q;
-            agu1_rpl_is_store_q     <= agu1_sb_is_store_q;
-            agu1_rpl_st_data_q      <= agu1_sb_st_data_q;
-            agu1_rpl_mem_size_q     <= agu1_sb_mem_size_q;
-            agu1_rpl_mem_unsigned_q <= agu1_sb_mem_unsigned_q;
-            agu1_rpl_rd_q           <= agu1_sb_rd_q;
-            agu1_rpl_rd_we_q        <= agu1_sb_rd_we_q;
-        end
     end
 
-    always_ff @(posedge clk or negedge rst_n) begin
-        if (!rst_n) begin
-            agu1_rpl_valid_q <= 1'b0;
+    generate
+        if (P_NUM_MEM >= 2) begin : g_agu1_pipe
+            assign ex1_i_agu1_valid    = icq_o_agu_valid[1];
+            assign ex1_i_agu1_tag      = agu1_tag;
+            assign ex1_i_agu1_is_store = agu1_uop.is_store;
+            assign ex1_i_agu1_mem_size = agu1_uop.mem_size;
+            assign ex1_i_agu1_base     = agu1_rs1;
+            assign ex1_i_agu1_imm      = agu1_uop.imm;
+
+            always_ff @(posedge clk) begin
+                agu1_sb_is_load_q      <= agu1_uop.is_load;
+                agu1_sb_is_store_q     <= agu1_uop.is_store;
+                agu1_sb_st_data_q      <= agu1_rs2;
+                agu1_sb_mem_size_q     <= agu1_uop.mem_size;
+                agu1_sb_mem_unsigned_q <= agu1_uop.mem_unsigned;
+                agu1_sb_rd_q           <= agu1_uop.rd;
+                agu1_sb_rd_we_q        <= agu1_uop.rd_we;
+
+                if (ex1_o_agu1_bank_replay && (!global_flush) && (!(br_mispred_fire && sb_i_kill_tag_mask[ex1_o_agu1_tag]))) begin
+                    agu1_rpl_tag_q          <= ex1_o_agu1_tag;
+                    agu1_rpl_va_q           <= ex1_o_agu1_va;
+                    agu1_rpl_is_load_q      <= agu1_sb_is_load_q;
+                    agu1_rpl_is_store_q     <= agu1_sb_is_store_q;
+                    agu1_rpl_st_data_q      <= agu1_sb_st_data_q;
+                    agu1_rpl_mem_size_q     <= agu1_sb_mem_size_q;
+                    agu1_rpl_mem_unsigned_q <= agu1_sb_mem_unsigned_q;
+                    agu1_rpl_rd_q           <= agu1_sb_rd_q;
+                    agu1_rpl_rd_we_q        <= agu1_sb_rd_we_q;
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    agu1_rpl_valid_q <= 1'b0;
+                end
+                else if (global_flush) begin
+                    agu1_rpl_valid_q <= 1'b0;
+                end
+                else begin
+                    agu1_rpl_valid_q <= ex1_o_agu1_bank_replay && (!(br_mispred_fire && sb_i_kill_tag_mask[ex1_o_agu1_tag]));
+                end
+            end
         end
-        else if (global_flush) begin
-            agu1_rpl_valid_q <= 1'b0;
+        else begin : g_no_agu1_pipe
+            assign ex1_i_agu1_valid       = 1'b0;
+            assign ex1_i_agu1_tag         = {p_tag_w{1'b0}};
+            assign ex1_i_agu1_is_store    = 1'b0;
+            assign ex1_i_agu1_mem_size    = 3'd0;
+            assign ex1_i_agu1_base        = {P_XLEN{1'b0}};
+            assign ex1_i_agu1_imm         = {P_XLEN{1'b0}};
+            assign agu1_sb_is_load_q      = 1'b0;
+            assign agu1_sb_is_store_q     = 1'b0;
+            assign agu1_sb_st_data_q      = {P_XLEN{1'b0}};
+            assign agu1_sb_mem_size_q     = 3'd0;
+            assign agu1_sb_mem_unsigned_q = 1'b0;
+            assign agu1_sb_rd_q           = 5'd0;
+            assign agu1_sb_rd_we_q        = 1'b0;
+            assign agu1_rpl_valid_q       = 1'b0;
+            assign agu1_rpl_tag_q         = {p_tag_w{1'b0}};
+            assign agu1_rpl_va_q          = {P_XLEN{1'b0}};
+            assign agu1_rpl_is_load_q     = 1'b0;
+            assign agu1_rpl_is_store_q    = 1'b0;
+            assign agu1_rpl_st_data_q     = {P_XLEN{1'b0}};
+            assign agu1_rpl_mem_size_q    = 3'd0;
+            assign agu1_rpl_mem_unsigned_q= 1'b0;
+            assign agu1_rpl_rd_q          = 5'd0;
+            assign agu1_rpl_rd_we_q       = 1'b0;
+            logic unused_agu1_in;
+            assign unused_agu1_in = (^agu1_uop) ^ (^agu1_tag) ^ (^agu1_rs1) ^ (^agu1_rs2);
         end
-        else begin
-            agu1_rpl_valid_q <= ex1_o_agu1_bank_replay && (!(br_mispred_fire && sb_i_kill_tag_mask[ex1_o_agu1_tag]));
-        end
-    end
+    endgenerate
 
     // MUL/DIV issue routing (registered IS -> MD stage severs ICQ Pick from Booth+CSA)
     p8_pkg::dec_uop_t  md_uop;
@@ -2864,10 +3311,22 @@ module p8_core_top #(
     logic [P_XLEN-1:0] iss_md_rs1_q;
     logic [P_XLEN-1:0] iss_md_rs2_q;
 
-    assign md_uop = (icq_o_muldiv_slot == 2'd2) ? iss_uop[2]      : (icq_o_muldiv_slot == 2'd1) ? iss_uop[1]      : iss_uop[0];
-    assign md_tag = (icq_o_muldiv_slot == 2'd2) ? iss_tag[2]      : (icq_o_muldiv_slot == 2'd1) ? iss_tag[1]      : iss_tag[0];
-    assign md_rs1 = (icq_o_muldiv_slot == 2'd2) ? iss_rs1_data[2] : (icq_o_muldiv_slot == 2'd1) ? iss_rs1_data[1] : iss_rs1_data[0];
-    assign md_rs2 = (icq_o_muldiv_slot == 2'd2) ? iss_rs2_data[2] : (icq_o_muldiv_slot == 2'd1) ? iss_rs2_data[1] : iss_rs2_data[0];
+    generate
+        if (P_CORE_W >= 3) begin : g_md_mux_3w
+            assign md_uop = (icq_o_muldiv_slot == 2'd2) ? iss_uop[2]      : (icq_o_muldiv_slot == 2'd1) ? iss_uop[1]      : iss_uop[0];
+            assign md_tag = (icq_o_muldiv_slot == 2'd2) ? iss_tag[2]      : (icq_o_muldiv_slot == 2'd1) ? iss_tag[1]      : iss_tag[0];
+            assign md_rs1 = (icq_o_muldiv_slot == 2'd2) ? iss_rs1_data[2] : (icq_o_muldiv_slot == 2'd1) ? iss_rs1_data[1] : iss_rs1_data[0];
+            assign md_rs2 = (icq_o_muldiv_slot == 2'd2) ? iss_rs2_data[2] : (icq_o_muldiv_slot == 2'd1) ? iss_rs2_data[1] : iss_rs2_data[0];
+        end
+        else begin : g_md_mux_2w
+            assign md_uop = icq_o_muldiv_slot[0] ? iss_uop[1]      : iss_uop[0];
+            assign md_tag = icq_o_muldiv_slot[0] ? iss_tag[1]      : iss_tag[0];
+            assign md_rs1 = icq_o_muldiv_slot[0] ? iss_rs1_data[1] : iss_rs1_data[0];
+            assign md_rs2 = icq_o_muldiv_slot[0] ? iss_rs2_data[1] : iss_rs2_data[0];
+            logic unused_md_s_hi;
+            assign unused_md_s_hi = icq_o_muldiv_slot[1];
+        end
+    endgenerate
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -2959,10 +3418,30 @@ module p8_core_top #(
     logic       mem_rpl_s2_q;
     logic       mem_rpl_done;
 
-    logic [7:0]     mem_rpl_killed_q;
-    mem_rpl_entry_t mem_rpl_head_entry;
-    logic           mem_rpl_discard;
-    assign mem_rpl_head_entry  = mem_rpl_q[mem_rpl_head_q];
+    logic [7:0]       mem_rpl_killed_q;
+    mem_rpl_payload_t mem_rpl_head_pay;
+    mem_rpl_entry_t   mem_rpl_head_entry;
+    logic             mem_rpl_discard;
+    generate
+        if (P_NUM_MEM >= 2) begin : g_rpl_head_2b
+            assign mem_rpl_head_pay = mem_rpl_head_q[0] ? mem_rpl_ram_odd[mem_rpl_head_q[2:1]]
+                                                        : mem_rpl_ram_even[mem_rpl_head_q[2:1]];
+        end
+        else begin : g_rpl_head_1b
+            assign mem_rpl_head_pay = mem_rpl_ram_1b[mem_rpl_head_q];
+        end
+    endgenerate
+    assign mem_rpl_head_entry = '{
+        tag:          mem_rpl_tag_q[mem_rpl_head_q],
+        va:           mem_rpl_head_pay.va,
+        is_load:      mem_rpl_head_pay.is_load,
+        is_store:     mem_rpl_head_pay.is_store,
+        st_data:      mem_rpl_head_pay.st_data,
+        mem_size:     mem_rpl_head_pay.mem_size,
+        mem_unsigned: mem_rpl_head_pay.mem_unsigned,
+        rd:           mem_rpl_head_pay.rd,
+        rd_we:        mem_rpl_head_pay.rd_we
+    };
     assign mem_rpl_discard     = (mem_rpl_count_q != 4'd0)
                       && (!mem_rpl_s1_q)
                       && (!mem_rpl_s2_q)
@@ -2972,13 +3451,13 @@ module p8_core_top #(
     assign mem_rpl_pop = (mem_rpl_count_q != 4'd0)
                       && (!mem_rpl_killed_q[mem_rpl_head_q])
                       && (!ex1_o_agu0_valid)
-                      && (!ex1_o_agu1_valid)
-                      && (!agu1_rpl_valid_q)
+                      && ((P_NUM_MEM < 2) || (!ex1_o_agu1_valid))
+                      && ((P_NUM_MEM < 2) || (!agu1_rpl_valid_q))
                       && (mem_rpl_wait_q == 2'd0)
                       && (!mem_rpl_s1_q)
                       && (!mem_rpl_s2_q)
                       && (!mem_o_replay0_valid)
-                      && (!mem_o_replay1_valid)
+                      && ((P_NUM_MEM < 2) || (!mem_o_replay1_valid))
                       && (!global_flush);
 
     logic agu0_br_killed;
@@ -3127,15 +3606,12 @@ module p8_core_top #(
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             m1_trk_p0_s1_v_q <= 1'b0;
-            m1_trk_p1_s1_v_q <= 1'b0;
         end
         else if (global_flush) begin
             m1_trk_p0_s1_v_q <= 1'b0;
-            m1_trk_p1_s1_v_q <= 1'b0;
         end
         else begin
             m1_trk_p0_s1_v_q <= mem_i_m1_p0_valid;
-            m1_trk_p1_s1_v_q <= mem_i_m1_p1_valid;
         end
     end
 
@@ -3150,18 +3626,40 @@ module p8_core_top #(
         m1_trk_p0_s1_q.rd           <= mem_i_m1_p0_rd;
         m1_trk_p0_s1_q.rd_we        <= mem_i_m1_p0_rd_we;
         m1_trk_p0_s2_q              <= m1_trk_p0_s1_q;
-
-        m1_trk_p1_s1_q.tag          <= mem_i_m1_p1_tag;
-        m1_trk_p1_s1_q.va           <= mem_i_m1_p1_va;
-        m1_trk_p1_s1_q.is_load      <= mem_i_m1_p1_is_load;
-        m1_trk_p1_s1_q.is_store     <= mem_i_m1_p1_is_store;
-        m1_trk_p1_s1_q.st_data      <= mem_i_m1_p1_st_data;
-        m1_trk_p1_s1_q.mem_size     <= mem_i_m1_p1_mem_size;
-        m1_trk_p1_s1_q.mem_unsigned <= mem_i_m1_p1_mem_unsigned;
-        m1_trk_p1_s1_q.rd           <= mem_i_m1_p1_rd;
-        m1_trk_p1_s1_q.rd_we        <= mem_i_m1_p1_rd_we;
-        m1_trk_p1_s2_q              <= m1_trk_p1_s1_q;
     end
+
+    generate
+        if (P_NUM_MEM >= 2) begin : g_m1_trk_p1
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    m1_trk_p1_s1_v_q <= 1'b0;
+                end
+                else if (global_flush) begin
+                    m1_trk_p1_s1_v_q <= 1'b0;
+                end
+                else begin
+                    m1_trk_p1_s1_v_q <= mem_i_m1_p1_valid;
+                end
+            end
+            always_ff @(posedge clk) begin
+                m1_trk_p1_s1_q.tag          <= mem_i_m1_p1_tag;
+                m1_trk_p1_s1_q.va           <= mem_i_m1_p1_va;
+                m1_trk_p1_s1_q.is_load      <= mem_i_m1_p1_is_load;
+                m1_trk_p1_s1_q.is_store     <= mem_i_m1_p1_is_store;
+                m1_trk_p1_s1_q.st_data      <= mem_i_m1_p1_st_data;
+                m1_trk_p1_s1_q.mem_size     <= mem_i_m1_p1_mem_size;
+                m1_trk_p1_s1_q.mem_unsigned <= mem_i_m1_p1_mem_unsigned;
+                m1_trk_p1_s1_q.rd           <= mem_i_m1_p1_rd;
+                m1_trk_p1_s1_q.rd_we        <= mem_i_m1_p1_rd_we;
+                m1_trk_p1_s2_q              <= m1_trk_p1_s1_q;
+            end
+        end
+        else begin : g_no_m1_trk_p1
+            assign m1_trk_p1_s1_v_q = 1'b0;
+            assign m1_trk_p1_s1_q   = '0;
+            assign m1_trk_p1_s2_q   = '0;
+        end
+    endgenerate
 
     logic       mem_rpl_push0;
     logic       mem_rpl_push1;
@@ -3172,7 +3670,7 @@ module p8_core_top #(
     assign mem_rpl_done     = mem_rpl_s2_q && (!mem_o_replay0_valid) && (!global_flush);
     assign mem_rpl_adv      = mem_rpl_done || mem_rpl_discard;
     assign mem_rpl_push0    = mem_o_replay0_valid && (!mem_rpl_s2_q) && (!global_flush) && (!(partial_rollback_fire && sb_i_kill_tag_mask[m1_trk_p0_s2_q.tag]));
-    assign mem_rpl_push1    = mem_o_replay1_valid && (!global_flush) && (!(partial_rollback_fire && sb_i_kill_tag_mask[m1_trk_p1_s2_q.tag]));
+    assign mem_rpl_push1    = (P_NUM_MEM >= 2) && mem_o_replay1_valid && (!global_flush) && (!(partial_rollback_fire && sb_i_kill_tag_mask[m1_trk_p1_s2_q.tag]));
     assign mem_rpl_push_cnt = {1'b0, mem_rpl_push0} + {1'b0, mem_rpl_push1};
     assign mem_rpl_tail_p1  = mem_rpl_tail_q + 3'd1;
 
@@ -3198,17 +3696,17 @@ module p8_core_top #(
         else begin
             if (partial_rollback_fire) begin
                 for (int r_i = 0; r_i < 8; r_i = r_i + 1) begin
-                    if (sb_i_kill_tag_mask[mem_rpl_q[r_i].tag]) begin
+                    if (sb_i_kill_tag_mask[mem_rpl_tag_q[r_i]]) begin
                         mem_rpl_killed_q[r_i] <= 1'b1;
                     end
                 end
             end
             if (mem_rpl_push0) begin
-                mem_rpl_q[mem_rpl_tail_q]        <= m1_trk_p0_s2_q;
+                mem_rpl_tag_q[mem_rpl_tail_q]    <= m1_trk_p0_s2_q.tag;
                 mem_rpl_killed_q[mem_rpl_tail_q] <= 1'b0;
             end
             if (mem_rpl_push1) begin
-                mem_rpl_q[mem_rpl_push0 ? mem_rpl_tail_p1 : mem_rpl_tail_q]        <= m1_trk_p1_s2_q;
+                mem_rpl_tag_q[mem_rpl_push0 ? mem_rpl_tail_p1 : mem_rpl_tail_q]    <= m1_trk_p1_s2_q.tag;
                 mem_rpl_killed_q[mem_rpl_push0 ? mem_rpl_tail_p1 : mem_rpl_tail_q] <= 1'b0;
             end
 
@@ -3227,23 +3725,91 @@ module p8_core_top #(
         end
     end
 
-    assign mem_i_m1_p1_valid        = agu1_mem_live;
-    assign mem_i_m1_p1_is_load      = agu1_sb_is_load_q;
-    assign mem_i_m1_p1_is_store     = agu1_sb_is_store_q;
-    assign mem_i_m1_p1_va           = ex1_o_agu1_va;
-    assign mem_i_m1_p1_st_data      = agu1_sb_st_data_q;
-    assign mem_i_m1_p1_mem_size     = agu1_sb_mem_size_q;
-    assign mem_i_m1_p1_mem_unsigned = agu1_sb_mem_unsigned_q;
-    assign mem_i_m1_p1_rd           = agu1_sb_rd_q;
-    assign mem_i_m1_p1_rd_we        = agu1_sb_rd_we_q;
-    assign mem_i_m1_p1_tag          = ex1_o_agu1_tag;
+    logic [2:0]       mem_rpl_push1_idx;
+    mem_rpl_payload_t mem_rpl_p0_pay;
+    mem_rpl_payload_t mem_rpl_p1_pay;
+    logic             mem_rpl_we_even;
+    logic             mem_rpl_we_odd;
+    logic [1:0]       mem_rpl_wrow_even;
+    logic [1:0]       mem_rpl_wrow_odd;
+    mem_rpl_payload_t mem_rpl_wdata_even;
+    mem_rpl_payload_t mem_rpl_wdata_odd;
+
+    assign mem_rpl_push1_idx = mem_rpl_push0 ? mem_rpl_tail_p1 : mem_rpl_tail_q;
+    assign mem_rpl_p0_pay = '{
+        va:           m1_trk_p0_s2_q.va,
+        is_load:      m1_trk_p0_s2_q.is_load,
+        is_store:     m1_trk_p0_s2_q.is_store,
+        st_data:      m1_trk_p0_s2_q.st_data,
+        mem_size:     m1_trk_p0_s2_q.mem_size,
+        mem_unsigned: m1_trk_p0_s2_q.mem_unsigned,
+        rd:           m1_trk_p0_s2_q.rd,
+        rd_we:        m1_trk_p0_s2_q.rd_we
+    };
+    assign mem_rpl_p1_pay = '{
+        va:           m1_trk_p1_s2_q.va,
+        is_load:      m1_trk_p1_s2_q.is_load,
+        is_store:     m1_trk_p1_s2_q.is_store,
+        st_data:      m1_trk_p1_s2_q.st_data,
+        mem_size:     m1_trk_p1_s2_q.mem_size,
+        mem_unsigned: m1_trk_p1_s2_q.mem_unsigned,
+        rd:           m1_trk_p1_s2_q.rd,
+        rd_we:        m1_trk_p1_s2_q.rd_we
+    };
+
+    assign mem_rpl_we_even    = (mem_rpl_push0 && (!mem_rpl_tail_q[0]))
+                             || (mem_rpl_push1 && (!mem_rpl_push1_idx[0]));
+    assign mem_rpl_wrow_even  = (mem_rpl_push1 && (!mem_rpl_push1_idx[0])) ? mem_rpl_push1_idx[2:1] : mem_rpl_tail_q[2:1];
+    assign mem_rpl_wdata_even = (mem_rpl_push1 && (!mem_rpl_push1_idx[0])) ? mem_rpl_p1_pay         : mem_rpl_p0_pay;
+
+    assign mem_rpl_we_odd     = (mem_rpl_push0 && mem_rpl_tail_q[0])
+                             || (mem_rpl_push1 && mem_rpl_push1_idx[0]);
+    assign mem_rpl_wrow_odd   = (mem_rpl_push1 && mem_rpl_push1_idx[0]) ? mem_rpl_push1_idx[2:1] : mem_rpl_tail_q[2:1];
+    assign mem_rpl_wdata_odd  = (mem_rpl_push1 && mem_rpl_push1_idx[0]) ? mem_rpl_p1_pay         : mem_rpl_p0_pay;
+
+    generate
+        if (P_NUM_MEM >= 2) begin : g_mem_rpl_ram_2b
+            always_ff @(posedge clk) begin
+                if (mem_rpl_we_even) begin
+                    mem_rpl_ram_even[mem_rpl_wrow_even] <= mem_rpl_wdata_even;
+                end
+            end
+            always_ff @(posedge clk) begin
+                if (mem_rpl_we_odd) begin
+                    mem_rpl_ram_odd[mem_rpl_wrow_odd] <= mem_rpl_wdata_odd;
+                end
+            end
+        end
+        else begin : g_mem_rpl_ram_1b
+            always_ff @(posedge clk) begin
+                if (mem_rpl_push0) begin
+                    mem_rpl_ram_1b[mem_rpl_tail_q] <= mem_rpl_p0_pay;
+                end
+            end
+            logic unused_rpl_2b;
+            assign unused_rpl_2b = mem_rpl_we_even ^ mem_rpl_we_odd
+                                 ^ (^mem_rpl_wrow_even) ^ (^mem_rpl_wrow_odd)
+                                 ^ (^mem_rpl_wdata_even) ^ (^mem_rpl_wdata_odd);
+        end
+    endgenerate
+
+    assign mem_i_m1_p1_valid        = (P_NUM_MEM >= 2) ? agu1_mem_live          : 1'b0;
+    assign mem_i_m1_p1_is_load      = (P_NUM_MEM >= 2) ? agu1_sb_is_load_q      : 1'b0;
+    assign mem_i_m1_p1_is_store     = (P_NUM_MEM >= 2) ? agu1_sb_is_store_q     : 1'b0;
+    assign mem_i_m1_p1_va           = (P_NUM_MEM >= 2) ? ex1_o_agu1_va          : {P_XLEN{1'b0}};
+    assign mem_i_m1_p1_st_data      = (P_NUM_MEM >= 2) ? agu1_sb_st_data_q      : {P_XLEN{1'b0}};
+    assign mem_i_m1_p1_mem_size     = (P_NUM_MEM >= 2) ? agu1_sb_mem_size_q     : 3'd0;
+    assign mem_i_m1_p1_mem_unsigned = (P_NUM_MEM >= 2) ? agu1_sb_mem_unsigned_q : 1'b0;
+    assign mem_i_m1_p1_rd           = (P_NUM_MEM >= 2) ? agu1_sb_rd_q           : 5'd0;
+    assign mem_i_m1_p1_rd_we        = (P_NUM_MEM >= 2) ? agu1_sb_rd_we_q        : 1'b0;
+    assign mem_i_m1_p1_tag          = (P_NUM_MEM >= 2) ? ex1_o_agu1_tag         : {p_tag_w{1'b0}};
 
     assign mem_i_commit0_valid      = wb_o_sbuf_commit_valid;
     assign mem_i_commit0_id         = wb_o_sbuf_commit_id;
     assign mem_i_commit1_valid      = wb_o_sbuf_commit1_valid;
     assign mem_i_commit1_id         = wb_o_sbuf_commit1_id;
-    assign mem_i_commit2_valid      = wb_o_sbuf_commit2_valid;
-    assign mem_i_commit2_id         = wb_o_sbuf_commit2_id;
+    assign mem_i_commit2_valid      = (P_CORE_W >= 3) ? wb_o_sbuf_commit2_valid : 1'b0;
+    assign mem_i_commit2_id         = (P_CORE_W >= 3) ? wb_o_sbuf_commit2_id    : {p_tag_w{1'b0}};
 
     // ========================================================================
     // Commit / WB Ring Connectivity (3W Alloc + 5-to-3 WB + Slow Port Arbiter)
@@ -3272,17 +3838,17 @@ module p8_core_top #(
     assign wb_i_alloc1_tval      = (id_dec_uop[1].exc_cause == 4'd2) ?
                                    P_XLEN'(id_dec_uop[1].raw_inst) : id_dec_uop[1].pc;
 
-    assign wb_i_alloc2_valid     = disp_fire2;
-    assign wb_i_alloc2_pc        = id_dec_uop[2].pc;
-    assign wb_i_alloc2_is_rvc    = id_dec_uop[2].is_rvc;
-    assign wb_i_alloc2_rd        = id_dec_uop[2].rd;
-    assign wb_i_alloc2_rd_we     = id_dec_uop[2].rd_we;
-    assign wb_i_alloc2_is_store  = id_dec_uop[2].is_store;
-    assign wb_i_alloc2_is_serial = id_dec_uop[2].is_serial;
-    assign wb_i_alloc2_exc_valid = id_dec_uop[2].exc_valid;
-    assign wb_i_alloc2_exc_cause = id_dec_uop[2].exc_cause;
-    assign wb_i_alloc2_tval      = (id_dec_uop[2].exc_cause == 4'd2) ?
-                                   P_XLEN'(id_dec_uop[2].raw_inst) : id_dec_uop[2].pc;
+    assign wb_i_alloc2_valid     = (P_CORE_W >= 3) ? disp_fire2                : 1'b0;
+    assign wb_i_alloc2_pc        = (P_CORE_W >= 3) ? id_dec_uop[2].pc          : {P_XLEN{1'b0}};
+    assign wb_i_alloc2_is_rvc    = (P_CORE_W >= 3) ? id_dec_uop[2].is_rvc      : 1'b0;
+    assign wb_i_alloc2_rd        = (P_CORE_W >= 3) ? id_dec_uop[2].rd          : 5'd0;
+    assign wb_i_alloc2_rd_we     = (P_CORE_W >= 3) ? id_dec_uop[2].rd_we       : 1'b0;
+    assign wb_i_alloc2_is_store  = (P_CORE_W >= 3) ? id_dec_uop[2].is_store    : 1'b0;
+    assign wb_i_alloc2_is_serial = (P_CORE_W >= 3) ? id_dec_uop[2].is_serial   : 1'b0;
+    assign wb_i_alloc2_exc_valid = (P_CORE_W >= 3) ? id_dec_uop[2].exc_valid   : 1'b0;
+    assign wb_i_alloc2_exc_cause = (P_CORE_W >= 3) ? id_dec_uop[2].exc_cause   : 4'd0;
+    assign wb_i_alloc2_tval      = (P_CORE_W >= 3) ? ((id_dec_uop[2].exc_cause == 4'd2) ?
+                                   P_XLEN'(id_dec_uop[2].raw_inst) : id_dec_uop[2].pc) : {P_XLEN{1'b0}};
 
     assign wb_i_alloc_done0      = zmv_elim0;
     assign wb_i_alloc_data0      = zmv_data0;
@@ -3291,51 +3857,15 @@ module p8_core_top #(
     assign wb_i_alloc_done2      = zmv_elim2;
     assign wb_i_alloc_data2      = zmv_data2;
 
-    // ALU0 / ALU1 WB Skid FIFO control (declared above icq_i_backend_empty)
-
-    logic alu0_in_valid;
-    logic alu0_e0_keep;
-    logic alu0_e1_keep;
-    logic alu0_push_new;
-
-    logic alu1_in_valid;
-    logic alu1_e0_keep;
-    logic alu1_e1_keep;
-    logic alu1_push_new;
-
+    // BRU / Late WB Skid FIFO control (ALU0/ALU1 WB ready is always 1'b1 in u_commit_wb)
     logic            bru_wb_ready;
     logic            bru_wb_req_valid;
-    p8_pkg::wb_pkt_t bru_wb_req_pkt;
+    bru_skid_entry_t bru_wb_req_pkt;
+    bru_skid_entry_t bru_in_entry;
     logic            bru_in_valid;
     logic            bru_e0_keep;
     logic            bru_e1_keep;
     logic            bru_push_new;
-
-    assign alu0_in_valid = ex1_o_ex1_wb0.valid
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[ex1_o_ex1_wb0.tag]);
-    assign alu0_e0_keep  = (alu0_skid_cnt_q >= 2'd1)
-                        && (!wb_o_wb_alu0_ready)
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[alu0_skid_q[0].tag]);
-    logic alu0_e2_keep;
-    assign alu0_e1_keep  = (alu0_skid_cnt_q >= 2'd2)
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[alu0_skid_q[1].tag]);
-    assign alu0_e2_keep  = (alu0_skid_cnt_q == 2'd3)
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[alu0_skid_q[2].tag]);
-    assign alu0_push_new = alu0_in_valid
-                        && ((alu0_skid_cnt_q != 2'd0) || (!wb_o_wb_alu0_ready));
-
-    assign alu1_in_valid = ex1_o_ex1_wb1.valid
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[ex1_o_ex1_wb1.tag]);
-    assign alu1_e0_keep  = (alu1_skid_cnt_q >= 2'd1)
-                        && (!wb_o_wb_alu1_ready)
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[alu1_skid_q[0].tag]);
-    logic alu1_e2_keep;
-    assign alu1_e1_keep  = (alu1_skid_cnt_q >= 2'd2)
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[alu1_skid_q[1].tag]);
-    assign alu1_e2_keep  = (alu1_skid_cnt_q == 2'd3)
-                        && !(partial_rollback_fire && sb_i_kill_tag_mask[alu1_skid_q[2].tag]);
-    assign alu1_push_new = alu1_in_valid
-                        && ((alu1_skid_cnt_q != 2'd0) || (!wb_o_wb_alu1_ready));
 
     logic            bru_is_done_only;
     logic            bru_need_slow_wb;
@@ -3356,8 +3886,8 @@ module p8_core_top #(
     logic            late_e1_keep;
     logic            late_push_new;
 
-    assign late_wb_ready     = wb_o_wb_slow_ready && (!mem_o_async_wb_valid);
-    assign late_in_valid     = late_alu_o_wb.valid && (!late_alu_o_br_valid)
+    assign late_wb_ready     = slow_arb_ready && (!async_eff_valid);
+    assign late_in_valid     = P_ENABLE_LATE_ALU && late_alu_o_wb.valid && (!late_alu_o_br_valid)
                             && !(partial_rollback_fire && sb_i_kill_tag_mask[late_alu_o_wb.tag]);
     assign late_wb_req_valid = (late_skid_cnt_q != 2'd0) || late_in_valid;
     assign late_wb_req_pkt   = (late_skid_cnt_q != 2'd0) ? late_skid_q[0] : late_alu_o_wb;
@@ -3369,269 +3899,91 @@ module p8_core_top #(
     assign late_push_new     = late_in_valid
                             && ((late_skid_cnt_q != 2'd0) || (!late_wb_ready));
 
-    assign bru_wb_ready     = wb_o_wb_slow_ready && (!mem_o_async_wb_valid) && (!late_wb_req_valid);
+    assign bru_in_entry     = '{tag: ex1_o_bru_wb.tag, rd: ex1_o_bru_wb.rd, data: ex1_o_bru_wb.data};
+    assign bru_wb_ready     = slow_arb_ready && (!async_eff_valid) && (!late_wb_req_valid);
     assign bru_wb_req_valid = (bru_skid_cnt_q != 2'd0) || bru_need_slow_wb;
-    assign bru_wb_req_pkt   = (bru_skid_cnt_q != 2'd0) ? bru_skid_q[0] : ex1_o_bru_wb;
+    assign bru_wb_req_pkt   = (bru_skid_cnt_q != 2'd0) ? bru_skid_q[0] : bru_in_entry;
 
     assign bru_in_valid = bru_need_slow_wb
                        && !(partial_rollback_fire && sb_i_kill_tag_mask[ex1_o_bru_wb.tag]);
     assign bru_e0_keep  = (bru_skid_cnt_q >= 2'd1)
                        && (!bru_wb_ready)
                        && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_skid_q[0].tag]);
-    logic bru_e2_keep;
-    assign bru_e1_keep  = (bru_skid_cnt_q >= 2'd2)
+    assign bru_e1_keep  = (bru_skid_cnt_q == 2'd2)
                        && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_skid_q[1].tag]);
-    assign bru_e2_keep  = (bru_skid_cnt_q == 2'd3)
-                       && !(partial_rollback_fire && sb_i_kill_tag_mask[bru_skid_q[2].tag]);
     assign bru_push_new = bru_in_valid
                        && ((bru_skid_cnt_q != 2'd0) || (!bru_wb_ready));
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            alu0_skid_cnt_q <= 2'd0;
-            alu0_skid_q[0]  <= '0;
-            alu0_skid_q[1]  <= '0;
-            alu0_skid_q[2]  <= '0;
-            alu1_skid_cnt_q <= 2'd0;
-            alu1_skid_q[0]  <= '0;
-            alu1_skid_q[1]  <= '0;
-            alu1_skid_q[2]  <= '0;
             bru_skid_cnt_q  <= 2'd0;
             bru_skid_q[0]   <= '0;
             bru_skid_q[1]   <= '0;
-            bru_skid_q[2]   <= '0;
             late_skid_cnt_q <= 2'd0;
             late_skid_q[0]  <= '0;
             late_skid_q[1]  <= '0;
         end
         else if (global_flush) begin
-            alu0_skid_cnt_q <= 2'd0;
-            alu1_skid_cnt_q <= 2'd0;
             bru_skid_cnt_q  <= 2'd0;
             late_skid_cnt_q <= 2'd0;
         end
         else begin
-            // ALU0 skid update (depth 3 compacting FIFO)
-            case ({alu0_e0_keep, alu0_e1_keep, alu0_e2_keep, alu0_push_new})
-                4'b1110, 4'b1111: begin
-                    alu0_skid_cnt_q <= 2'd3;
-                end
-                4'b1101: begin
-                    alu0_skid_q[2]  <= ex1_o_ex1_wb0;
-                    alu0_skid_cnt_q <= 2'd3;
-                end
-                4'b1100: begin
-                    alu0_skid_cnt_q <= 2'd2;
-                end
-                4'b1011: begin
-                    alu0_skid_q[1]  <= alu0_skid_q[2];
-                    alu0_skid_q[2]  <= ex1_o_ex1_wb0;
-                    alu0_skid_cnt_q <= 2'd3;
-                end
-                4'b1010: begin
-                    alu0_skid_q[1]  <= alu0_skid_q[2];
-                    alu0_skid_cnt_q <= 2'd2;
-                end
-                4'b1001: begin
-                    alu0_skid_q[1]  <= ex1_o_ex1_wb0;
-                    alu0_skid_cnt_q <= 2'd2;
-                end
-                4'b1000: begin
-                    alu0_skid_cnt_q <= 2'd1;
-                end
-                4'b0111: begin
-                    alu0_skid_q[0]  <= alu0_skid_q[1];
-                    alu0_skid_q[1]  <= alu0_skid_q[2];
-                    alu0_skid_q[2]  <= ex1_o_ex1_wb0;
-                    alu0_skid_cnt_q <= 2'd3;
-                end
-                4'b0110: begin
-                    alu0_skid_q[0]  <= alu0_skid_q[1];
-                    alu0_skid_q[1]  <= alu0_skid_q[2];
-                    alu0_skid_cnt_q <= 2'd2;
-                end
-                4'b0101: begin
-                    alu0_skid_q[0]  <= alu0_skid_q[1];
-                    alu0_skid_q[1]  <= ex1_o_ex1_wb0;
-                    alu0_skid_cnt_q <= 2'd2;
-                end
-                4'b0100: begin
-                    alu0_skid_q[0]  <= alu0_skid_q[1];
-                    alu0_skid_cnt_q <= 2'd1;
-                end
-                4'b0011: begin
-                    alu0_skid_q[0]  <= alu0_skid_q[2];
-                    alu0_skid_q[1]  <= ex1_o_ex1_wb0;
-                    alu0_skid_cnt_q <= 2'd2;
-                end
-                4'b0010: begin
-                    alu0_skid_q[0]  <= alu0_skid_q[2];
-                    alu0_skid_cnt_q <= 2'd1;
-                end
-                4'b0001: begin
-                    alu0_skid_q[0]  <= ex1_o_ex1_wb0;
-                    alu0_skid_cnt_q <= 2'd1;
-                end
-                default: begin
-                    alu0_skid_cnt_q <= 2'd0;
-                end
-            endcase
-
-            // ALU1 skid update (depth 3 compacting FIFO)
-            case ({alu1_e0_keep, alu1_e1_keep, alu1_e2_keep, alu1_push_new})
-                4'b1110, 4'b1111: begin
-                    alu1_skid_cnt_q <= 2'd3;
-                end
-                4'b1101: begin
-                    alu1_skid_q[2]  <= ex1_o_ex1_wb1;
-                    alu1_skid_cnt_q <= 2'd3;
-                end
-                4'b1100: begin
-                    alu1_skid_cnt_q <= 2'd2;
-                end
-                4'b1011: begin
-                    alu1_skid_q[1]  <= alu1_skid_q[2];
-                    alu1_skid_q[2]  <= ex1_o_ex1_wb1;
-                    alu1_skid_cnt_q <= 2'd3;
-                end
-                4'b1010: begin
-                    alu1_skid_q[1]  <= alu1_skid_q[2];
-                    alu1_skid_cnt_q <= 2'd2;
-                end
-                4'b1001: begin
-                    alu1_skid_q[1]  <= ex1_o_ex1_wb1;
-                    alu1_skid_cnt_q <= 2'd2;
-                end
-                4'b1000: begin
-                    alu1_skid_cnt_q <= 2'd1;
-                end
-                4'b0111: begin
-                    alu1_skid_q[0]  <= alu1_skid_q[1];
-                    alu1_skid_q[1]  <= alu1_skid_q[2];
-                    alu1_skid_q[2]  <= ex1_o_ex1_wb1;
-                    alu1_skid_cnt_q <= 2'd3;
-                end
-                4'b0110: begin
-                    alu1_skid_q[0]  <= alu1_skid_q[1];
-                    alu1_skid_q[1]  <= alu1_skid_q[2];
-                    alu1_skid_cnt_q <= 2'd2;
-                end
-                4'b0101: begin
-                    alu1_skid_q[0]  <= alu1_skid_q[1];
-                    alu1_skid_q[1]  <= ex1_o_ex1_wb1;
-                    alu1_skid_cnt_q <= 2'd2;
-                end
-                4'b0100: begin
-                    alu1_skid_q[0]  <= alu1_skid_q[1];
-                    alu1_skid_cnt_q <= 2'd1;
-                end
-                4'b0011: begin
-                    alu1_skid_q[0]  <= alu1_skid_q[2];
-                    alu1_skid_q[1]  <= ex1_o_ex1_wb1;
-                    alu1_skid_cnt_q <= 2'd2;
-                end
-                4'b0010: begin
-                    alu1_skid_q[0]  <= alu1_skid_q[2];
-                    alu1_skid_cnt_q <= 2'd1;
-                end
-                4'b0001: begin
-                    alu1_skid_q[0]  <= ex1_o_ex1_wb1;
-                    alu1_skid_cnt_q <= 2'd1;
-                end
-                default: begin
-                    alu1_skid_cnt_q <= 2'd0;
-                end
-            endcase
-
-            // BRU skid update (depth 3 compacting FIFO)
-            case ({bru_e0_keep, bru_e1_keep, bru_e2_keep, bru_push_new})
-                4'b1110, 4'b1111: begin
-                    bru_skid_cnt_q <= 2'd3;
-                end
-                4'b1101: begin
-                    bru_skid_q[2]  <= ex1_o_bru_wb;
-                    bru_skid_cnt_q <= 2'd3;
-                end
-                4'b1100: begin
-                    bru_skid_cnt_q <= 2'd2;
-                end
-                4'b1011: begin
-                    bru_skid_q[1]  <= bru_skid_q[2];
-                    bru_skid_q[2]  <= ex1_o_bru_wb;
-                    bru_skid_cnt_q <= 2'd3;
-                end
-                4'b1010: begin
-                    bru_skid_q[1]  <= bru_skid_q[2];
-                    bru_skid_cnt_q <= 2'd2;
-                end
-                4'b1001: begin
-                    bru_skid_q[1]  <= ex1_o_bru_wb;
-                    bru_skid_cnt_q <= 2'd2;
-                end
-                4'b1000: begin
-                    bru_skid_cnt_q <= 2'd1;
-                end
-                4'b0111: begin
-                    bru_skid_q[0]  <= bru_skid_q[1];
-                    bru_skid_q[1]  <= bru_skid_q[2];
-                    bru_skid_q[2]  <= ex1_o_bru_wb;
-                    bru_skid_cnt_q <= 2'd3;
-                end
-                4'b0110: begin
-                    bru_skid_q[0]  <= bru_skid_q[1];
-                    bru_skid_q[1]  <= bru_skid_q[2];
-                    bru_skid_cnt_q <= 2'd2;
-                end
-                4'b0101: begin
-                    bru_skid_q[0]  <= bru_skid_q[1];
-                    bru_skid_q[1]  <= ex1_o_bru_wb;
-                    bru_skid_cnt_q <= 2'd2;
-                end
-                4'b0100: begin
-                    bru_skid_q[0]  <= bru_skid_q[1];
-                    bru_skid_cnt_q <= 2'd1;
-                end
-                4'b0011: begin
-                    bru_skid_q[0]  <= bru_skid_q[2];
-                    bru_skid_q[1]  <= ex1_o_bru_wb;
-                    bru_skid_cnt_q <= 2'd2;
-                end
-                4'b0010: begin
-                    bru_skid_q[0]  <= bru_skid_q[2];
-                    bru_skid_cnt_q <= 2'd1;
-                end
-                4'b0001: begin
-                    bru_skid_q[0]  <= ex1_o_bru_wb;
-                    bru_skid_cnt_q <= 2'd1;
-                end
-                default: begin
-                    bru_skid_cnt_q <= 2'd0;
-                end
-            endcase
+            // BRU skid update (depth 2 compacting FIFO)
+            if (bru_e0_keep && bru_e1_keep) begin
+                bru_skid_cnt_q <= 2'd2;
+            end
+            else if (bru_e0_keep && bru_push_new) begin
+                bru_skid_q[1]  <= bru_in_entry;
+                bru_skid_cnt_q <= 2'd2;
+            end
+            else if (bru_e0_keep) begin
+                bru_skid_cnt_q <= 2'd1;
+            end
+            else if (bru_e1_keep && bru_push_new) begin
+                bru_skid_q[0]  <= bru_skid_q[1];
+                bru_skid_q[1]  <= bru_in_entry;
+                bru_skid_cnt_q <= 2'd2;
+            end
+            else if (bru_e1_keep) begin
+                bru_skid_q[0]  <= bru_skid_q[1];
+                bru_skid_cnt_q <= 2'd1;
+            end
+            else if (bru_push_new) begin
+                bru_skid_q[0]  <= bru_in_entry;
+                bru_skid_cnt_q <= 2'd1;
+            end
+            else begin
+                bru_skid_cnt_q <= 2'd0;
+            end
 
             // Late-ALU skid update
-            if (late_e0_keep && late_e1_keep) begin
-                late_skid_cnt_q <= 2'd2;
-            end
-            else if (late_e0_keep && late_push_new) begin
-                late_skid_q[1]  <= late_alu_o_wb;
-                late_skid_cnt_q <= 2'd2;
-            end
-            else if (late_e0_keep) begin
-                late_skid_cnt_q <= 2'd1;
-            end
-            else if (late_e1_keep && late_push_new) begin
-                late_skid_q[0]  <= late_skid_q[1];
-                late_skid_q[1]  <= late_alu_o_wb;
-                late_skid_cnt_q <= 2'd2;
-            end
-            else if (late_e1_keep) begin
-                late_skid_q[0]  <= late_skid_q[1];
-                late_skid_cnt_q <= 2'd1;
-            end
-            else if (late_push_new) begin
-                late_skid_q[0]  <= late_alu_o_wb;
-                late_skid_cnt_q <= 2'd1;
+            if (P_ENABLE_LATE_ALU) begin
+                if (late_e0_keep && late_e1_keep) begin
+                    late_skid_cnt_q <= 2'd2;
+                end
+                else if (late_e0_keep && late_push_new) begin
+                    late_skid_q[1]  <= late_alu_o_wb;
+                    late_skid_cnt_q <= 2'd2;
+                end
+                else if (late_e0_keep) begin
+                    late_skid_cnt_q <= 2'd1;
+                end
+                else if (late_e1_keep && late_push_new) begin
+                    late_skid_q[0]  <= late_skid_q[1];
+                    late_skid_q[1]  <= late_alu_o_wb;
+                    late_skid_cnt_q <= 2'd2;
+                end
+                else if (late_e1_keep) begin
+                    late_skid_q[0]  <= late_skid_q[1];
+                    late_skid_cnt_q <= 2'd1;
+                end
+                else if (late_push_new) begin
+                    late_skid_q[0]  <= late_alu_o_wb;
+                    late_skid_cnt_q <= 2'd1;
+                end
+                else begin
+                    late_skid_cnt_q <= 2'd0;
+                end
             end
             else begin
                 late_skid_cnt_q <= 2'd0;
@@ -3639,131 +3991,272 @@ module p8_core_top #(
         end
     end
 
-    // ALU0 / ALU1 WB ports (skid head has priority over fresh EX1 WB)
-    assign wb_i_wb_alu0_valid     = (alu0_skid_cnt_q != 2'd0) ? 1'b1                   : ex1_o_ex1_wb0.valid;
-    assign wb_i_wb_alu0_tag       = (alu0_skid_cnt_q != 2'd0) ? alu0_skid_q[0].tag     : ex1_o_ex1_wb0.tag;
-    assign wb_i_wb_alu0_rd        = (alu0_skid_cnt_q != 2'd0) ? alu0_skid_q[0].rd      : ex1_o_ex1_wb0.rd;
-    assign wb_i_wb_alu0_rd_we     = (alu0_skid_cnt_q != 2'd0) ? alu0_skid_q[0].rd_we   : ex1_o_ex1_wb0.rd_we;
-    assign wb_i_wb_alu0_data      = (alu0_skid_cnt_q != 2'd0) ? alu0_skid_q[0].data    : ex1_o_ex1_wb0.data;
-    assign wb_i_wb_alu0_exc_valid = (alu0_skid_cnt_q != 2'd0) ? alu0_skid_q[0].exc_valid : ex1_o_ex1_wb0.exc_valid;
-    assign wb_i_wb_alu0_exc_cause = (alu0_skid_cnt_q != 2'd0) ? alu0_skid_q[0].exc_cause : ex1_o_ex1_wb0.exc_cause;
-    assign wb_i_wb_alu0_tval      = (alu0_skid_cnt_q != 2'd0) ? alu0_skid_q[0].tval    : ex1_o_ex1_wb0.tval;
+    // ALU0 / ALU1 WB ports (direct from EX1, or accepting steered slow_arb when idle and P_ENABLE_SLOW_WB==0)
+    assign wb_i_wb_alu0_valid     = ex1_o_ex1_wb0.valid || ((!P_ENABLE_SLOW_WB) && slow_steer_alu0 && slow_arb_valid);
+    assign wb_i_wb_alu0_tag       = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.tag       : slow_arb_tag;
+    assign wb_i_wb_alu0_rd        = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.rd        : slow_arb_rd;
+    assign wb_i_wb_alu0_rd_we     = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.rd_we     : slow_arb_rd_we;
+    assign wb_i_wb_alu0_data      = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.data      : slow_arb_data;
+    assign wb_i_wb_alu0_exc_valid = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.exc_valid : slow_arb_exc_valid;
+    assign wb_i_wb_alu0_exc_cause = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.exc_cause : slow_arb_exc_cause;
+    assign wb_i_wb_alu0_tval      = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.tval      : slow_arb_tval;
 
-    assign wb_i_wb_alu1_valid     = (alu1_skid_cnt_q != 2'd0) ? 1'b1                   : ex1_o_ex1_wb1.valid;
-    assign wb_i_wb_alu1_tag       = (alu1_skid_cnt_q != 2'd0) ? alu1_skid_q[0].tag     : ex1_o_ex1_wb1.tag;
-    assign wb_i_wb_alu1_rd        = (alu1_skid_cnt_q != 2'd0) ? alu1_skid_q[0].rd      : ex1_o_ex1_wb1.rd;
-    assign wb_i_wb_alu1_rd_we     = (alu1_skid_cnt_q != 2'd0) ? alu1_skid_q[0].rd_we   : ex1_o_ex1_wb1.rd_we;
-    assign wb_i_wb_alu1_data      = (alu1_skid_cnt_q != 2'd0) ? alu1_skid_q[0].data    : ex1_o_ex1_wb1.data;
-    assign wb_i_wb_alu1_exc_valid = (alu1_skid_cnt_q != 2'd0) ? alu1_skid_q[0].exc_valid : ex1_o_ex1_wb1.exc_valid;
-    assign wb_i_wb_alu1_exc_cause = (alu1_skid_cnt_q != 2'd0) ? alu1_skid_q[0].exc_cause : ex1_o_ex1_wb1.exc_cause;
-    assign wb_i_wb_alu1_tval      = (alu1_skid_cnt_q != 2'd0) ? alu1_skid_q[0].tval    : ex1_o_ex1_wb1.tval;
+    assign wb_i_wb_alu1_valid     = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid || ((!P_ENABLE_SLOW_WB) && slow_steer_alu1 && slow_arb_valid)) : 1'b0;
+    assign wb_i_wb_alu1_tag       = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.tag       : slow_arb_tag)       : {p_tag_w{1'b0}};
+    assign wb_i_wb_alu1_rd        = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.rd        : slow_arb_rd)        : 5'd0;
+    assign wb_i_wb_alu1_rd_we     = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.rd_we     : slow_arb_rd_we)     : 1'b0;
+    assign wb_i_wb_alu1_data      = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.data      : slow_arb_data)      : {P_XLEN{1'b0}};
+    assign wb_i_wb_alu1_exc_valid = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.exc_valid : slow_arb_exc_valid) : 1'b0;
+    assign wb_i_wb_alu1_exc_cause = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.exc_cause : slow_arb_exc_cause) : 4'd0;
+    assign wb_i_wb_alu1_tval      = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.tval      : slow_arb_tval)      : {P_XLEN{1'b0}};
 
     // MEM0 / MEM1 WB ports (with AGU misaligned exception injection when MEM2 port idle)
-    assign wb_i_wb_mem0_valid     = mem_o_wb0_valid || ex1_o_agu0_exc_valid;
-    assign wb_i_wb_mem0_tag       = mem_o_wb0_valid ? mem_o_wb0_tag       : ex1_o_agu0_tag;
-    assign wb_i_wb_mem0_rd        = mem_o_wb0_valid ? mem_o_wb0_rd        : 5'd0;
-    assign wb_i_wb_mem0_rd_we     = mem_o_wb0_valid ? mem_o_wb0_rd_we     : 1'b0;
-    assign wb_i_wb_mem0_data      = mem_o_wb0_valid ? mem_o_wb0_data      : {P_XLEN{1'b0}};
-    assign wb_i_wb_mem0_exc_valid = mem_o_wb0_valid ? mem_o_wb0_exc_valid : ex1_o_agu0_exc_valid;
-    assign wb_i_wb_mem0_exc_cause = mem_o_wb0_valid ? mem_o_wb0_exc_cause : ex1_o_agu0_exc_cause;
-    assign wb_i_wb_mem0_tval      = mem_o_wb0_valid ? mem_o_wb0_tval      : ex1_o_agu0_va;
+    logic [p_tag_w-1:0] mem0_raw_tag;
+    logic [4:0]         mem0_raw_rd;
+    logic               mem0_raw_rd_we;
+    logic [P_XLEN-1:0]  mem0_raw_data;
+    logic               mem0_raw_exc_valid;
+    logic [3:0]         mem0_raw_exc_cause;
+    logic [P_XLEN-1:0]  mem0_raw_tval;
 
-    assign wb_i_wb_mem1_valid     = mem_o_wb1_valid || ex1_o_agu1_exc_valid;
-    assign wb_i_wb_mem1_tag       = mem_o_wb1_valid ? mem_o_wb1_tag       : ex1_o_agu1_tag;
-    assign wb_i_wb_mem1_rd        = mem_o_wb1_valid ? mem_o_wb1_rd        : 5'd0;
-    assign wb_i_wb_mem1_rd_we     = mem_o_wb1_valid ? mem_o_wb1_rd_we     : 1'b0;
-    assign wb_i_wb_mem1_data      = mem_o_wb1_valid ? mem_o_wb1_data      : {P_XLEN{1'b0}};
-    assign wb_i_wb_mem1_exc_valid = mem_o_wb1_valid ? mem_o_wb1_exc_valid : ex1_o_agu1_exc_valid;
-    assign wb_i_wb_mem1_exc_cause = mem_o_wb1_valid ? mem_o_wb1_exc_cause : ex1_o_agu1_exc_cause;
-    assign wb_i_wb_mem1_tval      = mem_o_wb1_valid ? mem_o_wb1_tval      : ex1_o_agu1_va;
+    assign mem0_raw_valid     = mem_o_wb0_valid || ex1_o_agu0_exc_valid;
+    assign mem0_raw_tag       = mem_o_wb0_valid ? mem_o_wb0_tag       : ex1_o_agu0_tag;
+    assign mem0_raw_rd        = mem_o_wb0_valid ? mem_o_wb0_rd        : 5'd0;
+    assign mem0_raw_rd_we     = mem_o_wb0_valid ? mem_o_wb0_rd_we     : 1'b0;
+    assign mem0_raw_data      = mem_o_wb0_valid ? mem_o_wb0_data      : {P_XLEN{1'b0}};
+    assign mem0_raw_exc_valid = mem_o_wb0_valid ? mem_o_wb0_exc_valid : ex1_o_agu0_exc_valid;
+    assign mem0_raw_exc_cause = mem_o_wb0_valid ? mem_o_wb0_exc_cause : ex1_o_agu0_exc_cause;
+    assign mem0_raw_tval      = mem_o_wb0_valid ? mem_o_wb0_tval      : ex1_o_agu0_va;
 
-    // Slow WB port arbiter: Async MEM (MSHR/MMIO) > CSR/SYS > MUL/DIV
+    assign wb_i_wb_mem1_valid     = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid || ex1_o_agu1_exc_valid)                     : 1'b0;
+    assign wb_i_wb_mem1_tag       = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid ? mem_o_wb1_tag       : ex1_o_agu1_tag)      : {p_tag_w{1'b0}};
+    assign wb_i_wb_mem1_rd        = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid ? mem_o_wb1_rd        : 5'd0)                : 5'd0;
+    assign wb_i_wb_mem1_rd_we     = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid ? mem_o_wb1_rd_we     : 1'b0)                : 1'b0;
+    assign wb_i_wb_mem1_data      = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid ? mem_o_wb1_data      : {P_XLEN{1'b0}})      : {P_XLEN{1'b0}};
+    assign wb_i_wb_mem1_exc_valid = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid ? mem_o_wb1_exc_valid : ex1_o_agu1_exc_valid): 1'b0;
+    assign wb_i_wb_mem1_exc_cause = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid ? mem_o_wb1_exc_cause : ex1_o_agu1_exc_cause): 4'd0;
+    assign wb_i_wb_mem1_tval      = (P_NUM_MEM >= 2) ? (mem_o_wb1_valid ? mem_o_wb1_tval      : ex1_o_agu1_va)       : {P_XLEN{1'b0}};
+
+    // 8-entry Async WB Ring Skid Buffer (used only when P_ENABLE_SLOW_WB==0 to share WB1 with MEM0)
+    generate
+        if (P_ENABLE_SLOW_WB) begin : g_async_direct
+            assign async_fifo_nonempty = 1'b0;
+            assign async_eff_valid     = mem_o_async_wb_valid;
+            assign async_eff_tag       = mem_o_async_wb_tag;
+            assign async_eff_rd        = mem_o_async_wb_rd;
+            assign async_eff_rd_we     = mem_o_async_wb_rd_we;
+            assign async_eff_data      = mem_o_async_wb_data;
+            assign async_eff_exc_valid = mem_o_async_wb_exc_valid;
+            assign async_eff_exc_cause = mem_o_async_wb_exc_cause;
+            assign slow_arb_ready      = wb_o_wb_slow_ready;
+        end
+        else begin : g_async_skid
+            localparam int p_af_pay_w = 5 + 1 + P_XLEN + 1 + 4;
+            logic [p_af_pay_w-1:0] af_ram [0:3];
+            logic [3:0]            af_valid_q;
+            logic [p_tag_w-1:0]    af_tag_q [0:3];
+            logic [1:0]            af_head_q;
+            logic [1:0]            af_tail_q;
+            logic [2:0]            af_cnt_q;
+            logic                  af_head_live;
+            logic                  af_pop;
+            logic                  af_push;
+            logic                  af_in_killed;
+            logic [p_af_pay_w-1:0] af_rd_pay;
+            logic                  unused_wb_slow_rdy;
+
+            assign unused_wb_slow_rdy  = wb_o_wb_slow_ready;
+            assign slow_arb_ready      = slow_steer_alu1 || slow_steer_mem0 || slow_steer_alu0;
+            assign async_fifo_nonempty = (af_cnt_q != 3'd0);
+            assign af_head_live        = async_fifo_nonempty && af_valid_q[af_head_q]
+                                      && !(partial_rollback_fire && sb_i_kill_tag_mask[af_tag_q[af_head_q]]);
+            assign af_in_killed        = partial_rollback_fire && sb_i_kill_tag_mask[mem_o_async_wb_tag];
+            assign af_rd_pay           = af_ram[af_head_q];
+
+            assign async_eff_valid     = async_fifo_nonempty ? af_head_live
+                                                             : (mem_o_async_wb_valid && (!af_in_killed));
+            assign async_eff_tag       = async_fifo_nonempty ? af_tag_q[af_head_q]                 : mem_o_async_wb_tag;
+            assign async_eff_rd        = async_fifo_nonempty ? af_rd_pay[p_af_pay_w-1 -: 5]        : mem_o_async_wb_rd;
+            assign async_eff_rd_we     = async_fifo_nonempty ? af_rd_pay[P_XLEN+5]                 : mem_o_async_wb_rd_we;
+            assign async_eff_data      = async_fifo_nonempty ? af_rd_pay[P_XLEN+4 : 5]             : mem_o_async_wb_data;
+            assign async_eff_exc_valid = async_fifo_nonempty ? af_rd_pay[4]                        : mem_o_async_wb_exc_valid;
+            assign async_eff_exc_cause = async_fifo_nonempty ? af_rd_pay[3:0]                      : mem_o_async_wb_exc_cause;
+
+            assign af_pop  = async_fifo_nonempty && ((!af_head_live) || slow_arb_ready);
+            assign af_push = mem_o_async_wb_valid && (!af_in_killed)
+                          && (async_fifo_nonempty || (!slow_arb_ready));
+
+            always_ff @(posedge clk) begin
+                if (af_push) begin
+                    af_ram[af_tail_q]   <= {mem_o_async_wb_rd, mem_o_async_wb_rd_we, mem_o_async_wb_data,
+                                            mem_o_async_wb_exc_valid, mem_o_async_wb_exc_cause};
+                    af_tag_q[af_tail_q] <= mem_o_async_wb_tag;
+                end
+            end
+
+            always_ff @(posedge clk or negedge rst_n) begin
+                if (!rst_n) begin
+                    af_head_q  <= 2'd0;
+                    af_tail_q  <= 2'd0;
+                    af_cnt_q   <= 3'd0;
+                    af_valid_q <= 4'd0;
+                end
+                else if (global_flush) begin
+                    af_head_q  <= 2'd0;
+                    af_tail_q  <= 2'd0;
+                    af_cnt_q   <= 3'd0;
+                    af_valid_q <= 4'd0;
+                end
+                else begin
+                    if (partial_rollback_fire) begin
+                        for (int k = 0; k < 4; k = k + 1) begin
+                            if (af_valid_q[k] && sb_i_kill_tag_mask[af_tag_q[k]]) begin
+                                af_valid_q[k] <= 1'b0;
+                            end
+                        end
+                    end
+                    if (af_pop) begin
+                        af_valid_q[af_head_q] <= 1'b0;
+                        af_head_q             <= af_head_q + 2'd1;
+                    end
+                    if (af_push) begin
+                        af_valid_q[af_tail_q] <= 1'b1;
+                        af_tail_q             <= af_tail_q + 2'd1;
+                    end
+                    af_cnt_q <= af_cnt_q + (af_push ? 3'd1 : 3'd0) - (af_pop ? 3'd1 : 3'd0);
+                end
+            end
+        end
+    endgenerate
+
+    // Slow WB port arbiter: Async MEM (MSHR/MMIO) > Late > BRU > CSR/SYS > MUL/DIV > AMO
     always_comb begin
-        wb_i_wb_slow_valid     = 1'b0;
-        wb_i_wb_slow_tag       = {p_tag_w{1'b0}};
-        wb_i_wb_slow_rd        = 5'd0;
-        wb_i_wb_slow_rd_we     = 1'b0;
-        wb_i_wb_slow_data      = {P_XLEN{1'b0}};
-        wb_i_wb_slow_exc_valid = 1'b0;
-        wb_i_wb_slow_exc_cause = 4'd0;
-        wb_i_wb_slow_tval      = {P_XLEN{1'b0}};
+        slow_arb_valid     = 1'b0;
+        slow_arb_tag       = {p_tag_w{1'b0}};
+        slow_arb_rd        = 5'd0;
+        slow_arb_rd_we     = 1'b0;
+        slow_arb_data      = {P_XLEN{1'b0}};
+        slow_arb_exc_valid = 1'b0;
+        slow_arb_exc_cause = 4'd0;
+        slow_arb_tval      = {P_XLEN{1'b0}};
 
-        if (mem_o_async_wb_valid) begin
-            wb_i_wb_slow_valid     = 1'b1;
-            wb_i_wb_slow_tag       = mem_o_async_wb_tag;
-            wb_i_wb_slow_rd        = mem_o_async_wb_rd;
-            wb_i_wb_slow_rd_we     = mem_o_async_wb_rd_we;
-            wb_i_wb_slow_data      = mem_o_async_wb_data;
-            wb_i_wb_slow_exc_valid = mem_o_async_wb_exc_valid;
-            wb_i_wb_slow_exc_cause = mem_o_async_wb_exc_cause;
-            wb_i_wb_slow_tval      = {P_XLEN{1'b0}};
+        if (async_eff_valid) begin
+            slow_arb_valid     = 1'b1;
+            slow_arb_tag       = async_eff_tag;
+            slow_arb_rd        = async_eff_rd;
+            slow_arb_rd_we     = async_eff_rd_we;
+            slow_arb_data      = async_eff_data;
+            slow_arb_exc_valid = async_eff_exc_valid;
+            slow_arb_exc_cause = async_eff_exc_cause;
+            slow_arb_tval      = {P_XLEN{1'b0}};
         end
         else if (late_wb_req_valid) begin
-            wb_i_wb_slow_valid     = 1'b1;
-            wb_i_wb_slow_tag       = late_wb_req_pkt.tag;
-            wb_i_wb_slow_rd        = late_wb_req_pkt.rd;
-            wb_i_wb_slow_rd_we     = late_wb_req_pkt.rd_we;
-            wb_i_wb_slow_data      = late_wb_req_pkt.data;
-            wb_i_wb_slow_exc_valid = late_wb_req_pkt.exc_valid;
-            wb_i_wb_slow_exc_cause = late_wb_req_pkt.exc_cause;
-            wb_i_wb_slow_tval      = late_wb_req_pkt.tval;
+            slow_arb_valid     = 1'b1;
+            slow_arb_tag       = late_wb_req_pkt.tag;
+            slow_arb_rd        = late_wb_req_pkt.rd;
+            slow_arb_rd_we     = late_wb_req_pkt.rd_we;
+            slow_arb_data      = late_wb_req_pkt.data;
+            slow_arb_exc_valid = late_wb_req_pkt.exc_valid;
+            slow_arb_exc_cause = late_wb_req_pkt.exc_cause;
+            slow_arb_tval      = late_wb_req_pkt.tval;
         end
         else if (bru_wb_req_valid) begin
-            wb_i_wb_slow_valid     = 1'b1;
-            wb_i_wb_slow_tag       = bru_wb_req_pkt.tag;
-            wb_i_wb_slow_rd        = bru_wb_req_pkt.rd;
-            wb_i_wb_slow_rd_we     = bru_wb_req_pkt.rd_we;
-            wb_i_wb_slow_data      = bru_wb_req_pkt.data;
-            wb_i_wb_slow_exc_valid = bru_wb_req_pkt.exc_valid;
-            wb_i_wb_slow_exc_cause = bru_wb_req_pkt.exc_cause;
-            wb_i_wb_slow_tval      = bru_wb_req_pkt.tval;
+            slow_arb_valid     = 1'b1;
+            slow_arb_tag       = bru_wb_req_pkt.tag;
+            slow_arb_rd        = bru_wb_req_pkt.rd;
+            slow_arb_rd_we     = 1'b1;
+            slow_arb_data      = bru_wb_req_pkt.data;
+            slow_arb_exc_valid = 1'b0;
+            slow_arb_exc_cause = 4'd0;
+            slow_arb_tval      = {P_XLEN{1'b0}};
         end
         else if (csrsys_o_wb.valid) begin
-            wb_i_wb_slow_valid     = 1'b1;
-            wb_i_wb_slow_tag       = csrsys_o_wb.tag;
-            wb_i_wb_slow_rd        = csrsys_o_wb.rd;
-            wb_i_wb_slow_rd_we     = csrsys_o_wb.rd_we;
-            wb_i_wb_slow_data      = csrsys_o_wb.data;
-            wb_i_wb_slow_exc_valid = csrsys_o_wb.exc_valid;
-            wb_i_wb_slow_exc_cause = csrsys_o_wb.exc_cause;
-            wb_i_wb_slow_tval      = csrsys_o_wb.tval;
+            slow_arb_valid     = 1'b1;
+            slow_arb_tag       = csrsys_o_wb.tag;
+            slow_arb_rd        = csrsys_o_wb.rd;
+            slow_arb_rd_we     = csrsys_o_wb.rd_we;
+            slow_arb_data      = csrsys_o_wb.data;
+            slow_arb_exc_valid = csrsys_o_wb.exc_valid;
+            slow_arb_exc_cause = csrsys_o_wb.exc_cause;
+            slow_arb_tval      = csrsys_o_wb.tval;
         end
         else if (muldiv_o_wb_pkt.valid) begin
-            wb_i_wb_slow_valid     = 1'b1;
-            wb_i_wb_slow_tag       = muldiv_o_wb_pkt.tag;
-            wb_i_wb_slow_rd        = muldiv_o_wb_pkt.rd;
-            wb_i_wb_slow_rd_we     = muldiv_o_wb_pkt.rd_we;
-            wb_i_wb_slow_data      = muldiv_o_wb_pkt.data;
-            wb_i_wb_slow_exc_valid = muldiv_o_wb_pkt.exc_valid;
-            wb_i_wb_slow_exc_cause = muldiv_o_wb_pkt.exc_cause;
-            wb_i_wb_slow_tval      = muldiv_o_wb_pkt.tval;
+            slow_arb_valid     = 1'b1;
+            slow_arb_tag       = muldiv_o_wb_pkt.tag;
+            slow_arb_rd        = muldiv_o_wb_pkt.rd;
+            slow_arb_rd_we     = muldiv_o_wb_pkt.rd_we;
+            slow_arb_data      = muldiv_o_wb_pkt.data;
+            slow_arb_exc_valid = muldiv_o_wb_pkt.exc_valid;
+            slow_arb_exc_cause = muldiv_o_wb_pkt.exc_cause;
+            slow_arb_tval      = muldiv_o_wb_pkt.tval;
         end
         else if (amo_fault_wb_valid) begin
-            wb_i_wb_slow_valid     = 1'b1;
-            wb_i_wb_slow_tag       = amo_ctrl_tag_q;
-            wb_i_wb_slow_rd        = 5'd0;
-            wb_i_wb_slow_rd_we     = 1'b0;
-            wb_i_wb_slow_data      = {P_XLEN{1'b0}};
-            wb_i_wb_slow_exc_valid = 1'b1;
-            wb_i_wb_slow_exc_cause = amo_ctrl_fault_cause_q;
-            wb_i_wb_slow_tval      = amo_ctrl_va_q;
+            slow_arb_valid     = 1'b1;
+            slow_arb_tag       = amo_ctrl_tag_q;
+            slow_arb_rd        = 5'd0;
+            slow_arb_rd_we     = 1'b0;
+            slow_arb_data      = {P_XLEN{1'b0}};
+            slow_arb_exc_valid = 1'b1;
+            slow_arb_exc_cause = amo_ctrl_fault_cause_q;
+            slow_arb_tval      = amo_ctrl_va_q;
         end
         else if (amo_o_wb_pkt.valid) begin
-            wb_i_wb_slow_valid     = 1'b1;
-            wb_i_wb_slow_tag       = amo_o_wb_pkt.tag;
-            wb_i_wb_slow_rd        = amo_o_wb_pkt.rd;
-            wb_i_wb_slow_rd_we     = amo_o_wb_pkt.rd_we;
-            wb_i_wb_slow_data      = amo_o_wb_pkt.data;
-            wb_i_wb_slow_exc_valid = amo_o_wb_pkt.exc_valid;
-            wb_i_wb_slow_exc_cause = amo_o_wb_pkt.exc_cause;
-            wb_i_wb_slow_tval      = amo_o_wb_pkt.tval;
+            slow_arb_valid     = 1'b1;
+            slow_arb_tag       = amo_o_wb_pkt.tag;
+            slow_arb_rd        = amo_o_wb_pkt.rd;
+            slow_arb_rd_we     = amo_o_wb_pkt.rd_we;
+            slow_arb_data      = amo_o_wb_pkt.data;
+            slow_arb_exc_valid = amo_o_wb_pkt.exc_valid;
+            slow_arb_exc_cause = amo_o_wb_pkt.exc_cause;
+            slow_arb_tval      = amo_o_wb_pkt.tval;
         end
     end
 
-    assign csrsys_i_wb_ready  = wb_o_wb_slow_ready && (!mem_o_async_wb_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid);
-    assign muldiv_i_wb_ready  = wb_o_wb_slow_ready && (!mem_o_async_wb_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid) && (!csrsys_o_wb.valid);
-    assign amo_fault_wb_ready = wb_o_wb_slow_ready && (!mem_o_async_wb_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid) && (!csrsys_o_wb.valid) && (!muldiv_o_wb_pkt.valid);
-    assign amo_i_wb_ready     = wb_o_wb_slow_ready && (!mem_o_async_wb_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid) && (!csrsys_o_wb.valid) && (!muldiv_o_wb_pkt.valid) && (!amo_fault_wb_valid);
+    generate
+        if (P_ENABLE_SLOW_WB) begin : g_wb_port_sep
+            assign wb_i_wb_mem0_valid     = mem0_raw_valid;
+            assign wb_i_wb_mem0_tag       = mem0_raw_tag;
+            assign wb_i_wb_mem0_rd        = mem0_raw_rd;
+            assign wb_i_wb_mem0_rd_we     = mem0_raw_rd_we;
+            assign wb_i_wb_mem0_data      = mem0_raw_data;
+            assign wb_i_wb_mem0_exc_valid = mem0_raw_exc_valid;
+            assign wb_i_wb_mem0_exc_cause = mem0_raw_exc_cause;
+            assign wb_i_wb_mem0_tval      = mem0_raw_tval;
+
+            assign wb_i_wb_slow_valid     = slow_arb_valid;
+            assign wb_i_wb_slow_tag       = slow_arb_tag;
+            assign wb_i_wb_slow_rd        = slow_arb_rd;
+            assign wb_i_wb_slow_rd_we     = slow_arb_rd_we;
+            assign wb_i_wb_slow_data      = slow_arb_data;
+            assign wb_i_wb_slow_exc_valid = slow_arb_exc_valid;
+            assign wb_i_wb_slow_exc_cause = slow_arb_exc_cause;
+            assign wb_i_wb_slow_tval      = slow_arb_tval;
+        end
+        else begin : g_wb_port_merged
+            assign wb_i_wb_mem0_valid     = mem0_raw_valid || (slow_steer_mem0 && slow_arb_valid);
+            assign wb_i_wb_mem0_tag       = mem0_raw_valid ? mem0_raw_tag       : slow_arb_tag;
+            assign wb_i_wb_mem0_rd        = mem0_raw_valid ? mem0_raw_rd        : slow_arb_rd;
+            assign wb_i_wb_mem0_rd_we     = mem0_raw_valid ? mem0_raw_rd_we     : slow_arb_rd_we;
+            assign wb_i_wb_mem0_data      = mem0_raw_valid ? mem0_raw_data      : slow_arb_data;
+            assign wb_i_wb_mem0_exc_valid = mem0_raw_valid ? mem0_raw_exc_valid : slow_arb_exc_valid;
+            assign wb_i_wb_mem0_exc_cause = mem0_raw_valid ? mem0_raw_exc_cause : slow_arb_exc_cause;
+            assign wb_i_wb_mem0_tval      = mem0_raw_valid ? mem0_raw_tval      : slow_arb_tval;
+
+            assign wb_i_wb_slow_valid     = 1'b0;
+            assign wb_i_wb_slow_tag       = {p_tag_w{1'b0}};
+            assign wb_i_wb_slow_rd        = 5'd0;
+            assign wb_i_wb_slow_rd_we     = 1'b0;
+            assign wb_i_wb_slow_data      = {P_XLEN{1'b0}};
+            assign wb_i_wb_slow_exc_valid = 1'b0;
+            assign wb_i_wb_slow_exc_cause = 4'd0;
+            assign wb_i_wb_slow_tval      = {P_XLEN{1'b0}};
+        end
+    endgenerate
+
+    assign csrsys_i_wb_ready  = slow_arb_ready && (!async_eff_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid);
+    assign muldiv_i_wb_ready  = slow_arb_ready && (!async_eff_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid) && (!csrsys_o_wb.valid);
+    assign amo_fault_wb_ready = slow_arb_ready && (!async_eff_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid) && (!csrsys_o_wb.valid) && (!muldiv_o_wb_pkt.valid);
+    assign amo_i_wb_ready     = slow_arb_ready && (!async_eff_valid) && (!late_wb_req_valid) && (!bru_wb_req_valid) && (!csrsys_o_wb.valid) && (!muldiv_o_wb_pkt.valid) && (!amo_fault_wb_valid);
 
     assign wb_i_br_mispred   = partial_rollback_fire;
     assign wb_i_br_tag       = late_br_mispred   ? late_alu_o_wb.tag :
@@ -3779,9 +4272,9 @@ module p8_core_top #(
     assign gpr_i_we1         = wb_o_gpr_we1;
     assign gpr_i_waddr1      = wb_o_gpr_waddr1;
     assign gpr_i_wdata1      = wb_o_gpr_wdata1;
-    assign gpr_i_we2         = wb_o_gpr_we2;
-    assign gpr_i_waddr2      = wb_o_gpr_waddr2;
-    assign gpr_i_wdata2      = wb_o_gpr_wdata2;
+    assign gpr_i_we2         = (P_CORE_W >= 3) ? wb_o_gpr_we2    : 1'b0;
+    assign gpr_i_waddr2      = (P_CORE_W >= 3) ? wb_o_gpr_waddr2 : 5'd0;
+    assign gpr_i_wdata2      = (P_CORE_W >= 3) ? wb_o_gpr_wdata2 : {P_XLEN{1'b0}};
 
     // ========================================================================
     // Memory Bridge Connectivity (IF + MEM1/2 <-> M0/M1 AXI4-Full)
@@ -3837,9 +4330,9 @@ module p8_core_top #(
     assign mem_i_dtlb0_fault       = brg_o_dtlb0_fault;
     assign mem_i_dtlb0_exc_cause   = brg_o_dtlb0_exc_cause;
 
-    assign brg_i_dtlb1_valid       = m1_p1_dtlb_valid_raw;
-    assign brg_i_dtlb1_va          = mem_o_dtlb1_va;
-    assign brg_i_dtlb1_is_store    = mem_o_dtlb1_is_store;
+    assign brg_i_dtlb1_valid       = (P_NUM_MEM >= 2) ? m1_p1_dtlb_valid_raw : 1'b0;
+    assign brg_i_dtlb1_va          = (P_NUM_MEM >= 2) ? mem_o_dtlb1_va       : {P_XLEN{1'b0}};
+    assign brg_i_dtlb1_is_store    = (P_NUM_MEM >= 2) ? mem_o_dtlb1_is_store : 1'b0;
     assign mem_i_dtlb1_hit         = brg_o_dtlb1_hit;
     assign mem_i_dtlb1_pa          = brg_o_dtlb1_pa;
     assign mem_i_dtlb1_fault       = brg_o_dtlb1_fault;
@@ -3891,30 +4384,47 @@ module p8_core_top #(
     assign mem_i_axi_bresp         = brg_o_st_axi_bresp;
 
     // ========================================================================
-    // Observability PC Shadow Table (aligned with registered o_retire_cnt)
+    // Observability PC Shadow Table (gated by P_ENABLE_COMMIT_PC_OBS)
     // ========================================================================
-    logic [p_tag_w-1:0] rob_head_p1;
-    logic [p_tag_w-1:0] rob_head_p2;
+    generate
+        if (P_ENABLE_COMMIT_PC_OBS) begin : g_commit_pc_obs
+            logic [P_XLEN-1:0]  commit_pc_tbl_q [0:p_rob_depth-1];
+            logic [P_XLEN-1:0]  commit_pc0_q;
+            logic [P_XLEN-1:0]  commit_pc1_q;
+            logic [P_XLEN-1:0]  commit_pc2_q;
+            logic [p_tag_w-1:0] rob_head_p1;
+            logic [p_tag_w-1:0] rob_head_p2;
 
-    assign rob_head_p1 = (wb_o_rob_head_id == p_rob_last_tag)  ? p_tag_w'(0) : (wb_o_rob_head_id + p_tag_w'(1));
-    assign rob_head_p2 = (wb_o_rob_head_id == p_rob_last2_tag) ? p_tag_w'(0) :
-                         (wb_o_rob_head_id == p_rob_last_tag)  ? p_tag_w'(1) : (wb_o_rob_head_id + p_tag_w'(2));
+            assign rob_head_p1 = (wb_o_rob_head_id == p_rob_last_tag)  ? p_tag_w'(0) : (wb_o_rob_head_id + p_tag_w'(1));
+            assign rob_head_p2 = (wb_o_rob_head_id == p_rob_last2_tag) ? p_tag_w'(0) :
+                                 (wb_o_rob_head_id == p_rob_last_tag)  ? p_tag_w'(1) : (wb_o_rob_head_id + p_tag_w'(2));
 
-    always_ff @(posedge clk) begin
-        if (disp_fire0) begin
-            commit_pc_tbl_q[wb_o_alloc0_id] <= id_dec_uop[0].pc;
-        end
-        if (disp_fire1) begin
-            commit_pc_tbl_q[wb_o_alloc1_id] <= id_dec_uop[1].pc;
-        end
-        if (disp_fire2) begin
-            commit_pc_tbl_q[wb_o_alloc2_id] <= id_dec_uop[2].pc;
-        end
+            always_ff @(posedge clk) begin
+                if (disp_fire0) begin
+                    commit_pc_tbl_q[wb_o_alloc0_id] <= id_dec_uop[0].pc;
+                end
+                if (disp_fire1) begin
+                    commit_pc_tbl_q[wb_o_alloc1_id] <= id_dec_uop[1].pc;
+                end
+                if (disp_fire2) begin
+                    commit_pc_tbl_q[wb_o_alloc2_id] <= id_dec_uop[2].pc;
+                end
 
-        commit_pc0_q <= commit_pc_tbl_q[wb_o_rob_head_id];
-        commit_pc1_q <= commit_pc_tbl_q[rob_head_p1];
-        commit_pc2_q <= commit_pc_tbl_q[rob_head_p2];
-    end
+                commit_pc0_q <= commit_pc_tbl_q[wb_o_rob_head_id];
+                commit_pc1_q <= commit_pc_tbl_q[rob_head_p1];
+                commit_pc2_q <= commit_pc_tbl_q[rob_head_p2];
+            end
+
+            assign o_commit_pc0 = commit_pc0_q;
+            assign o_commit_pc1 = commit_pc1_q;
+            assign o_commit_pc2 = commit_pc2_q;
+        end
+        else begin : g_no_commit_pc_obs
+            assign o_commit_pc0 = {P_XLEN{1'b0}};
+            assign o_commit_pc1 = {P_XLEN{1'b0}};
+            assign o_commit_pc2 = {P_XLEN{1'b0}};
+        end
+    endgenerate
 
     assign o_cycle_count     = csr_o_cycle_count;
     assign o_instret_count   = csr_o_instret_count;
@@ -3922,9 +4432,6 @@ module p8_core_top #(
     assign o_commit_valid[0] = (wb_o_retire_cnt >= 2'd1);
     assign o_commit_valid[1] = (wb_o_retire_cnt >= 2'd2);
     assign o_commit_valid[2] = (wb_o_retire_cnt == 2'd3);
-    assign o_commit_pc0      = commit_pc0_q;
-    assign o_commit_pc1      = commit_pc1_q;
-    assign o_commit_pc2      = commit_pc2_q;
 
     assign o_cur_priv               = csr_o_cur_priv;
     assign o_satp                   = csr_o_satp;
@@ -3966,6 +4473,8 @@ module p8_core_top #(
         .P_XLEN        (P_XLEN),
         .P_PA_W        (P_PA_W),
         .P_FETCH_W     (p_fetch_w),
+        .P_FETCH_LANES (P_CORE_W),
+        .P_FB_DEPTH    ((P_CORE_W >= 3) ? 16 : 8),
         .P_AXI_ID_W    (P_AXI_ID_W),
         .P_RESET_PC    (P_RESET_PC)
     ) u_if1_if2 (
@@ -4040,7 +4549,10 @@ module p8_core_top #(
     );
 
     p8_gpr_6r3w #(
-        .P_XLEN (P_XLEN)
+        .P_XLEN       (P_XLEN),
+        .P_NUM_LANES  (P_CORE_W),
+        .P_NUM_WP     (2),
+        .P_ENABLE_BYP (1'b0)
     ) u_gpr_6r3w (
         .clk      (clk),
         .rst_n    (rst_n),
@@ -4068,7 +4580,9 @@ module p8_core_top #(
     );
 
     p8_scoreboard #(
-        .P_XLEN (P_XLEN)
+        .P_XLEN             (P_XLEN),
+        .P_ENABLE_COMB_SURV (1'b0),
+        .P_NUM_LANES        (P_CORE_W)
     ) u_scoreboard (
         .clk             (clk),
         .rst_n           (rst_n),
@@ -4077,6 +4591,9 @@ module p8_core_top #(
         .i_kill_tag_mask (sb_i_kill_tag_mask),
         .i_surv_busy     (sb_i_surv_busy),
         .i_surv_tag      (sb_i_surv_tag),
+        .i_recov_valid   (1'b0),
+        .i_recov_rd      (5'd0),
+        .i_recov_tag     ({p_tag_w{1'b0}}),
         .i_rs1_0         (sb_i_rs1_0),
         .i_rs2_0         (sb_i_rs2_0),
         .i_rs1_1         (sb_i_rs1_1),
@@ -4124,43 +4641,48 @@ module p8_core_top #(
     );
 
     p8_icq_issue #(
-        .P_ICQ_DEPTH  (p8_pkg::p_icq_depth),
-        .P_ISSUE_W    (p_issue_w),
-        .P_NUM_ALU    (P_NUM_ALU),
-        .P_NUM_AGU    (p_num_agu),
-        .P_NUM_WAKEUP (p_num_wakeup),
-        .P_XLEN       (P_XLEN),
-        .P_TAG_W      (p_tag_w),
-        .P_UOP_W      (p_uop_w)
+        .P_ICQ_DEPTH       (p_icq_depth),
+        .P_ROB_DEPTH       (p_rob_depth),
+        .P_ISSUE_W         (p_issue_w),
+        .P_NUM_ALU         (P_NUM_ALU),
+        .P_NUM_AGU         (p_num_agu),
+        .P_NUM_WAKEUP      (p_num_wakeup),
+        .P_ENABLE_LATE_ALU (P_ENABLE_LATE_ALU),
+        .P_XLEN            (P_XLEN),
+        .P_TAG_W           (p_tag_w),
+        .P_UOP_W           (p_uop_w)
     ) u_icq_issue (
-        .clk             (clk),
-        .rst_n           (rst_n),
-        .i_flush         (icq_i_flush),
-        .i_backend_empty (icq_i_backend_empty),
-        .i_enq_valid     (icq_i_enq_valid),
-        .i_enq_uop       (icq_i_enq_uop),
-        .i_enq_tag       (icq_i_enq_tag),
-        .i_enq_rs1_rdy   (icq_i_enq_rs1_rdy),
-        .i_enq_rs1_tag   (icq_i_enq_rs1_tag),
-        .i_enq_rs1_data  (icq_i_enq_rs1_data),
-        .i_enq_rs2_rdy   (icq_i_enq_rs2_rdy),
-        .i_enq_rs2_tag   (icq_i_enq_rs2_tag),
-        .i_enq_rs2_data  (icq_i_enq_rs2_data),
-        .o_enq_ready     (icq_o_enq_ready),
-        .i_wk_valid      (icq_i_wk_valid),
-        .i_wk_tag        (icq_i_wk_tag),
-        .i_wk_data       (icq_i_wk_data),
-        .i_alu_ready     (icq_i_alu_ready),
-        .i_bru_ready     (icq_i_bru_ready),
-        .i_agu_ready     (icq_i_agu_ready),
-        .i_sbuf_ready    (icq_i_sbuf_ready),
-        .i_muldiv_ready  (icq_i_muldiv_ready),
-        .i_csrsys_ready  (icq_i_csrsys_ready),
-        .o_iss_valid     (icq_o_iss_valid),
-        .o_iss_uop       (icq_o_iss_uop),
-        .o_iss_tag       (icq_o_iss_tag),
-        .o_iss_rs1_data  (icq_o_iss_rs1_data),
-        .o_iss_rs2_data  (icq_o_iss_rs2_data),
+        .clk                (clk),
+        .rst_n              (rst_n),
+        .i_flush            (icq_i_flush),
+        .i_backend_empty    (icq_i_backend_empty),
+        .i_enq_valid        (icq_i_enq_valid),
+        .i_enq_uop          (icq_i_enq_uop),
+        .i_enq_tag          (icq_i_enq_tag),
+        .i_enq_rs1_rdy      (icq_i_enq_rs1_rdy),
+        .i_enq_rs1_from_rob (icq_i_enq_rs1_from_rob),
+        .i_enq_rs1_tag      (icq_i_enq_rs1_tag),
+        .i_enq_rs2_rdy      (icq_i_enq_rs2_rdy),
+        .i_enq_rs2_from_rob (icq_i_enq_rs2_from_rob),
+        .i_enq_rs2_tag      (icq_i_enq_rs2_tag),
+        .o_enq_ready        (icq_o_enq_ready),
+        .i_wk_valid         (icq_i_wk_valid),
+        .i_wk_tag           (icq_i_wk_tag),
+        .i_ret_valid        (icq_i_ret_valid),
+        .i_ret_tag          (icq_i_ret_tag),
+        .i_alu_ready        (icq_i_alu_ready),
+        .i_bru_ready        (icq_i_bru_ready),
+        .i_agu_ready        (icq_i_agu_ready),
+        .i_sbuf_ready       (icq_i_sbuf_ready),
+        .i_muldiv_ready     (icq_i_muldiv_ready),
+        .i_csrsys_ready     (icq_i_csrsys_ready),
+        .o_iss_valid        (icq_o_iss_valid),
+        .o_iss_uop          (icq_o_iss_uop),
+        .o_iss_tag          (icq_o_iss_tag),
+        .o_iss_rs1_tag      (icq_o_iss_rs1_tag),
+        .o_iss_rs2_tag      (icq_o_iss_rs2_tag),
+        .o_iss_rs1_from_rob (icq_o_iss_rs1_from_rob),
+        .o_iss_rs2_from_rob (icq_o_iss_rs2_from_rob),
         .o_iss_count     (icq_o_iss_count),
         .o_alu_valid     (icq_o_alu_valid),
         .o_alu_slot      (icq_o_alu_slot),
@@ -4294,42 +4816,65 @@ module p8_core_top #(
         .o_agu1_bank_replay (ex1_o_agu1_bank_replay)
     );
 
-    p8_ex2_late_alu #(
-        .P_XLEN  (P_XLEN),
-        .p_tag_w (p_tag_w)
-    ) u_ex2_late_alu (
-        .clk          (clk),
-        .rst_n        (rst_n),
-        .i_flush      (late_alu_i_flush),
-        .i_valid      (late_alu_i_valid),
-        .i_cancel     (late_alu_i_cancel),
-        .i_tag        (late_alu_i_tag),
-        .i_rd         (late_alu_i_rd),
-        .i_rd_we      (late_alu_i_rd_we),
-        .i_op         (late_alu_i_op),
-        .i_is_word_op (late_alu_i_is_word_op),
-        .i_op_a       (late_alu_i_op_a),
-        .i_op_b       (late_alu_i_op_b),
-        .i_use_ld0_a  (late_alu_i_use_ld0_a),
-        .i_use_ld0_b  (late_alu_i_use_ld0_b),
-        .i_use_ld1_a  (late_alu_i_use_ld1_a),
-        .i_use_ld1_b  (late_alu_i_use_ld1_b),
-        .i_ld0_data   (late_alu_i_ld0_data),
-        .i_ld1_data   (late_alu_i_ld1_data),
-        .i_is_branch  (late_alu_i_is_branch),
-        .i_bru_op     (late_alu_i_bru_op),
-        .i_pred_taken (late_alu_i_pred_taken),
-        .o_wb         (late_alu_o_wb),
-        .o_wakeup     (late_alu_o_wakeup),
-        .o_br_valid   (late_alu_o_br_valid),
-        .o_br_taken   (late_alu_o_br_taken),
-        .o_br_mispred (late_alu_o_br_mispred)
-    );
+    generate
+        if (P_ENABLE_LATE_ALU) begin : g_u_ex2_late_alu
+            p8_ex2_late_alu #(
+                .P_XLEN  (P_XLEN),
+                .p_tag_w (p_tag_w)
+            ) u_ex2_late_alu (
+                .clk            (clk),
+                .rst_n          (rst_n),
+                .i_flush        (late_alu_i_flush),
+                .i_valid        (late_alu_i_valid),
+                .i_cancel       (late_alu_i_cancel),
+                .i_tag          (late_alu_i_tag),
+                .i_rd           (late_alu_i_rd),
+                .i_rd_we        (late_alu_i_rd_we),
+                .i_op           (late_alu_i_op),
+                .i_is_word_op   (late_alu_i_is_word_op),
+                .i_op_a         (late_alu_i_op_a),
+                .i_op_b         (late_alu_i_op_b),
+                .i_use_ld0_a    (late_alu_i_use_ld0_a),
+                .i_use_ld0_b    (late_alu_i_use_ld0_b),
+                .i_use_ld1_a    (late_alu_i_use_ld1_a),
+                .i_use_ld1_b    (late_alu_i_use_ld1_b),
+                .i_ld0_data     (late_alu_i_ld0_data),
+                .i_ld1_data     (late_alu_i_ld1_data),
+                .i_is_branch    (late_alu_i_is_branch),
+                .i_bru_op       (late_alu_i_bru_op),
+                .i_pred_taken   (late_alu_i_pred_taken),
+                .i_tgt_mismatch (late_alu_i_tgt_mismatch),
+                .o_wb           (late_alu_o_wb),
+                .o_wakeup       (late_alu_o_wakeup),
+                .o_br_valid     (late_alu_o_br_valid),
+                .o_br_taken     (late_alu_o_br_taken),
+                .o_br_mispred   (late_alu_o_br_mispred)
+            );
+        end
+        else begin : g_no_u_ex2_late_alu
+            assign late_alu_o_wb         = '0;
+            assign late_alu_o_wakeup     = '0;
+            assign late_alu_o_br_valid   = 1'b0;
+            assign late_alu_o_br_taken   = 1'b0;
+            assign late_alu_o_br_mispred = 1'b0;
+            logic unused_late_alu_in;
+            assign unused_late_alu_in = late_alu_i_flush ^ late_alu_i_valid ^ late_alu_i_cancel
+                                      ^ (^late_alu_i_tag) ^ (^late_alu_i_rd) ^ late_alu_i_rd_we
+                                      ^ (^late_alu_i_op) ^ late_alu_i_is_word_op
+                                      ^ (^late_alu_i_op_a) ^ (^late_alu_i_op_b)
+                                      ^ late_alu_i_use_ld0_a ^ late_alu_i_use_ld0_b
+                                      ^ late_alu_i_use_ld1_a ^ late_alu_i_use_ld1_b
+                                      ^ (^late_alu_i_ld0_data) ^ (^late_alu_i_ld1_data)
+                                      ^ late_alu_i_is_branch ^ (^late_alu_i_bru_op)
+                                      ^ late_alu_i_pred_taken ^ late_alu_i_tgt_mismatch;
+        end
+    endgenerate
 
     p8_mul_div_unit #(
         .P_XLEN       (P_XLEN),
         .P_TAG_W      (p_tag_w),
-        .P_ENABLE_ZBC (P_ENABLE_ZBC)
+        .P_ENABLE_ZBC    (P_ENABLE_ZBC),
+        .P_USE_BOOTH_MUL (P_USE_BOOTH_MUL)
     ) u_mul_div_unit (
         .clk          (clk),
         .rst_n        (rst_n),
@@ -4511,6 +5056,9 @@ module p8_core_top #(
     );
 
     p8_mem1_mem2 #(
+        .P_NUM_BANKS  ((P_NUM_MEM >= 2) ? 4 : 1),
+        .P_NUM_MEM    (P_NUM_MEM),
+        .P_SBUF_DEPTH (4),
         .P_PA_W      (P_PA_W),
         .P_XLEN      (P_XLEN),
         .P_TAG_W     (p_tag_w),
@@ -4662,10 +5210,18 @@ module p8_core_top #(
     );
 
     p8_commit_wb #(
-        .P_ROB_DEPTH (p_rob_depth),
-        .P_XLEN      (P_XLEN),
-        .P_TAG_W     (p_tag_w),
-        .P_CAUSE_W   (4)
+        .P_ROB_DEPTH        (p_rob_depth),
+        .P_XLEN             (P_XLEN),
+        .P_TAG_W            (p_tag_w),
+        .P_CAUSE_W          (4),
+        .P_ENABLE_ZMV       (P_ENABLE_ZMV),
+        .P_ENABLE_ID_BYPASS (1'b1),
+        .P_ENABLE_COMB_SURV (1'b0),
+        .P_ENABLE_ALU1_WB   (P_NUM_ALU >= 2),
+        .P_ENABLE_MEM1_WB   (P_NUM_MEM >= 2),
+        .P_ENABLE_SLOW_WB   (P_ENABLE_SLOW_WB),
+        .P_COMMIT_W         (P_CORE_W),
+        .P_MAX_GPR_WP       (2)
     ) u_commit_wb (
         .clk                  (clk),
         .rst_n                (rst_n),
@@ -4819,8 +5375,30 @@ module p8_core_top #(
         .o_rob_rdata4         (wb_o_rob_rdata4),
         .o_rob_rdone5         (wb_o_rob_rdone5),
         .o_rob_rdata5         (wb_o_rob_rdata5),
+        .i_rob_done_rtag0     (wb_i_rob_done_rtag0),
+        .i_rob_done_rtag1     (wb_i_rob_done_rtag1),
+        .i_rob_done_rtag2     (wb_i_rob_done_rtag2),
+        .i_rob_done_rtag3     (wb_i_rob_done_rtag3),
+        .i_rob_done_rtag4     (wb_i_rob_done_rtag4),
+        .i_rob_done_rtag5     (wb_i_rob_done_rtag5),
+        .o_rob_id_rdone0      (wb_o_rob_id_rdone0),
+        .o_rob_id_rdone1      (wb_o_rob_id_rdone1),
+        .o_rob_id_rdone2      (wb_o_rob_id_rdone2),
+        .o_rob_id_rdone3      (wb_o_rob_id_rdone3),
+        .o_rob_id_rdone4      (wb_o_rob_id_rdone4),
+        .o_rob_id_rdone5      (wb_o_rob_id_rdone5),
         .o_surv_busy          (wb_o_surv_busy),
-        .o_surv_tag           (wb_o_surv_tag)
+        .o_surv_tag           (wb_o_surv_tag),
+        .o_br_recov_busy      (wb_o_br_recov_busy),
+        .o_sb_recov_valid     (wb_o_sb_recov_valid),
+        .o_sb_recov_rd        (wb_o_sb_recov_rd),
+        .o_sb_recov_tag       (wb_o_sb_recov_tag),
+        .o_sb_recov_valid1    (wb_o_sb_recov_valid1),
+        .o_sb_recov_rd1       (wb_o_sb_recov_rd1),
+        .o_sb_recov_tag1      (wb_o_sb_recov_tag1),
+        .o_sb_recov_valid2    (wb_o_sb_recov_valid2),
+        .o_sb_recov_rd2       (wb_o_sb_recov_rd2),
+        .o_sb_recov_tag2      (wb_o_sb_recov_tag2)
     );
 
     p8_mem_bridge #(

@@ -60,7 +60,7 @@ package p8_pkg;
     localparam int p_gpr_wr_ports = 3;
     localparam int p_icq_depth    = 24;
     localparam int p_rob_depth    = 32;
-    localparam int p_tag_w        = 5; // 0..23 commit_id
+    localparam int p_tag_w        = $clog2(p_rob_depth); // 0..15 commit_id
     localparam int p_sbuf_depth   = 8;
     localparam int p_mshr_depth   = 4;
     localparam int p_line_bytes   = 64;

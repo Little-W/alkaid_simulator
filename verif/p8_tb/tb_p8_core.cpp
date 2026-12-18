@@ -367,9 +367,9 @@ int main(int argc, char** argv) {
         uint32_t c_valid = dut->o_commit_valid;
         if (prof) {
             auto* r = dut->rootp;
-            if (r->p8_core_top__DOT__u_if1_if2__DOT__fb_count_q == 0) prof_fb_empty++;
+            // fb_count_q removed in 2-bank FB
             if (r->p8_core_top__DOT__u_icq_issue__DOT__live_cnt_q == 0) prof_icq_empty++;
-            if (r->p8_core_top__DOT__u_icq_issue__DOT__occ_q == 24) prof_icq_full++;
+            if (r->p8_core_top__DOT__u_icq_issue__DOT__occ_q == 8) prof_icq_full++;
             // if (r->p8_core_top__DOT__mem_o_mshr_busy) prof_mshr_busy++;
             if (r->p8_core_top__DOT__u_ex1_cluster__DOT__btb_upd_valid_q) {
                 prof_br_upd++;
@@ -385,8 +385,8 @@ int main(int argc, char** argv) {
                 } else if (r->p8_core_top__DOT__u_ex1_cluster__DOT__btb_upd_is_jalr_q) {
                     prof_jalr_upd++;
                     if (mis) prof_jalr_mis++;
-                    if (r->p8_core_top__DOT__if_i_btb_upd_is_call) { prof_call_upd++; if (mis) prof_call_mis++; }
-                    if (r->p8_core_top__DOT__if_i_btb_upd_is_ret)  { prof_ret_upd++;  if (mis) prof_ret_mis++; }
+                    // prof_call_upd probe inlined
+                    // prof_ret_upd probe inlined
                 }
             }
             if (r->p8_core_top__DOT__u_ex1_cluster__DOT__btb_upd_valid_q) {
@@ -401,15 +401,17 @@ int main(int argc, char** argv) {
             if (r->p8_core_top__DOT__u_commit_wb__DOT__br_rollback_fire) prof_br_mispred++;
             if (r->p8_core_top__DOT__u_ex1_cluster__DOT__agu1_bank_replay_q) prof_bank_rpl++;
             if (r->p8_core_top__DOT__u_commit_wb__DOT__count_q == 32) prof_rob_full++;
-            if (!(r->p8_core_top__DOT__icq_i_alu_ready & 1)) prof_alu0_nr++;
-            if (!(r->p8_core_top__DOT__icq_i_alu_ready & 2)) prof_alu1_nr++;
+            // icq_i_alu_ready inlined
+            // icq_i_alu_ready inlined
             // if (!r->p8_core_top__DOT__icq_i_muldiv_ready) prof_md_nr++;
             if (r->p8_core_top__DOT__mem_rpl_busy) prof_mem_rpl++;
-            if (r->p8_core_top__DOT__agu1_rpl_valid_q) prof_agu1_rpl++;
+            // agu1_rpl_valid_q removed in P_NUM_MEM=1
             int ic = (r->p8_core_top__DOT__u_icq_issue__DOT__cand0 ? 1 : 0)
-                   + __builtin_popcount(r->p8_core_top__DOT__u_icq_issue__DOT__iss_hi & 0x7);
+                   + (r->p8_core_top__DOT__u_icq_issue__DOT__t1 ? 1 : 0)
+                   + (r->p8_core_top__DOT__u_icq_issue__DOT__t2 ? 1 : 0)
+                   + (r->p8_core_top__DOT__u_icq_issue__DOT__t3 ? 1 : 0);
             if (ic == 0) prof_iss0++; else if (ic == 1) prof_iss1++; else if (ic == 2) prof_iss2++; else prof_iss3++;
-            if ((r->p8_core_top__DOT__u_icq_issue__DOT__win_valid & 1) && !r->p8_core_top__DOT__u_icq_issue__DOT__cand0) prof_win0_stall++;
+            if ((r->p8_core_top__DOT__u_icq_issue__DOT__live_cnt_q > 0) && !r->p8_core_top__DOT__u_icq_issue__DOT__cand0) prof_win0_stall++;
             int cv = __builtin_popcount(c_valid & 0x7);
             if (cv == 0) prof_c0++; else if (cv == 1) prof_c1++; else if (cv == 2) prof_c2++; else prof_c3++;
         }

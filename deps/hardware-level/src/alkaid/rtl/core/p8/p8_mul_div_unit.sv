@@ -2,6 +2,730 @@
 
 // ============================================================================
 // Module: p8_mul_div_unit
+// Description: Parameterized RV64M/RV32M Multiply/Divide execution unit for
+//              the Alkaid P8 core.
+//              - P_USE_BOOTH_MUL = 1'b0 (default, FPGA-friendly):
+//                  2-cycle unified pipelined DSP48E1 multiplier + compact
+//                  shared-subtractor restoring divider.
+//              - P_USE_BOOTH_MUL = 1'b1 (ASIC-oriented):
+//                  3-cycle Radix-4 Booth Wallace-tree multiplier + chunked
+//                  early-exit restoring divider.
+// ============================================================================
+module p8_mul_div_unit #(
+    parameter int P_XLEN          = p8_pkg::p_xlen,
+    parameter int P_TAG_W         = p8_pkg::p_tag_w,
+    parameter int P_ENABLE_ZBC    = p8_pkg::p_enable_zbc,
+    parameter bit P_USE_BOOTH_MUL = 1'b0
+) (
+    input  wire logic                 clk,
+    input  wire logic                 rst_n,
+    input  wire logic                 i_flush,
+    input  wire logic                 i_valid,
+    input  wire logic [2:0]           i_funct3,
+    input  wire logic                 i_is_clmul,
+    input  wire logic [1:0]           i_clmul_op,
+    input  wire logic                 i_is_word_op,
+    input  wire logic [P_TAG_W-1:0]   i_tag,
+    input  wire logic [4:0]           i_rd,
+    input  wire logic                 i_rd_we,
+    input  wire logic [P_XLEN-1:0]    i_rs1_data,
+    input  wire logic [P_XLEN-1:0]    i_rs2_data,
+    output logic                      o_ready,
+    output logic                      o_busy,
+    input  wire logic                 i_wb_ready,
+    output p8_pkg::wb_pkt_t           o_wb_pkt,
+    output logic                      o_wk_valid,
+    output logic [P_TAG_W-1:0]        o_wk_tag,
+    output logic [P_XLEN-1:0]         o_wk_data
+);
+
+    generate
+        if (P_USE_BOOTH_MUL) begin : g_asic_booth
+            p8_mul_div_unit_booth #(
+                .P_XLEN       (P_XLEN),
+                .P_TAG_W      (P_TAG_W),
+                .P_ENABLE_ZBC (P_ENABLE_ZBC)
+            ) u_booth (
+                .clk          (clk),
+                .rst_n        (rst_n),
+                .i_flush      (i_flush),
+                .i_valid      (i_valid),
+                .i_funct3     (i_funct3),
+                .i_is_clmul   (i_is_clmul),
+                .i_clmul_op   (i_clmul_op),
+                .i_is_word_op (i_is_word_op),
+                .i_tag        (i_tag),
+                .i_rd         (i_rd),
+                .i_rd_we      (i_rd_we),
+                .i_rs1_data   (i_rs1_data),
+                .i_rs2_data   (i_rs2_data),
+                .o_ready      (o_ready),
+                .o_busy       (o_busy),
+                .i_wb_ready   (i_wb_ready),
+                .o_wb_pkt     (o_wb_pkt),
+                .o_wk_valid   (o_wk_valid),
+                .o_wk_tag     (o_wk_tag),
+                .o_wk_data    (o_wk_data)
+            );
+        end else begin : g_fpga_dsp
+            p8_mul_div_unit_dsp #(
+                .P_XLEN       (P_XLEN),
+                .P_TAG_W      (P_TAG_W),
+                .P_ENABLE_ZBC (P_ENABLE_ZBC)
+            ) u_dsp (
+                .clk          (clk),
+                .rst_n        (rst_n),
+                .i_flush      (i_flush),
+                .i_valid      (i_valid),
+                .i_funct3     (i_funct3),
+                .i_is_clmul   (i_is_clmul),
+                .i_clmul_op   (i_clmul_op),
+                .i_is_word_op (i_is_word_op),
+                .i_tag        (i_tag),
+                .i_rd         (i_rd),
+                .i_rd_we      (i_rd_we),
+                .i_rs1_data   (i_rs1_data),
+                .i_rs2_data   (i_rs2_data),
+                .o_ready      (o_ready),
+                .o_busy       (o_busy),
+                .i_wb_ready   (i_wb_ready),
+                .o_wb_pkt     (o_wb_pkt),
+                .o_wk_valid   (o_wk_valid),
+                .o_wk_tag     (o_wk_tag),
+                .o_wk_data    (o_wk_data)
+            );
+        end
+    endgenerate
+
+endmodule : p8_mul_div_unit
+
+// ============================================================================
+// FPGA-Oriented 2-Cycle DSP48E1 Implementation (P_USE_BOOTH_MUL = 1'b0)
+// ============================================================================
+// ============================================================================
+// Module: p8_mul_div_unit
+// Description: RV64M (and RV32M when P_XLEN=32) Multiply/Divide execution unit
+//              for the 8-stage, 3-wide superscalar Alkaid P8 core.
+//
+//              Multiplier (2-cycle unified pipelined DSP48E1-friendly):
+//                - M1: Signed/unsigned extended (P_XLEN+1)x(P_XLEN+1) multiply
+//                      inferred onto DSP48E1 tiles, registered into M1 FFs.
+//                - M2: MUL/MULW/MULH* result selection -> WB/WK registers.
+//                - Latency: 2 cycles for all MUL/MULW/MULH/MULHSU/MULHU.
+//                - Throughput: 1 op/cycle when divider and CLMUL are idle.
+//                - Direct registered wakeup output (o_wk_valid/tag/data) fires
+//                  when the MUL/DIV result enters the completion register.
+//
+//              Divider (compact iterative restoring divider):
+//                - Shared (P_XLEN+1)-bit subtractor/negator across operand abs
+//                  (DIV_PREP_A/B), 1-bit/cycle restoring loop (DIV_RUN), and
+//                  sign restoration (DIV_FIN).
+//                - Supports DIV, DIVU, REM, REMU, DIVW, DIVUW, REMW, REMUW
+//                  with exact RISC-V div-by-zero and INT_MIN/-1 semantics.
+// ============================================================================
+module p8_mul_div_unit_dsp #(
+    parameter int P_XLEN       = p8_pkg::p_xlen,
+    parameter int P_TAG_W      = p8_pkg::p_tag_w,
+    parameter int P_ENABLE_ZBC = p8_pkg::p_enable_zbc
+) (
+    input  wire logic                 clk,
+    input  wire logic                 rst_n,
+
+    // Pipeline flush (synchronously cancels all in-flight MUL/DIV operations)
+    input  wire logic                 i_flush,
+
+    // Issue interface (matches p8_icq_issue muldiv port)
+    input  wire logic                 i_valid,
+    input  wire logic [2:0]           i_funct3,      // RV64M/RV32M funct3 (inst[14:12])
+    input  wire logic                 i_is_clmul,
+    input  wire logic [1:0]           i_clmul_op,
+    input  wire logic                 i_is_word_op,  // 1 for MULW/DIVW/DIVUW/REMW/REMUW
+    input  wire logic [P_TAG_W-1:0]   i_tag,
+    input  wire logic [4:0]           i_rd,
+    input  wire logic                 i_rd_we,
+    input  wire logic [P_XLEN-1:0]    i_rs1_data,
+    input  wire logic [P_XLEN-1:0]    i_rs2_data,
+    output logic                      o_ready,
+    output logic                      o_busy,
+
+    // Completion interface (matches p8_commit_wb slow WB port / p8_pkg::wb_pkt_t)
+    input  wire logic                 i_wb_ready,
+    output p8_pkg::wb_pkt_t           o_wb_pkt,
+
+    // Direct registered wakeup / bypass interface (0-bubble ICQ wakeup)
+    output logic                      o_wk_valid,
+    output logic [P_TAG_W-1:0]        o_wk_tag,
+    output logic [P_XLEN-1:0]         o_wk_data
+);
+
+    // ------------------------------------------------------------------------
+    // Local parameters
+    // ------------------------------------------------------------------------
+    localparam int p_prod_w          = 2 * P_XLEN;
+    localparam int p_cnt_w           = $clog2(P_XLEN);   // 6 for RV64, 5 for RV32
+    localparam int p_xlen_slices     = P_XLEN / 32;      // 2 for RV64, 1 for RV32
+    localparam int p_clmul_pp_w      = P_XLEN + (P_XLEN / 2) - 1;
+    localparam int p_clmul_pp_slices = (p_clmul_pp_w + 31) / 32;
+    localparam int p_clmul_en_w      = (2 * p_clmul_pp_slices) + p_xlen_slices + 1;
+
+    localparam logic [2:0] p_f3_mul    = 3'b000;
+    localparam logic [2:0] p_f3_mulh   = 3'b001;
+    localparam logic [2:0] p_f3_mulhsu = 3'b010;
+    localparam logic [2:0] p_f3_div    = 3'b100;
+    localparam logic [2:0] p_f3_rem    = 3'b110;
+    localparam logic [2:0] p_f3_remu   = 3'b111;
+
+    localparam logic [p_cnt_w-1:0] p_cnt_zero = '0;
+    localparam logic [p_cnt_w-1:0] p_cnt_one  = p_cnt_w'(1);
+    localparam logic [p_cnt_w-1:0] p_cnt_full = p_cnt_w'(P_XLEN - 1);
+
+    // ------------------------------------------------------------------------
+    // Divider FSM state encoding
+    // ------------------------------------------------------------------------
+    typedef enum logic [2:0] {
+        DIV_IDLE   = 3'd0,
+        DIV_PREP_A = 3'd1,
+        DIV_PREP_B = 3'd2,
+        DIV_RUN    = 3'd3,
+        DIV_FIN    = 3'd4
+    } div_state_t;
+
+    // ------------------------------------------------------------------------
+    // Registers / State (*_q)
+    // ------------------------------------------------------------------------
+    // Multiplier Pipeline Stage 1 (M1)
+    logic                m1_valid_q;
+    logic [P_TAG_W-1:0]  m1_tag_q;
+    logic [4:0]          m1_rd_q;
+    logic                m1_rd_we_q;
+    logic                m1_is_high_q;
+    logic                m1_is_word_q;
+    logic [p_prod_w-1:0] m1_prod_q;
+
+    // Divider FSM & Datapath
+    div_state_t          div_state_q;
+    div_state_t          div_state_nxt;
+    logic [P_TAG_W-1:0]  div_tag_q;
+    logic [4:0]          div_rd_q;
+    logic                div_rd_we_q;
+    logic                div_is_signed_q;
+    logic                div_is_rem_q;
+    logic                div_is_word_q;
+    logic                div_op2_sign_q;
+    logic                div_res_neg_q;
+    logic                div_force_all1_q;
+    logic [p_cnt_w-1:0]  div_cnt_q;
+    logic [P_XLEN-1:0]   div_rem_q;
+    logic [P_XLEN-1:0]   div_quot_q;
+    logic [P_XLEN-1:0]   div_dvsr_q;
+
+    // Registered Writeback & Direct Wakeup Outputs (o_wb_pkt, o_wk_*)
+    logic                wb_valid_q;
+    logic                wb_skid_valid_q;
+    logic                wk_valid_q;
+    logic [P_TAG_W-1:0]  wb_tag_q;
+    logic [4:0]          wb_rd_q;
+    logic                wb_rd_we_q;
+    logic [P_XLEN-1:0]   wb_data_q;
+    logic [P_TAG_W-1:0]  wb_skid_tag_q;
+    logic [4:0]          wb_skid_rd_q;
+    logic                wb_skid_rd_we_q;
+    logic [P_XLEN-1:0]   wb_skid_data_q;
+
+    // ------------------------------------------------------------------------
+    // Issue & Backpressure Control
+    // ------------------------------------------------------------------------
+    logic wb_skid_capture;
+    logic wb_skid_valid_nxt;
+    logic mul_pipe_en;
+    logic issue_fire;
+    logic issue_is_div;
+    logic issue_mul_fire;
+    logic issue_div_fire;
+    logic mul_inflight;
+
+    logic               clmul_busy;
+    logic               clmul_o_valid;
+    logic [P_TAG_W-1:0] clmul_o_tag;
+    logic [P_XLEN-1:0]  clmul_o_result;
+    logic [4:0]         clmul_o_rd;
+    logic               clmul_o_rd_we;
+    logic               issue_clmul_fire;
+
+    assign wb_skid_capture   = (!wb_skid_valid_q) && wb_valid_q && (!i_wb_ready);
+    assign wb_skid_valid_nxt = (wb_skid_valid_q || wb_valid_q) && (!i_wb_ready);
+    assign mul_pipe_en       = !wb_skid_valid_q;
+
+    assign o_ready          = (div_state_q == DIV_IDLE) && (!wb_skid_valid_q) && (!clmul_busy);
+    assign o_busy           = m1_valid_q || clmul_busy
+                           || (div_state_q != DIV_IDLE) || wb_valid_q || wb_skid_valid_q;
+    assign mul_inflight     = m1_valid_q || clmul_busy;
+
+    assign issue_fire       = i_valid && o_ready && (!i_flush);
+    assign issue_is_div     = i_funct3[2];
+    assign issue_clmul_fire = (P_ENABLE_ZBC != 0) && issue_fire && i_is_clmul;
+    assign issue_mul_fire   = issue_fire && (!issue_is_div) && (!issue_clmul_fire);
+    assign issue_div_fire   = issue_fire && issue_is_div && (!issue_clmul_fire);
+
+    // ------------------------------------------------------------------------
+    // Optional Zbc CLMUL Subunit
+    // ------------------------------------------------------------------------
+    generate
+        if (P_ENABLE_ZBC != 0) begin : g_zbc_unit
+            logic [4:0]              c1_rd_q;
+            logic                    c1_rd_we_q;
+            logic [4:0]              c2_rd_q;
+            logic                    c2_rd_we_q;
+            logic [p_clmul_en_w-1:0] clmul_i_en_v;
+
+            assign clmul_i_en_v = {p_clmul_en_w{mul_pipe_en}};
+
+            p8_clmul_unit #(
+                .P_XLEN       (P_XLEN),
+                .P_ENABLE_ZBC (P_ENABLE_ZBC),
+                .P_TAG_W      (P_TAG_W)
+            ) u_clmul (
+                .clk        (clk),
+                .rst_n      (rst_n),
+                .i_flush    (i_flush),
+                .i_en_v     (clmul_i_en_v),
+                .i_valid    (issue_clmul_fire),
+                .i_tag      (i_tag),
+                .i_clmul_op (i_clmul_op),
+                .i_op1      (i_rs1_data),
+                .i_op2      (i_rs2_data),
+                .o_busy     (clmul_busy),
+                .o_valid    (clmul_o_valid),
+                .o_tag      (clmul_o_tag),
+                .o_result   (clmul_o_result)
+            );
+
+            always_ff @(posedge clk) begin
+                if (mul_pipe_en) begin
+                    c1_rd_q    <= i_rd;
+                    c1_rd_we_q <= i_rd_we;
+                    c2_rd_q    <= c1_rd_q;
+                    c2_rd_we_q <= c1_rd_we_q;
+                end
+            end
+
+            assign clmul_o_rd    = c2_rd_q;
+            assign clmul_o_rd_we = c2_rd_we_q;
+        end
+        else begin : g_no_zbc_unit
+            logic unused_zbc_ctrl;
+            assign unused_zbc_ctrl = i_is_clmul ^ (^i_clmul_op);
+            assign clmul_busy      = 1'b0;
+            assign clmul_o_valid   = 1'b0;
+            assign clmul_o_tag     = '0;
+            assign clmul_o_result  = '0;
+            assign clmul_o_rd      = 5'd0;
+            assign clmul_o_rd_we   = 1'b0;
+        end
+    endgenerate
+
+    // ========================================================================
+    // 2-CYCLE UNIFIED PIPELINED DSP48E1 MULTIPLIER (MUL/MULW/MULH/MULHSU/MULHU)
+    // ========================================================================
+    logic                       mul_a_signed;
+    logic                       mul_b_signed;
+    logic                       mul_a_sign;
+    logic                       mul_b_sign;
+    logic                       mul_is_high;
+    logic                       mul_is_word;
+    logic signed [P_XLEN:0]     mul_a_ext;
+    logic signed [P_XLEN:0]     mul_b_ext;
+    logic signed [p_prod_w+1:0] mul_prod_full;
+    logic [1:0]                 unused_mul_prod_hi;
+    logic [P_XLEN-1:0]          m2_prod_sel;
+    logic [P_XLEN-1:0]          m2_result;
+
+    assign mul_a_signed       = (i_funct3 == p_f3_mulh) || (i_funct3 == p_f3_mulhsu);
+    assign mul_b_signed       = (i_funct3 == p_f3_mulh);
+    assign mul_a_sign         = mul_a_signed && i_rs1_data[P_XLEN-1];
+    assign mul_b_sign         = mul_b_signed && i_rs2_data[P_XLEN-1];
+    assign mul_is_high        = (i_funct3 != p_f3_mul);
+    assign mul_is_word        = (P_XLEN == 64) ? i_is_word_op : 1'b0;
+
+    assign mul_a_ext          = $signed({mul_a_sign, i_rs1_data});
+    assign mul_b_ext          = $signed({mul_b_sign, i_rs2_data});
+    assign mul_prod_full      = mul_a_ext * mul_b_ext;
+    assign unused_mul_prod_hi = mul_prod_full[p_prod_w+1:p_prod_w];
+
+    assign m2_prod_sel = m1_is_high_q ? m1_prod_q[p_prod_w-1:P_XLEN] : m1_prod_q[P_XLEN-1:0];
+
+    generate
+        if (P_XLEN == 64) begin : g_m2_res_64
+            assign m2_result = m1_is_word_q ? {{32{m1_prod_q[31]}}, m1_prod_q[31:0]} : m2_prod_sel;
+        end
+        else begin : g_m2_res_32
+            logic unused_m1_is_word;
+            assign unused_m1_is_word = m1_is_word_q;
+            assign m2_result         = m2_prod_sel;
+        end
+    endgenerate
+
+    // ========================================================================
+    // COMPACT RESTORING DIVIDER (Shared (P_XLEN+1)-bit Subtractor/Negator)
+    // ========================================================================
+    logic                issue_div_signed;
+    logic [P_XLEN-1:0]   issue_div_op1;
+    logic [P_XLEN-1:0]   issue_div_op2;
+
+    logic                div_op1_sign;
+    logic                div_op2_sign;
+    logic                div_by_zero;
+    logic                div_signed_ovf;
+    logic                div_is_special;
+
+    // Shared (P_XLEN+1)-bit subtractor: div_sub_res = div_sub_a - div_sub_b
+    logic [P_XLEN:0]     div_sub_a;
+    logic [P_XLEN:0]     div_sub_b;
+    logic [P_XLEN:0]     div_sub_res;
+    logic                div_sub_ge;
+
+    logic [P_XLEN-1:0]   div_raw_mag;
+    logic [P_XLEN-1:0]   div_fin_raw;
+    logic [P_XLEN-1:0]   div_fin_res;
+    logic [p_cnt_w-1:0]  div_cnt_dec;
+    logic                unused_cnt_bo;
+
+    assign issue_div_signed = (i_funct3 == p_f3_div) || (i_funct3 == p_f3_rem);
+
+    generate
+        if (P_XLEN == 64) begin : g_div_op_64
+            logic op1_is_min;
+            logic op2_is_m1;
+
+            assign issue_div_op1 = i_is_word_op
+                ? {{32{issue_div_signed && i_rs1_data[31]}}, i_rs1_data[31:0]}
+                : i_rs1_data;
+            assign issue_div_op2 = i_is_word_op
+                ? {{32{issue_div_signed && i_rs2_data[31]}}, i_rs2_data[31:0]}
+                : i_rs2_data;
+
+            assign div_op1_sign = div_is_signed_q && div_quot_q[63];
+            assign div_op2_sign = div_is_signed_q && div_dvsr_q[63];
+            assign div_by_zero  = (div_dvsr_q == 64'd0);
+
+            assign op1_is_min = div_is_word_q
+                ? (div_quot_q == 64'hFFFF_FFFF_8000_0000)
+                : (div_quot_q == 64'h8000_0000_0000_0000);
+            assign op2_is_m1  = (div_dvsr_q == 64'hFFFF_FFFF_FFFF_FFFF);
+
+            assign div_signed_ovf = div_is_signed_q && op1_is_min && op2_is_m1;
+        end
+        else begin : g_div_op_32
+            assign issue_div_op1  = i_rs1_data;
+            assign issue_div_op2  = i_rs2_data;
+            assign div_op1_sign   = div_is_signed_q && div_quot_q[P_XLEN-1];
+            assign div_op2_sign   = div_is_signed_q && div_dvsr_q[P_XLEN-1];
+            assign div_by_zero    = (div_dvsr_q == {P_XLEN{1'b0}});
+            assign div_signed_ovf = div_is_signed_q
+                                 && (div_quot_q == {1'b1, {(P_XLEN - 1){1'b0}}})
+                                 && (div_dvsr_q == {P_XLEN{1'b1}});
+        end
+    endgenerate
+
+    assign div_is_special = div_by_zero || div_signed_ovf;
+    assign div_raw_mag    = div_is_rem_q ? div_rem_q : div_quot_q;
+
+    // Shared subtractor operand mux:
+    //   DIV_RUN:                   {div_rem_q, div_quot_q[P_XLEN-1]} - {1'b0, div_dvsr_q}
+    //   DIV_PREP_B:                0 - div_dvsr_q
+    //   DIV_PREP_A / DIV_FIN:      0 - (use_rem ? div_rem_q : div_quot_q)
+    logic div_sub_use_dvsr;
+    logic div_sub_use_rem;
+
+    assign div_sub_use_dvsr = (div_state_q == DIV_RUN) || (div_state_q == DIV_PREP_B);
+    assign div_sub_use_rem  = (div_state_q == DIV_FIN) && div_is_rem_q;
+
+    assign div_sub_a = (div_state_q == DIV_RUN)
+        ? {div_rem_q, div_quot_q[P_XLEN-1]}
+        : {(P_XLEN + 1){1'b0}};
+
+    assign div_sub_b = div_sub_use_dvsr ? {1'b0, div_dvsr_q} :
+                       div_sub_use_rem  ? {1'b0, div_rem_q}  :
+                                          {1'b0, div_quot_q};
+
+    assign div_sub_res = div_sub_a - div_sub_b;
+    assign div_sub_ge  = !div_sub_res[P_XLEN];
+
+    assign div_fin_raw = div_force_all1_q ? {P_XLEN{1'b1}} :
+                         div_res_neg_q    ? div_sub_res[P_XLEN-1:0] :
+                                            div_raw_mag;
+
+    generate
+        if (P_XLEN == 64) begin : g_div_fin_64
+            assign div_fin_res = div_is_word_q ? {{32{div_fin_raw[31]}}, div_fin_raw[31:0]} : div_fin_raw;
+        end
+        else begin : g_div_fin_32
+            logic unused_div_is_word;
+            assign unused_div_is_word = div_is_word_q;
+            assign div_fin_res        = div_fin_raw;
+        end
+    endgenerate
+
+    assign {unused_cnt_bo, div_cnt_dec} = {1'b0, div_cnt_q} - {1'b0, p_cnt_one};
+
+    // ------------------------------------------------------------------------
+    // Divider Next-State Logic (3-part FSM)
+    // ------------------------------------------------------------------------
+    logic div_wb_can_complete;
+    assign div_wb_can_complete = mul_pipe_en && (!mul_inflight);
+
+    always_comb begin
+        div_state_nxt = div_state_q;
+
+        case (div_state_q)
+            DIV_IDLE: begin
+                if (issue_div_fire) begin
+                    div_state_nxt = DIV_PREP_A;
+                end
+            end
+
+            DIV_PREP_A: begin
+                if (div_is_special) begin
+                    div_state_nxt = DIV_FIN;
+                end
+                else begin
+                    div_state_nxt = DIV_PREP_B;
+                end
+            end
+
+            DIV_PREP_B: begin
+                div_state_nxt = DIV_RUN;
+            end
+
+            DIV_RUN: begin
+                if (div_cnt_q == p_cnt_zero) begin
+                    div_state_nxt = DIV_FIN;
+                end
+            end
+
+            DIV_FIN: begin
+                if (div_wb_can_complete) begin
+                    div_state_nxt = DIV_IDLE;
+                end
+            end
+
+            default: begin
+                div_state_nxt = DIV_IDLE;
+            end
+        endcase
+    end
+
+    // ========================================================================
+    // SEQUENTIAL LOGIC
+    // ========================================================================
+
+    // ------------------------------------------------------------------------
+    // Multiplier Pipeline Control & Datapath Registers
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            m1_valid_q <= 1'b0;
+        end
+        else if (i_flush) begin
+            m1_valid_q <= 1'b0;
+        end
+        else if (mul_pipe_en) begin
+            m1_valid_q <= issue_mul_fire;
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (mul_pipe_en) begin
+            m1_tag_q     <= i_tag;
+            m1_rd_q      <= i_rd;
+            m1_rd_we_q   <= i_rd_we;
+            m1_is_high_q <= mul_is_high;
+            m1_is_word_q <= mul_is_word;
+            m1_prod_q    <= mul_prod_full[p_prod_w-1:0];
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Divider State Register (reset)
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            div_state_q <= DIV_IDLE;
+        end
+        else if (i_flush) begin
+            div_state_q <= DIV_IDLE;
+        end
+        else begin
+            div_state_q <= div_state_nxt;
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Divider Datapath Registers (no reset required)
+    // ------------------------------------------------------------------------
+    always_ff @(posedge clk) begin
+        case (div_state_q)
+            DIV_IDLE: begin
+                if (issue_div_fire) begin
+                    div_tag_q        <= i_tag;
+                    div_rd_q         <= i_rd;
+                    div_rd_we_q      <= i_rd_we;
+                    div_is_signed_q  <= issue_div_signed;
+                    div_is_rem_q     <= (i_funct3 == p_f3_rem) || (i_funct3 == p_f3_remu);
+                    div_is_word_q    <= (P_XLEN == 64) ? i_is_word_op : 1'b0;
+                    div_force_all1_q <= 1'b0;
+                    div_res_neg_q    <= 1'b0;
+                    div_quot_q       <= issue_div_op1;
+                    div_dvsr_q       <= issue_div_op2;
+                    div_rem_q        <= {P_XLEN{1'b0}};
+                    div_cnt_q        <= p_cnt_full;
+                end
+            end
+
+            DIV_PREP_A: begin
+                div_op2_sign_q <= div_op2_sign;
+                if (div_is_special) begin
+                    div_res_neg_q    <= 1'b0;
+                    div_force_all1_q <= div_by_zero && (!div_is_rem_q);
+                    // For div-by-zero REM/REMU/REMW/REMUW, return dividend held in div_quot_q
+                    if (div_by_zero && div_is_rem_q) begin
+                        div_is_rem_q <= 1'b0;
+                    end
+                end
+                else begin
+                    div_res_neg_q <= div_is_rem_q ? div_op1_sign : (div_op1_sign ^ div_op2_sign);
+                    if (div_op1_sign) begin
+                        div_quot_q <= div_sub_res[P_XLEN-1:0];
+                    end
+                end
+            end
+
+            DIV_PREP_B: begin
+                if (div_op2_sign_q) begin
+                    div_dvsr_q <= div_sub_res[P_XLEN-1:0];
+                end
+            end
+
+            DIV_RUN: begin
+                div_rem_q  <= div_sub_ge ? div_sub_res[P_XLEN-1:0] : {div_rem_q[P_XLEN-2:0], div_quot_q[P_XLEN-1]};
+                div_quot_q <= {div_quot_q[P_XLEN-2:0], div_sub_ge};
+                div_cnt_q  <= div_cnt_dec;
+            end
+
+            default: begin
+                // Hold state in DIV_FIN until WB completes
+            end
+        endcase
+    end
+
+    // ------------------------------------------------------------------------
+    // Writeback & Direct Wakeup Output Registers (MUL Stage 2 or DIV Completion)
+    // ------------------------------------------------------------------------
+    logic div_complete_any;
+    logic mul_wk_fire;
+    logic clmul_wk_fire;
+    logic div_wk_fire;
+
+    assign div_complete_any = (div_state_q == DIV_FIN) && div_wb_can_complete;
+    assign mul_wk_fire      = m1_valid_q && m1_rd_we_q && (m1_rd_q != 5'd0);
+    assign clmul_wk_fire    = clmul_o_valid && clmul_o_rd_we && (clmul_o_rd != 5'd0);
+    assign div_wk_fire      = div_complete_any && div_rd_we_q && (div_rd_q != 5'd0);
+
+    always_ff @(posedge clk or negedge rst_n) begin
+        if (!rst_n) begin
+            wb_valid_q      <= 1'b0;
+            wb_skid_valid_q <= 1'b0;
+            wk_valid_q      <= 1'b0;
+        end
+        else if (i_flush) begin
+            wb_valid_q      <= 1'b0;
+            wb_skid_valid_q <= 1'b0;
+            wk_valid_q      <= 1'b0;
+        end
+        else begin
+            wb_skid_valid_q <= wb_skid_valid_nxt;
+            if (mul_pipe_en) begin
+                wb_valid_q <= m1_valid_q || clmul_o_valid || div_complete_any;
+                wk_valid_q <= mul_wk_fire || clmul_wk_fire || div_wk_fire;
+            end
+            else begin
+                wk_valid_q <= 1'b0;
+            end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (wb_skid_capture) begin
+            wb_skid_tag_q   <= wb_tag_q;
+            wb_skid_rd_q    <= wb_rd_q;
+            wb_skid_rd_we_q <= wb_rd_we_q;
+            wb_skid_data_q  <= wb_data_q;
+        end
+    end
+
+    logic [P_XLEN-1:0] wb_data_nxt;
+    assign wb_data_nxt = m1_valid_q    ? m2_result :
+                         clmul_o_valid ? clmul_o_result :
+                                         div_fin_res;
+
+    always_ff @(posedge clk) begin
+        if (mul_pipe_en) begin
+            if (m1_valid_q) begin
+                wb_tag_q   <= m1_tag_q;
+                wb_rd_q    <= m1_rd_q;
+                wb_rd_we_q <= m1_rd_we_q;
+                wb_data_q  <= wb_data_nxt;
+            end
+            else if (clmul_o_valid) begin
+                wb_tag_q   <= clmul_o_tag;
+                wb_rd_q    <= clmul_o_rd;
+                wb_rd_we_q <= clmul_o_rd_we;
+                wb_data_q  <= wb_data_nxt;
+            end
+            else if (div_complete_any) begin
+                wb_tag_q   <= div_tag_q;
+                wb_rd_q    <= div_rd_q;
+                wb_rd_we_q <= div_rd_we_q;
+                wb_data_q  <= wb_data_nxt;
+            end
+        end
+    end
+
+    // ========================================================================
+    // OUTPUT PACKET ASSIGNMENT (matches p8_pkg::wb_pkt_t)
+    // ========================================================================
+    logic [P_XLEN-1:0] wb_out_data;
+
+    assign o_wb_pkt.valid     = wb_skid_valid_q || wb_valid_q;
+    assign o_wb_pkt.tag       = wb_skid_valid_q ? wb_skid_tag_q   : wb_tag_q;
+    assign o_wb_pkt.rd        = wb_skid_valid_q ? wb_skid_rd_q    : wb_rd_q;
+    assign o_wb_pkt.rd_we     = wb_skid_valid_q ? wb_skid_rd_we_q : wb_rd_we_q;
+    assign o_wb_pkt.exc_valid = 1'b0;
+    assign o_wb_pkt.exc_cause = 4'd0;
+    assign o_wb_pkt.tval      = {p8_pkg::p_xlen{1'b0}};
+    assign wb_out_data        = wb_skid_valid_q ? wb_skid_data_q  : wb_data_q;
+
+    generate
+        if (P_XLEN == p8_pkg::p_xlen) begin : g_wb_data_64
+            assign o_wb_pkt.data = wb_out_data;
+        end
+        else begin : g_wb_data_ext
+            assign o_wb_pkt.data = {{(p8_pkg::p_xlen - P_XLEN){1'b0}}, wb_out_data};
+        end
+    endgenerate
+
+    // Direct registered wakeup / bypass outputs (0-bubble ICQ wakeup)
+    assign o_wk_valid = wk_valid_q;
+    assign o_wk_tag   = wb_tag_q;
+    assign o_wk_data  = wb_data_q;
+
+endmodule
+
+// ============================================================================
+// ASIC-Oriented 3-Cycle Radix-4 Booth Implementation (P_USE_BOOTH_MUL = 1'b1)
+// ============================================================================
+// ============================================================================
+// Module: p8_mul_div_unit
 // Description: RV64M (and RV32M when P_XLEN=32) Multiply/Divide execution unit
 //              for the 8-stage, 3-wide superscalar Alkaid P8 core.
 //
@@ -29,7 +753,7 @@
 //                - Structurally bounded to 16-bit carry chains -> Yosys
 //                  6-LUT LTP <= 12 and SCC = 0.
 // ============================================================================
-module p8_mul_div_unit #(
+module p8_mul_div_unit_booth #(
     parameter int P_XLEN       = p8_pkg::p_xlen,
     parameter int P_TAG_W      = p8_pkg::p_tag_w,
     parameter int P_ENABLE_ZBC = p8_pkg::p_enable_zbc
@@ -297,14 +1021,14 @@ module p8_mul_div_unit #(
     logic                wb_skid_valid_q;
     logic [p_mul_en_fans-1:0]   mul_pipe_en_q;
     logic [p_mul_en_fans-1:0]   mul_pipe_en_v;
-    (* keep = 1 *) logic [p_div_idle_fans-1:0] div_idle_grp_q;
+    logic [p_div_idle_fans-1:0] div_idle_grp_q;
     localparam int p_div_st_fans = 3 * p_xlen_slices;
-    (* keep = 1 *) logic [p_div_st_fans-1:0]   div_prepa_rep_q;
-    (* keep = 1 *) logic [p_div_st_fans-1:0]   div_prepb_rep_q;
-    (* keep = 1 *) logic [p_div_st_fans-1:0]   div_prepc_rep_q;
-    (* keep = 1 *) logic [p_div_st_fans-1:0]   div_runb_rep_q;
-    (* keep = 1 *) logic [p_cnt_w-1:0]         div_cnt_rem_q  [0:p_x_blks-1];
-    (* keep = 1 *) logic [p_cnt_w-1:0]         div_cnt_quot_q [0:p_x_blks-1];
+    logic [p_div_st_fans-1:0]   div_prepa_rep_q;
+    logic [p_div_st_fans-1:0]   div_prepb_rep_q;
+    logic [p_div_st_fans-1:0]   div_prepc_rep_q;
+    logic [p_div_st_fans-1:0]   div_runb_rep_q;
+    logic [p_cnt_w-1:0]         div_cnt_rem_q  [0:p_x_blks-1];
+    logic [p_cnt_w-1:0]         div_cnt_quot_q [0:p_x_blks-1];
     logic                wk_valid_q;
     logic [P_TAG_W-1:0]  wb_tag_q;
     logic [4:0]          wb_rd_q;

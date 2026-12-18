@@ -25,7 +25,7 @@
 // ============================================================================
 // 文件名: mmu_top.sv
 // 描述  : Alkaid RISC-V Sv39 / Sv32 MMU 顶层模块
-//         集成 L1 ITLB + L1 DTLB + 共享 L2 STLB + 硬件 PTW + IFU/LSU 缺失仲裁器
+//         集成 L1 ITLB + L1 DTLB + BRAM 映射共享 L2 STLB + 硬件 PTW + IFU/LSU 缺失仲裁器
 //         - Sv39 (SV32_MODE=0, XLEN=64 默认): 39-bit VA, 56-bit PA, 8-bit ASID, 4KB/2MB/1GB
 //         - Sv32 (SV32_MODE=1, XLEN=32 / ALKAID_ENABLE_MMU_SV32): 32-bit VA, 34-bit PA, 9-bit ASID, 4KB/4MB
 //         - AXI_DATA_WIDTH (32/64/128) 独立于 XLEN 配置
@@ -38,11 +38,11 @@
 
 module mmu_top #(
     parameter int ENABLE_TLB_COALESCING = 1,                        // 1: 启用 4 页合并 + L0 4-PTE 突发; 0: 标准单页 TLB
-    parameter int L1_ITLB_ENTRIES       = 16,                       // L1 ITLB 物理表项数
-    parameter int L1_DTLB_ENTRIES       = 16,                       // L1 DTLB 物理表项数
+    parameter int L1_ITLB_ENTRIES       = 4,                        // L1 ITLB 物理表项数（合并后最多覆盖 16 个 4KB 页）
+    parameter int L1_DTLB_ENTRIES       = 4,                        // L1 DTLB 物理表项数（合并后最多覆盖 16 个 4KB 页）
     parameter int L2_STLB_SETS          = 64,                       // L2 STLB 组数
     parameter int L2_STLB_WAYS          = 4,                        // L2 STLB 路数
-    parameter int L2_SUPER_ENTRIES      = 8,                        // L2 STLB 大页/巨页旁路项数
+    parameter int L2_SUPER_ENTRIES      = 4,                        // L2 STLB 大页/巨页旁路项数
     parameter int AXI_ID_WIDTH          = 4,                        // AXI4 ID 位宽
     parameter int AXI_ADDR_WIDTH        = 64,                       // AXI4 地址位宽
     parameter int AXI_DATA_WIDTH        = 64,                       // AXI4 数据位宽（独立于 XLEN，支持 32/64/128）
@@ -143,6 +143,10 @@ module mmu_top #(
     localparam int PA_HI_W  = PA_WIDTH - 12;
     localparam int VA_HI_W  = VA_WIDTH - 12;
 
+    // 显式吸收兼容参数 REGISTER_ITLB_RESP
+    logic unused_reg_itlb_resp;
+    assign unused_reg_itlb_resp = REGISTER_ITLB_RESP;
+
     // ------------------------------------------------------------------------
     // SATP 字段解包与有效特权级计算
     // ------------------------------------------------------------------------
@@ -179,8 +183,7 @@ module mmu_top #(
         end
     endgenerate
 
-    // 锁存上一拍有效 satp 字段，检测 csrw satp 切换；
-    // satp 切换时仅中止在途推测性 PTW 并阻断陈旧回填，不冲刷既有带 ASID 标记的 TLB 表项
+    // 锁存上一拍有效 satp 字段，检测 csrw satp 切换
     logic [MODE_W-1:0]     satp_mode_q;
     logic [ASID_WIDTH-1:0] satp_asid_q;
     logic [PPN_W-1:0]      satp_ppn_q;
@@ -222,7 +225,6 @@ module mmu_top #(
 
     generate
         if (SV32_MODE) begin : g_canon_sv32
-            // Sv32 32 位虚拟地址无需符号扩展规范检查
             assign ifu_va_canon = 1'b1;
             assign lsu_va_canon = 1'b1;
         end else begin : g_canon_sv39
@@ -323,10 +325,10 @@ module mmu_top #(
     // 缺失仲裁与 L2 STLB / PTW 控制状态机（LSU 优先级高于 IFU）
     // ------------------------------------------------------------------------
     typedef enum logic [1:0] {
-        MISS_IDLE      = 2'd0, // 空闲，仲裁 LSU/IFU 缺失
-        MISS_STLB_WAIT = 2'd1, // 等待 L2 STLB 同步读响应
-        MISS_PTW_WAIT  = 2'd2, // 等待 PTW 页表遍历完成
-        MISS_REFILL    = 2'd3  // 等待寄存回填级写入 L1 TLB，防止重复发起缺失
+        MISS_IDLE      = 2'd0,
+        MISS_STLB_WAIT = 2'd1,
+        MISS_PTW_WAIT  = 2'd2,
+        MISS_REFILL    = 2'd3
     } miss_state_t;
 
     miss_state_t           miss_state_q;
@@ -335,10 +337,8 @@ module mmu_top #(
     logic [1:0]            miss_acc_q;
     logic [1:0]            miss_priv_q;
 
-    // L1 缺失到 L2 STLB 查表的单拍寄存请求脉冲
     logic                  stlb_req_valid_q;
 
-    // L2 STLB / PTW 到 L1 ITLB / L1 DTLB 的单拍寄存回填流水级
     logic                  l1_refill_valid_q;
     logic                  l1_refill_is_lsu_q;
     logic [TAG_W-1:0]      l1_refill_tag_q;
@@ -350,11 +350,9 @@ module mmu_top #(
     logic [PPN_W-1:0]      l1_refill_ppn_q;
     logic [5:0]            l1_refill_perm_q;
 
-    // 记录刚完成回填的通道（防止回填后次拍重放时重复计入 L1 Hit 性能计数器）
     logic                  just_refilled_ifu_q;
     logic                  just_refilled_lsu_q;
 
-    // 性能计数器组合脉冲
     logic                  perf_itlb_hit_comb;
     logic                  perf_itlb_miss_comb;
     logic                  perf_dtlb_hit_comb;
@@ -364,7 +362,6 @@ module mmu_top #(
     logic                  perf_ptw_req_comb;
     logic                  perf_coal_fill_comb;
 
-    // 缺失处理控制组合信号
     logic                  accept_lsu_miss;
     logic                  accept_ifu_miss;
     logic                  stlb_hit_refill;
@@ -380,7 +377,6 @@ module mmu_top #(
     assign stlb_req_valid  = stlb_req_valid_q && !mmu_flush_abort;
     assign stlb_req_va     = miss_va_q[VA_EFF_W-1:0];
 
-    // 检查当前 IFU/LSU 请求是否仍与在途缺失页号和特权级一致
     logic ifu_miss_still_matches;
     logic lsu_miss_still_matches;
     logic ifu_stlb_cancelled;
@@ -418,27 +414,14 @@ module mmu_top #(
     assign l1_refill_ppn       = l1_refill_ppn_q;
     assign l1_refill_perm      = l1_refill_perm_q;
 
-    // 缺失状态机与 L1 寄存回填级时序逻辑
+    // 缺失控制状态机时序逻辑（带异步复位）
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            miss_state_q          <= MISS_IDLE;
-            miss_is_lsu_q         <= 1'b0;
-            miss_va_q             <= '0;
-            miss_acc_q            <= mmu_pkg::ACC_LOAD;
-            miss_priv_q           <= mmu_pkg::PRIV_S;
-            stlb_req_valid_q      <= 1'b0;
-            l1_refill_valid_q     <= 1'b0;
-            l1_refill_is_lsu_q    <= 1'b0;
-            l1_refill_tag_q       <= '0;
-            l1_refill_asid_q      <= '0;
-            l1_refill_global_q    <= 1'b0;
-            l1_refill_pg_size_q   <= mmu_pkg::PG_4K;
-            l1_refill_is_coal_q   <= 1'b0;
-            l1_refill_sub_valid_q <= 4'b0000;
-            l1_refill_ppn_q       <= '0;
-            l1_refill_perm_q      <= 6'd0;
-            just_refilled_ifu_q   <= 1'b0;
-            just_refilled_lsu_q   <= 1'b0;
+            miss_state_q        <= MISS_IDLE;
+            stlb_req_valid_q    <= 1'b0;
+            l1_refill_valid_q   <= 1'b0;
+            just_refilled_ifu_q <= 1'b0;
+            just_refilled_lsu_q <= 1'b0;
         end else begin
             just_refilled_ifu_q <= itlb_refill_valid;
             just_refilled_lsu_q <= dtlb_refill_valid;
@@ -448,37 +431,13 @@ module mmu_top #(
                 stlb_req_valid_q  <= 1'b0;
                 l1_refill_valid_q <= 1'b0;
             end else begin
-                stlb_req_valid_q <= accept_lsu_miss || accept_ifu_miss;
-
-                if (l1_refill_en_comb) begin
-                    l1_refill_valid_q     <= 1'b1;
-                    l1_refill_is_lsu_q    <= miss_is_lsu_q;
-                    l1_refill_tag_q       <= stlb_hit_refill ? stlb_resp_tag       : ptw_resp_tag;
-                    l1_refill_asid_q      <= stlb_hit_refill ? stlb_resp_asid      : ptw_resp_asid;
-                    l1_refill_global_q    <= stlb_hit_refill ? stlb_resp_global    : ptw_resp_global;
-                    l1_refill_pg_size_q   <= stlb_hit_refill ? stlb_resp_pg_size   : ptw_resp_pg_size;
-                    l1_refill_is_coal_q   <= stlb_hit_refill ? stlb_resp_is_coal   : ptw_resp_is_coal;
-                    l1_refill_sub_valid_q <= stlb_hit_refill ? stlb_resp_sub_valid : ptw_resp_sub_valid;
-                    l1_refill_ppn_q       <= stlb_hit_refill ? stlb_resp_ppn       : ptw_resp_ppn;
-                    l1_refill_perm_q      <= stlb_hit_refill ? stlb_resp_perm      : ptw_resp_perm;
-                end else begin
-                    l1_refill_valid_q     <= 1'b0;
-                end
+                stlb_req_valid_q  <= accept_lsu_miss || accept_ifu_miss;
+                l1_refill_valid_q <= l1_refill_en_comb;
 
                 case (miss_state_q)
                     MISS_IDLE: begin
-                        if (accept_lsu_miss) begin
-                            miss_is_lsu_q <= 1'b1;
-                            miss_va_q     <= lsu_req_va_i;
-                            miss_acc_q    <= lsu_req_acc_type_i;
-                            miss_priv_q   <= lsu_eff_priv;
-                            miss_state_q  <= MISS_STLB_WAIT;
-                        end else if (accept_ifu_miss) begin
-                            miss_is_lsu_q <= 1'b0;
-                            miss_va_q     <= ifu_req_va_i;
-                            miss_acc_q    <= mmu_pkg::ACC_FETCH;
-                            miss_priv_q   <= ifu_eff_priv;
-                            miss_state_q  <= MISS_STLB_WAIT;
+                        if (accept_lsu_miss || accept_ifu_miss) begin
+                            miss_state_q <= MISS_STLB_WAIT;
                         end
                     end
 
@@ -512,6 +471,37 @@ module mmu_top #(
                         miss_state_q <= MISS_IDLE;
                     end
                 endcase
+            end
+        end
+    end
+
+    // 缺失与回填数据通路寄存器（无异步复位）
+    always_ff @(posedge clk) begin
+        if (!mmu_flush_abort) begin
+            if (l1_refill_en_comb) begin
+                l1_refill_is_lsu_q    <= miss_is_lsu_q;
+                l1_refill_tag_q       <= stlb_hit_refill ? stlb_resp_tag       : ptw_resp_tag;
+                l1_refill_asid_q      <= stlb_hit_refill ? stlb_resp_asid      : ptw_resp_asid;
+                l1_refill_global_q    <= stlb_hit_refill ? stlb_resp_global    : ptw_resp_global;
+                l1_refill_pg_size_q   <= stlb_hit_refill ? stlb_resp_pg_size   : ptw_resp_pg_size;
+                l1_refill_is_coal_q   <= stlb_hit_refill ? stlb_resp_is_coal   : ptw_resp_is_coal;
+                l1_refill_sub_valid_q <= stlb_hit_refill ? stlb_resp_sub_valid : ptw_resp_sub_valid;
+                l1_refill_ppn_q       <= stlb_hit_refill ? stlb_resp_ppn       : ptw_resp_ppn;
+                l1_refill_perm_q      <= stlb_hit_refill ? stlb_resp_perm      : ptw_resp_perm;
+            end
+
+            if (miss_state_q == MISS_IDLE) begin
+                if (accept_lsu_miss) begin
+                    miss_is_lsu_q <= 1'b1;
+                    miss_va_q     <= lsu_req_va_i;
+                    miss_acc_q    <= lsu_req_acc_type_i;
+                    miss_priv_q   <= lsu_eff_priv;
+                end else if (accept_ifu_miss) begin
+                    miss_is_lsu_q <= 1'b0;
+                    miss_va_q     <= ifu_req_va_i;
+                    miss_acc_q    <= mmu_pkg::ACC_FETCH;
+                    miss_priv_q   <= ifu_eff_priv;
+                end
             end
         end
     end
@@ -618,9 +608,7 @@ module mmu_top #(
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin
                     dtlb_resp_valid_q <= 1'b0;
-                    dtlb_resp_ppn_q   <= '0;
                     dtlb_resp_fault_q <= 1'b0;
-                    dtlb_resp_cause_q <= 4'd0;
                 end else if (mmu_flush_abort || !lsu_req_valid_i || !lsu_trans_en) begin
                     dtlb_resp_valid_q <= 1'b0;
                 end else if (dtlb_resp_valid_q) begin
@@ -629,8 +617,14 @@ module mmu_top #(
                     end
                 end else if (lsu_lookup_hit_or_fault) begin
                     dtlb_resp_valid_q <= 1'b1;
-                    dtlb_resp_ppn_q   <= dtlb_pa[PA_EFF_W-1:12];
                     dtlb_resp_fault_q <= lsu_page_fault || lsu_ptw_fault_act;
+                end
+            end
+
+            always_ff @(posedge clk) begin
+                if (!mmu_flush_abort && lsu_req_valid_i && lsu_trans_en &&
+                    !dtlb_resp_valid_q && lsu_lookup_hit_or_fault) begin
+                    dtlb_resp_ppn_q   <= dtlb_pa[PA_EFF_W-1:12];
                     dtlb_resp_cause_q <= lsu_page_fault    ? mmu_pkg::page_fault_cause(lsu_req_acc_type_i) :
                                          lsu_ptw_fault_act ? ptw_resp_fault_cause : 4'd0;
                 end
