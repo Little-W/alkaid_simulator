@@ -960,12 +960,29 @@ module p8_l1_dcache_4bank #(
 
     assign s2_ld0_any_hit = |s2_ld0_hit_vec;
 
-    always_comb begin
-        s2_ld0_data_mux = '0;
-        for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-            s2_ld0_data_mux = s2_ld0_data_mux | ({p_bus_w{s2_ld0_hit_vec[w]}} & way_rdata_a[w]);
+    generate
+        if (P_NUM_WAYS == 4) begin : g_ld0_mux4
+            logic [1:0] s2_ld0_way_sel;
+            assign s2_ld0_way_sel[0] = s2_ld0_hit_vec[1] || s2_ld0_hit_vec[3];
+            assign s2_ld0_way_sel[1] = s2_ld0_hit_vec[2] || s2_ld0_hit_vec[3];
+            always_comb begin
+                case (s2_ld0_way_sel)
+                    2'd0:    s2_ld0_data_mux = way_rdata_a[0];
+                    2'd1:    s2_ld0_data_mux = way_rdata_a[1];
+                    2'd2:    s2_ld0_data_mux = way_rdata_a[2];
+                    default: s2_ld0_data_mux = way_rdata_a[3];
+                endcase
+            end
         end
-    end
+        else begin : g_ld0_mux_gen
+            always_comb begin
+                s2_ld0_data_mux = '0;
+                for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                    s2_ld0_data_mux = s2_ld0_data_mux | ({p_bus_w{s2_ld0_hit_vec[w]}} & way_rdata_a[w]);
+                end
+            end
+        end
+    endgenerate
 
     genvar g_fb0;
     generate

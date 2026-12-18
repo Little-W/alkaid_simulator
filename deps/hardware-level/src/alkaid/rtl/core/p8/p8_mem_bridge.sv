@@ -455,11 +455,8 @@ module p8_mem_bridge #(
 
             assign m0_ar_fire = i_if_axi_arvalid && i_m0_axi_arready;
 
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    m0_arid_q <= '0;
-                end
-                else if (m0_ar_fire) begin
+            always_ff @(posedge clk) begin
+                if (m0_ar_fire) begin
                     m0_arid_q <= i_if_axi_arid;
                 end
             end
@@ -670,16 +667,12 @@ module p8_mem_bridge #(
     logic [P_CORE_ID_W-1:0] m1_wr_awid_q;
     logic [1:0]             m1_wr_out_q;
     logic                   m1_wr_is_amo_q;
-    logic [7:0]             m1_wr_is_amo_rep_q;
     logic                   m1_wr_amo_start;
     logic                   m1_wr_sel_amo;
-    logic [7:0]             m1_wr_sel_amo_rep;
     logic                   m1_wr_adapter_busy;
     logic                   m1_aw_fire;
     logic                   m1_b_fire;
     logic                   m1_wr_busy;
-    logic                   st_wr_is_mmio;
-    logic                   amo_wr_is_mmio;
     logic                   m1_wr_is_mmio;
 
     logic                   wr_awvalid;
@@ -699,55 +692,31 @@ module p8_mem_bridge #(
 
     assign m1_wr_sel_amo   = m1_wr_is_amo_q || m1_wr_amo_start;
 
-    genvar g_ws;
-    generate
-        for (g_ws = 0; g_ws < 8; g_ws = g_ws + 1) begin : g_wr_sel_rep
-            assign m1_wr_sel_amo_rep[g_ws] = m1_wr_is_amo_rep_q[g_ws] || m1_wr_amo_start;
-        end
-    endgenerate
+    assign wr_awvalid          = m1_wr_sel_amo ? i_amo_axi_awvalid : i_st_axi_awvalid;
+    assign wr_awid             = m1_wr_sel_amo ? i_amo_axi_awid    : i_st_axi_awid;
+    assign wr_awlen            = m1_wr_sel_amo ? i_amo_axi_awlen   : i_st_axi_awlen;
+    assign wr_awsize           = m1_wr_sel_amo ? i_amo_axi_awsize  : i_st_axi_awsize;
+    assign wr_awburst          = m1_wr_sel_amo ? i_amo_axi_awburst : i_st_axi_awburst;
+    assign wr_wvalid           = m1_wr_sel_amo ? i_amo_axi_wvalid  : i_st_axi_wvalid;
+    assign wr_wstrb            = m1_wr_sel_amo ? i_amo_axi_wstrb   : i_st_axi_wstrb;
+    assign wr_wlast            = m1_wr_sel_amo ? i_amo_axi_wlast   : i_st_axi_wlast;
+    assign wr_awaddr           = m1_wr_sel_amo ? i_amo_axi_awaddr  : i_st_axi_awaddr;
+    assign wr_wdata            = m1_wr_sel_amo ? i_amo_axi_wdata   : i_st_axi_wdata;
 
-    assign wr_awvalid          = m1_wr_sel_amo_rep[0] ? i_amo_axi_awvalid : i_st_axi_awvalid;
-    assign wr_awid             = m1_wr_sel_amo_rep[0] ? i_amo_axi_awid    : i_st_axi_awid;
-    assign wr_awlen            = m1_wr_sel_amo_rep[0] ? i_amo_axi_awlen   : i_st_axi_awlen;
-    assign wr_awsize           = m1_wr_sel_amo_rep[0] ? i_amo_axi_awsize  : i_st_axi_awsize;
-    assign wr_awburst          = m1_wr_sel_amo_rep[0] ? i_amo_axi_awburst : i_st_axi_awburst;
-    assign wr_wvalid           = m1_wr_sel_amo_rep[0] ? i_amo_axi_wvalid  : i_st_axi_wvalid;
-    assign wr_wstrb            = m1_wr_sel_amo_rep[0] ? i_amo_axi_wstrb   : i_st_axi_wstrb;
-    assign wr_wlast            = m1_wr_sel_amo_rep[0] ? i_amo_axi_wlast   : i_st_axi_wlast;
-
-    assign wr_awaddr[15:0]          = m1_wr_sel_amo_rep[1] ? i_amo_axi_awaddr[15:0]          : i_st_axi_awaddr[15:0];
-    assign wr_awaddr[31:16]         = m1_wr_sel_amo_rep[2] ? i_amo_axi_awaddr[31:16]         : i_st_axi_awaddr[31:16];
-    assign wr_awaddr[P_PA_W-1:32]   = m1_wr_sel_amo_rep[3] ? i_amo_axi_awaddr[P_PA_W-1:32]   : i_st_axi_awaddr[P_PA_W-1:32];
-
-    assign wr_wdata[15:0]           = m1_wr_sel_amo_rep[4] ? i_amo_axi_wdata[15:0]           : i_st_axi_wdata[15:0];
-    assign wr_wdata[31:16]          = m1_wr_sel_amo_rep[5] ? i_amo_axi_wdata[31:16]          : i_st_axi_wdata[31:16];
-    assign wr_wdata[47:32]          = m1_wr_sel_amo_rep[6] ? i_amo_axi_wdata[47:32]          : i_st_axi_wdata[47:32];
-    assign wr_wdata[63:48]          = m1_wr_sel_amo_rep[7] ? i_amo_axi_wdata[63:48]          : i_st_axi_wdata[63:48];
-
-    assign m1_b_fire      = i_m1_axi_bvalid && o_m1_axi_bready;
-    assign st_wr_is_mmio  = (i_st_axi_awaddr[P_PA_W-1:31]  == {p_mmio_hi_w{1'b0}});
-    assign amo_wr_is_mmio = (i_amo_axi_awaddr[P_PA_W-1:31] == {p_mmio_hi_w{1'b0}});
-    assign m1_wr_is_mmio  = m1_wr_sel_amo_rep[0] ? amo_wr_is_mmio : st_wr_is_mmio;
+    assign m1_b_fire           = i_m1_axi_bvalid && o_m1_axi_bready;
+    assign m1_wr_is_mmio       = (wr_awaddr[P_PA_W-1:31] == {p_mmio_hi_w{1'b0}});
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            m1_wr_awid_q       <= '0;
-            m1_wr_out_q        <= 2'd0;
-            m1_wr_is_amo_q     <= 1'b0;
-            m1_wr_is_amo_rep_q <= 8'h00;
+            m1_wr_out_q    <= 2'd0;
+            m1_wr_is_amo_q <= 1'b0;
         end
         else begin
-            if (m1_aw_fire) begin
-                m1_wr_awid_q <= wr_awid;
-            end
-
             if (m1_wr_amo_start) begin
-                m1_wr_is_amo_q     <= 1'b1;
-                m1_wr_is_amo_rep_q <= 8'hFF;
+                m1_wr_is_amo_q <= 1'b1;
             end
             else if (m1_b_fire && (m1_wr_out_q == 2'd1)) begin
-                m1_wr_is_amo_q     <= 1'b0;
-                m1_wr_is_amo_rep_q <= 8'h00;
+                m1_wr_is_amo_q <= 1'b0;
             end
 
             if (m1_aw_fire && (!m1_b_fire) && (m1_wr_out_q != 2'd3)) begin
@@ -756,6 +725,12 @@ module p8_mem_bridge #(
             else if ((!m1_aw_fire) && m1_b_fire && (m1_wr_out_q != 2'd0)) begin
                 m1_wr_out_q <= m1_wr_out_q - 2'd1;
             end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if (m1_aw_fire) begin
+            m1_wr_awid_q <= wr_awid;
         end
     end
 
@@ -1022,7 +997,7 @@ module p8_mem_bridge #(
     // PTW reads wait for both Store Buffer writes and in-flight AXI writes.
     assign mshr_req_elig  = i_mshr_axi_arvalid;
     assign mmio_req_elig  = i_mmio_axi_arvalid && (!m1_wr_busy);
-    assign ptw_req_elig   = i_ptw_axi_arvalid  && (!m1_wr_busy) && (!i_lsu_write_busy);
+    assign ptw_req_elig   = P_ENABLE_MMU_SV39 && i_ptw_axi_arvalid && (!m1_wr_busy) && (!i_lsu_write_busy);
     assign amo_req_elig   = i_amo_axi_arvalid  && (!m1_wr_busy);
     assign amo_rd_is_mmio = (i_amo_axi_araddr[P_PA_W-1:31] == {p_mmio_hi_w{1'b0}});
 
@@ -1122,23 +1097,24 @@ module p8_mem_bridge #(
             m1_rd_state_q <= M1_RD_IDLE;
             m1_rd_src_q   <= M1_SRC_NONE;
             m1_rr_turn_q  <= 2'd0;
-            m1_rd_arid_q  <= '0;
         end
         else begin
             m1_rd_state_q <= m1_rd_state_nxt;
             m1_rd_src_q   <= m1_rd_src_nxt;
             m1_rr_turn_q  <= m1_rr_turn_nxt;
+        end
+    end
 
-            if (m1_ar_fire) begin
-                if (ar_sel == M1_SRC_MSHR) begin
-                    m1_rd_arid_q <= i_mshr_axi_arid;
-                end
-                else if (ar_sel == M1_SRC_MMIO) begin
-                    m1_rd_arid_q <= i_mmio_axi_arid;
-                end
-                else if (ar_sel == M1_SRC_AMO) begin
-                    m1_rd_arid_q <= i_amo_axi_arid;
-                end
+    always_ff @(posedge clk) begin
+        if (m1_ar_fire) begin
+            if (ar_sel == M1_SRC_MSHR) begin
+                m1_rd_arid_q <= i_mshr_axi_arid;
+            end
+            else if (ar_sel == M1_SRC_MMIO) begin
+                m1_rd_arid_q <= i_mmio_axi_arid;
+            end
+            else if (ar_sel == M1_SRC_AMO) begin
+                m1_rd_arid_q <= i_amo_axi_arid;
             end
         end
     end
@@ -1156,14 +1132,14 @@ module p8_mem_bridge #(
                                     o_m1_axi_rready && i_m1_axi_rlast;
 
             always_comb begin
-                o_m1_axi_arid    = '0;
-                o_m1_axi_araddr  = '0;
-                o_m1_axi_arlen   = 8'd0;
-                o_m1_axi_arsize  = 3'd3;
-                o_m1_axi_arburst = 2'b01;
-                o_m1_axi_arlock  = 1'b0;
-                o_m1_axi_arcache = p_axi_cache_norm;
-                o_m1_axi_arprot  = p_axi_prot_data;
+                o_m1_axi_arid    = 'x;
+                o_m1_axi_araddr  = 'x;
+                o_m1_axi_arlen   = 'x;
+                o_m1_axi_arsize  = 'x;
+                o_m1_axi_arburst = 'x;
+                o_m1_axi_arlock  = 1'bx;
+                o_m1_axi_arcache = 'x;
+                o_m1_axi_arprot  = 'x;
                 o_m1_axi_arqos   = 4'b0000;
                 o_m1_axi_arvalid = 1'b0;
 
@@ -1632,45 +1608,40 @@ module p8_mem_bridge #(
     // ------------------------------------------------------------------------
     // 4a. I-TLB Adapter: 1-cycle IF1->IF2 registered lookup into mmu_top
     // ------------------------------------------------------------------------
-    localparam int p_xlen_slices = (P_XLEN + 15) / 16;
-
     logic                     itlb_if2_valid_q;
     logic [P_XLEN-1:0]        itlb_if2_va_q;
     logic                     itlb_if2_stall;
     logic                     itlb_miss_seen_q;
-    logic [p_xlen_slices-1:0] itlb_miss_seen_rep_q;
     logic                     itlb_miss_done_q;
     logic                     itlb_if2_load_base;
+    logic                     itlb_va_load;
 
     assign itlb_if2_stall     = itlb_if2_valid_q && ifu_sv39_en && i_mmu_ifu_stall;
     assign itlb_if2_load_base = i_if_itlb_req_valid && (!i_mmu_sfence_busy) && (!itlb_if2_stall);
+    assign itlb_va_load       = itlb_if2_load_base && (!itlb_miss_seen_q);
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            itlb_if2_valid_q     <= 1'b0;
-            itlb_miss_seen_q     <= 1'b0;
-            itlb_miss_seen_rep_q <= '0;
-            itlb_miss_done_q     <= 1'b0;
+            itlb_if2_valid_q <= 1'b0;
+            itlb_miss_seen_q <= 1'b0;
+            itlb_miss_done_q <= 1'b0;
         end
         else if (i_if_redirect_valid) begin
-            itlb_if2_valid_q     <= itlb_if2_load_base;
-            itlb_miss_seen_q     <= 1'b0;
-            itlb_miss_seen_rep_q <= '0;
-            itlb_miss_done_q     <= 1'b0;
+            itlb_if2_valid_q <= itlb_if2_load_base;
+            itlb_miss_seen_q <= 1'b0;
+            itlb_miss_done_q <= 1'b0;
         end
         else begin
-            if (itlb_if2_load_base && (!itlb_miss_seen_q)) begin
+            if (itlb_va_load) begin
                 itlb_if2_valid_q <= 1'b1;
             end
 
             if (itlb_if2_valid_q && ifu_sv39_en && i_mmu_ifu_stall) begin
-                itlb_miss_seen_q     <= 1'b1;
-                itlb_miss_seen_rep_q <= {p_xlen_slices{1'b1}};
+                itlb_miss_seen_q <= 1'b1;
             end
             else if (itlb_miss_seen_q && i_mmu_ifu_resp_valid && (!i_mmu_ifu_stall)) begin
                 if (i_mmu_ifu_resp_fault) begin
-                    itlb_miss_seen_q     <= 1'b0;
-                    itlb_miss_seen_rep_q <= '0;
+                    itlb_miss_seen_q <= 1'b0;
                 end
                 else begin
                     itlb_miss_done_q <= 1'b1;
@@ -1679,33 +1650,19 @@ module p8_mem_bridge #(
         end
     end
 
-    genvar g_itlb;
-    generate
-        for (g_itlb = 0; g_itlb < p_xlen_slices; g_itlb = g_itlb + 1) begin : g_itlb_va_slice
-            localparam int p_lo = g_itlb * 16;
-            localparam int p_hi = ((p_lo + 15) < P_XLEN) ? (p_lo + 15) : (P_XLEN - 1);
-            logic slice_load;
-
-            assign slice_load = itlb_if2_load_base && (!itlb_miss_seen_rep_q[g_itlb]);
-
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    itlb_if2_va_q[p_hi:p_lo] <= '0;
-                end
-                else if (slice_load) begin
-                    itlb_if2_va_q[p_hi:p_lo] <= i_if_itlb_req_vaddr[p_hi:p_lo];
-                end
-            end
+    always_ff @(posedge clk) begin
+        if (itlb_va_load) begin
+            itlb_if2_va_q <= i_if_itlb_req_vaddr;
         end
-    endgenerate
+    end
 
     // Ready depends only on registered IF2 state & mmu_top outputs (zero combinational loop)
     assign o_if_itlb_req_ready      = (!i_mmu_sfence_busy) && (!itlb_if2_stall) && (!itlb_miss_seen_q);
-    assign o_itlb_miss_replay_valid = itlb_miss_done_q && (!i_if_fb_busy);
-    assign o_itlb_miss_replay_pc    = itlb_if2_va_q;
+    assign o_itlb_miss_replay_valid = P_ENABLE_MMU_SV39 && itlb_miss_done_q && (!i_if_fb_busy);
+    assign o_itlb_miss_replay_pc    = P_ENABLE_MMU_SV39 ? itlb_if2_va_q : {P_XLEN{1'b0}};
 
     assign o_mmu_ifu_req_valid      = itlb_if2_valid_q && ifu_sv39_en;
-    assign o_mmu_ifu_req_va         = va_to_64(itlb_if2_va_q);
+    assign o_mmu_ifu_req_va         = P_ENABLE_MMU_SV39 ? va_to_64(itlb_if2_va_q) : 64'd0;
 
     assign o_if_itlb_resp_valid     = ifu_sv39_en ? (itlb_if2_valid_q && i_mmu_ifu_resp_valid) :
                                                     itlb_if2_valid_q;
@@ -1720,9 +1677,7 @@ module p8_mem_bridge #(
     // 4b. D-TLB Adapter: 2->1 Round-Robin Arbitration + Direct Bypass
     // ------------------------------------------------------------------------
     logic                     dtlb_rr_q;
-    logic [p_xlen_slices-1:0] dtlb_rr_rep_q;
     logic                     dtlb_miss_pend_q;
-    logic [p_xlen_slices-1:0] dtlb_miss_pend_rep_q;
     logic [P_XLEN-1:0]        dtlb_miss_va_q;
     logic [1:0]               dtlb_miss_acc_q;
     logic                     dtlb_fault_pend_q;
@@ -1753,60 +1708,32 @@ module p8_mem_bridge #(
     assign dtlb_any_req = dtlb_sel_p0 || dtlb_sel_p1;
 
     assign dtlb_arb_acc = dtlb_sel_p1 ? dtlb1_acc : dtlb0_acc;
+    assign dtlb_arb_va  = dtlb_sel_p1 ? i_dtlb1_va : i_dtlb0_va;
+    assign dtlb_req_va  = dtlb_miss_pend_q ? dtlb_miss_va_q : dtlb_arb_va;
 
-    genvar g_dtlb;
-    generate
-        for (g_dtlb = 0; g_dtlb < p_xlen_slices; g_dtlb = g_dtlb + 1) begin : g_dtlb_va_slice
-            localparam int p_lo = g_dtlb * 16;
-            localparam int p_hi = ((p_lo + 15) < P_XLEN) ? (p_lo + 15) : (P_XLEN - 1);
-            logic slice_sel_p1;
-
-            assign slice_sel_p1 = i_dtlb1_valid && ((!i_dtlb0_valid) || dtlb_rr_rep_q[g_dtlb]);
-            assign dtlb_arb_va[p_hi:p_lo] = slice_sel_p1 ? i_dtlb1_va[p_hi:p_lo] : i_dtlb0_va[p_hi:p_lo];
-            assign dtlb_req_va[p_hi:p_lo] = dtlb_miss_pend_rep_q[g_dtlb] ? dtlb_miss_va_q[p_hi:p_lo] : dtlb_arb_va[p_hi:p_lo];
-
-            // dtlb_miss_va_q is only consumed when dtlb_miss_pend_q == 1'b1;
-            // capturing dtlb_arb_va whenever !dtlb_miss_pend_q decouples the
-            // 64-bit register enable from satp/priv/fault-match/stall logic.
-            always_ff @(posedge clk or negedge rst_n) begin
-                if (!rst_n) begin
-                    dtlb_miss_va_q[p_hi:p_lo] <= '0;
-                end
-                else if (!dtlb_miss_pend_rep_q[g_dtlb]) begin
-                    dtlb_miss_va_q[p_hi:p_lo] <= dtlb_arb_va[p_hi:p_lo];
-                end
-            end
+    always_ff @(posedge clk) begin
+        if (!dtlb_miss_pend_q) begin
+            dtlb_miss_va_q  <= dtlb_arb_va;
+            dtlb_miss_acc_q <= dtlb_arb_acc;
         end
-    endgenerate
+    end
 
     // Hold a stalled Sv39/Sv32 D-TLB miss steady on mmu_top until response arrives or flush;
     // latch undelivered page faults so a replaying load/store cannot livelock against PTW.
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            dtlb_rr_q            <= 1'b0;
-            dtlb_rr_rep_q        <= '0;
-            dtlb_miss_pend_q     <= 1'b0;
-            dtlb_miss_pend_rep_q <= '0;
-            dtlb_miss_acc_q      <= p_acc_load;
-            dtlb_fault_pend_q    <= 1'b0;
-            dtlb_fault_vpn_q     <= '0;
-            dtlb_fault_acc_q     <= p_acc_load;
-            dtlb_fault_cause_q   <= 4'd0;
+            dtlb_rr_q         <= 1'b0;
+            dtlb_miss_pend_q  <= 1'b0;
+            dtlb_fault_pend_q <= 1'b0;
         end
         else begin
             if (lsu_sv39_en && (!dtlb_miss_pend_q) && i_dtlb0_valid && i_dtlb1_valid) begin
-                dtlb_rr_q     <= !dtlb_rr_q;
-                dtlb_rr_rep_q <= ~dtlb_rr_rep_q;
-            end
-
-            if (!dtlb_miss_pend_q) begin
-                dtlb_miss_acc_q <= dtlb_arb_acc;
+                dtlb_rr_q <= !dtlb_rr_q;
             end
 
             if (i_mem_flush || (!lsu_sv39_en)) begin
-                dtlb_miss_pend_q     <= 1'b0;
-                dtlb_miss_pend_rep_q <= '0;
-                dtlb_fault_pend_q    <= 1'b0;
+                dtlb_miss_pend_q  <= 1'b0;
+                dtlb_fault_pend_q <= 1'b0;
             end
             else begin
                 if (dtlb_fault_pend_q && (dtlb_p0_match_fault || dtlb_p1_match_fault)) begin
@@ -1815,21 +1742,25 @@ module p8_mem_bridge #(
 
                 if (dtlb_miss_pend_q) begin
                     if (i_mmu_lsu_resp_valid) begin
-                        dtlb_miss_pend_q     <= 1'b0;
-                        dtlb_miss_pend_rep_q <= '0;
+                        dtlb_miss_pend_q <= 1'b0;
                         if (i_mmu_lsu_resp_fault && (!dtlb_p0_match_pend) && (!dtlb_p1_match_pend)) begin
                             dtlb_fault_pend_q  <= 1'b1;
-                            dtlb_fault_vpn_q   <= dtlb_miss_va_q[p_vpn_hi:12];
-                            dtlb_fault_acc_q   <= dtlb_miss_acc_q;
-                            dtlb_fault_cause_q <= i_mmu_lsu_resp_fault_cause;
                         end
                     end
                 end
                 else if (dtlb_any_req && (!(dtlb_p0_match_fault || dtlb_p1_match_fault)) && i_mmu_lsu_stall) begin
-                    dtlb_miss_pend_q     <= 1'b1;
-                    dtlb_miss_pend_rep_q <= {p_xlen_slices{1'b1}};
+                    dtlb_miss_pend_q <= 1'b1;
                 end
             end
+        end
+    end
+
+    always_ff @(posedge clk) begin
+        if ((!i_mem_flush) && lsu_sv39_en && dtlb_miss_pend_q && i_mmu_lsu_resp_valid &&
+            i_mmu_lsu_resp_fault && (!dtlb_p0_match_pend) && (!dtlb_p1_match_pend)) begin
+            dtlb_fault_vpn_q   <= dtlb_miss_va_q[p_vpn_hi:12];
+            dtlb_fault_acc_q   <= dtlb_miss_acc_q;
+            dtlb_fault_cause_q <= i_mmu_lsu_resp_fault_cause;
         end
     end
 
@@ -1841,8 +1772,8 @@ module p8_mem_bridge #(
                                  (dtlb1_acc == dtlb_fault_acc_q);
 
     assign o_mmu_lsu_req_valid    = lsu_sv39_en && (dtlb_miss_pend_q || (dtlb_any_req && (!(dtlb_p0_match_fault || dtlb_p1_match_fault))));
-    assign o_mmu_lsu_req_va       = va_to_64(dtlb_req_va);
-    assign o_mmu_lsu_req_acc_type = dtlb_miss_pend_q ? dtlb_miss_acc_q : dtlb_arb_acc;
+    assign o_mmu_lsu_req_va       = P_ENABLE_MMU_SV39 ? va_to_64(dtlb_req_va) : 64'd0;
+    assign o_mmu_lsu_req_acc_type = P_ENABLE_MMU_SV39 ? (dtlb_miss_pend_q ? dtlb_miss_acc_q : dtlb_arb_acc) : p_acc_load;
     assign o_mmu_lsu_ex_hold      = 1'b0;
 
     // If a replayed MEM1 request matches the completing pending miss, deliver immediately

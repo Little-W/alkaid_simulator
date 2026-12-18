@@ -30,8 +30,10 @@ module p8_icq_issue #(
     parameter int P_UOP_W           = p8_pkg::p_uop_w,
     parameter int P_NUM_WAKEUP      = 3,
     parameter bit P_ENABLE_LATE_ALU = 1'b0,
-    parameter bit P_INORDER_2W      = 1'b0,
-    parameter int P_CNT_W           = $clog2(P_ICQ_DEPTH + 1)
+    parameter bit P_INORDER_2W          = 1'b0,
+    parameter bit P_ALU1_HAS_SHIFTER    = 1'b1,
+    parameter bit P_ALU1_HAS_LEFT_SHIFT = 1'b0,
+    parameter int P_CNT_W               = $clog2(P_ICQ_DEPTH + 1)
 ) (
     input  wire logic                              clk,
     input  wire logic                              rst_n,
@@ -132,9 +134,11 @@ module p8_icq_issue #(
     localparam int p_num_banks  = p_has_w3 ? 3 : 2;
     localparam int p_bank_depth = (P_ROB_DEPTH > 32) ? P_ROB_DEPTH : 32;
     localparam int p_row_w      = $clog2(p_bank_depth);
-    localparam int p_fbank_d    = (P_ICQ_DEPTH + p_num_banks - 1) / p_num_banks;
-    localparam int p_frow_w     = (p_fbank_d > 1) ? $clog2(p_fbank_d) : 1;
-    localparam bit p_pack_uop   = (P_UOP_W == p8_pkg::p_uop_w);
+    localparam int p_fbank_d       = (P_ICQ_DEPTH + p_num_banks - 1) / p_num_banks;
+    localparam int p_frow_w        = (p_fbank_d > 1) ? $clog2(p_fbank_d) : 1;
+    localparam bit p_pack_uop      = (P_UOP_W == p8_pkg::p_uop_w);
+    localparam bit p_compact_strip = (!p_pack_uop) && (P_UOP_W > 41);
+    localparam bit p_alu1_asym     = (P_NUM_ALU >= 2) && ((!P_ALU1_HAS_SHIFTER) || (!P_ALU1_HAS_LEFT_SHIFT));
 
     // Compact packed uop stored in Distributed RAM (191b for RV64)
     typedef struct packed {
@@ -188,7 +192,7 @@ module p8_icq_issue #(
         logic [1:0]          bank;
     } frb_ptr_t;
 
-    localparam int p_ram_uop_w = p_pack_uop ? $bits(icq_uop_t) : P_UOP_W;
+    localparam int p_ram_uop_w = p_pack_uop ? $bits(icq_uop_t) : (p_compact_strip ? (P_UOP_W - 9) : P_UOP_W);
     localparam int p_meta_w    = $bits(icq_meta_t);
     localparam int p_fmeta_w   = $bits(fpop_meta_t);
     localparam int p_ptr_w     = $bits(rb_ptr_t);
@@ -349,6 +353,7 @@ module p8_icq_issue #(
     logic [P_ISSUE_W-1:0]   enq_is_amo;
     logic [P_ISSUE_W-1:0]   enq_is_muldiv;
     logic [P_ISSUE_W-1:0]   enq_is_late_ok;
+    logic [P_ISSUE_W-1:0]   enq_is_alu0_only;
     logic [p_cls_w-1:0]     enq_uop_cls [0:P_ISSUE_W-1];
 
     genvar g_k;
@@ -396,11 +401,45 @@ module p8_icq_issue #(
                         (u.bru_op == p8_pkg::BR_BLTU)  ||
                         (u.bru_op == p8_pkg::BR_BGEU)))
                 );
+                if (!P_ALU1_HAS_SHIFTER) begin : g_a0_full_nosh
+                    assign enq_is_alu0_only[g_k] = p_alu1_asym && enq_is_alu[g_k] && (
+                        (u.alu_op == p8_pkg::ALU_SLL) ||
+                        (u.alu_op == p8_pkg::ALU_SRL) ||
+                        (u.alu_op == p8_pkg::ALU_SRA));
+                end
+                else if (!P_ALU1_HAS_LEFT_SHIFT) begin : g_a0_full_nosll
+                    assign enq_is_alu0_only[g_k] = p_alu1_asym && enq_is_alu[g_k] && (u.alu_op == p8_pkg::ALU_SLL);
+                end
+                else begin : g_a0_full_none
+                    assign enq_is_alu0_only[g_k] = 1'b0;
+                end
                 logic unused_u;
                 assign unused_u = ^u;
             end
             else begin : g_compact_uop
-                assign enq_uop_ram[g_k]    = enq_uop_vec[g_k];
+                if (p_compact_strip) begin : g_strip_uop
+                    logic [3:0] enq_op_sub;
+                    assign enq_uop_ram[g_k] = {enq_uop_vec[g_k][P_UOP_W-1:11], enq_uop_vec[g_k][1:0]};
+                    assign enq_op_sub       = enq_uop_vec[g_k][32:29];
+                    if (!P_ALU1_HAS_SHIFTER) begin : g_a0_cmp_nosh
+                        assign enq_is_alu0_only[g_k] = p_alu1_asym && enq_uop_vec[g_k][4] && (
+                            (enq_op_sub == p8_pkg::ALU_SLL) ||
+                            (enq_op_sub == p8_pkg::ALU_SRL) ||
+                            (enq_op_sub == p8_pkg::ALU_SRA));
+                    end
+                    else if (!P_ALU1_HAS_LEFT_SHIFT) begin : g_a0_cmp_nosll
+                        assign enq_is_alu0_only[g_k] = p_alu1_asym && enq_uop_vec[g_k][4] && (enq_op_sub == p8_pkg::ALU_SLL);
+                    end
+                    else begin : g_a0_cmp_none
+                        logic [3:0] unused_enq_op_sub;
+                        assign unused_enq_op_sub     = enq_op_sub;
+                        assign enq_is_alu0_only[g_k] = 1'b0;
+                    end
+                end
+                else begin : g_nostrip_uop
+                    assign enq_uop_ram[g_k]      = enq_uop_vec[g_k];
+                    assign enq_is_alu0_only[g_k] = 1'b0;
+                end
                 assign enq_rs1_unused[g_k] = enq_uop_vec[g_k][0];
                 assign enq_rs2_unused[g_k] = enq_uop_vec[g_k][1];
                 assign enq_is_serial[g_k]  = enq_uop_vec[g_k][2];
@@ -414,23 +453,25 @@ module p8_icq_issue #(
                 assign enq_is_late_ok[g_k] = P_ENABLE_LATE_ALU && enq_uop_vec[g_k][10];
             end
             if (P_ENABLE_LATE_ALU) begin : g_cls4
-                assign enq_uop_cls[g_k] = enq_is_serial[g_k] ? 4'b1100 :
-                                          enq_is_muldiv[g_k] ? 4'b1000 :
-                                          enq_is_amo[g_k]    ? 4'b0111 :
-                                          enq_is_store[g_k]  ? 4'b0101 :
-                                          enq_is_load[g_k]   ? 4'b0100 :
-                                          enq_is_bru[g_k]    ? (enq_is_late_ok[g_k] ? 4'b0011 : 4'b0010) :
-                                                               (enq_is_late_ok[g_k] ? 4'b0001 : 4'b0000);
+                assign enq_uop_cls[g_k] = enq_is_serial[g_k]    ? 4'b1100 :
+                                          enq_is_muldiv[g_k]    ? 4'b1000 :
+                                          enq_is_amo[g_k]       ? 4'b0111 :
+                                          enq_is_store[g_k]     ? 4'b0101 :
+                                          enq_is_load[g_k]      ? 4'b0100 :
+                                          enq_is_bru[g_k]       ? (enq_is_late_ok[g_k] ? 4'b0011 : 4'b0010) :
+                                          enq_is_alu0_only[g_k] ? 4'b1001 :
+                                                                  (enq_is_late_ok[g_k] ? 4'b0001 : 4'b0000);
             end
             else begin : g_cls3
-                // 3-bit compact class: 000=ALU, 001=BRU, 010=LOAD, 011=STORE, 100=AMO, 110=MULDIV, 111=SERIAL
-                assign enq_uop_cls[g_k] = enq_is_serial[g_k] ? 3'b111 :
-                                          enq_is_muldiv[g_k] ? 3'b110 :
-                                          enq_is_amo[g_k]    ? 3'b100 :
-                                          enq_is_store[g_k]  ? 3'b011 :
-                                          enq_is_load[g_k]   ? 3'b010 :
-                                          enq_is_bru[g_k]    ? 3'b001 :
-                                                               3'b000;
+                // 3-bit compact class: 000=ALU_ANY, 001=BRU, 010=LOAD, 011=STORE, 100=AMO, 101=ALU0_ONLY, 110=MULDIV, 111=SERIAL
+                assign enq_uop_cls[g_k] = enq_is_serial[g_k]    ? 3'b111 :
+                                          enq_is_muldiv[g_k]    ? 3'b110 :
+                                          enq_is_alu0_only[g_k] ? 3'b101 :
+                                          enq_is_amo[g_k]       ? 3'b100 :
+                                          enq_is_store[g_k]     ? 3'b011 :
+                                          enq_is_load[g_k]      ? 3'b010 :
+                                          enq_is_bru[g_k]       ? 3'b001 :
+                                                                  3'b000;
             end
         end
     endgenerate
@@ -499,17 +540,18 @@ module p8_icq_issue #(
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
-            tag_epoch_q <= {P_ROB_DEPTH{1'b0}};
-            tag_rdy_q   <= {P_ROB_DEPTH{1'b0}};
+            tag_rdy_q <= {P_ROB_DEPTH{1'b0}};
         end
         else if (i_flush) begin
-            tag_epoch_q <= {P_ROB_DEPTH{1'b0}};
-            tag_rdy_q   <= {P_ROB_DEPTH{1'b0}};
+            tag_rdy_q <= {P_ROB_DEPTH{1'b0}};
         end
         else begin
-            tag_epoch_q <= tag_epoch_eff;
-            tag_rdy_q   <= tag_rdy_eff & (~enq_tag_mask);
+            tag_rdy_q <= tag_rdy_eff & (~enq_tag_mask);
         end
+    end
+
+    always_ff @(posedge clk) begin
+        tag_epoch_q <= tag_epoch_eff;
     end
 
     // Pack per-lane metadata & direct-lane 7-bit RAM pointer (ZERO write mux!)
@@ -746,6 +788,7 @@ module p8_icq_issue #(
     // ------------------------------------------------------------------------
     logic [p_win_w-1:0] win_is_serial;
     logic [p_win_w-1:0] win_is_alu;
+    logic [p_win_w-1:0] win_is_alu0_only;
     logic [p_win_w-1:0] win_is_bru;
     logic [p_win_w-1:0] win_is_agu;
     logic [p_win_w-1:0] win_is_load;
@@ -780,20 +823,22 @@ module p8_icq_issue #(
             assign r1t                   = win_meta[g_i].rs1_tag;
             assign r2t                   = win_meta[g_i].rs2_tag;
             if (P_ENABLE_LATE_ALU) begin : g_dec4
-                assign win_is_alu[g_i]       = (cls[3:1] == 3'b000);
+                assign win_is_alu0_only[g_i] = p_alu1_asym && (cls == 4'b1001);
+                assign win_is_alu[g_i]       = (cls[3:1] == 3'b000) || win_is_alu0_only[g_i];
                 assign win_is_bru[g_i]       = (cls[3:1] == 3'b001);
                 assign win_is_late_ok[g_i]   = (cls[3:2] == 2'b00) && cls[0];
                 assign win_is_agu[g_i]       = (cls[3:2] == 2'b01);
                 assign win_is_load[g_i]      = win_is_agu[g_i] && (!cls[0]);
                 assign win_is_store[g_i]     = win_is_agu[g_i] && cls[0];
                 assign win_is_amo[g_i]       = win_is_agu[g_i] && cls[1];
-                assign win_is_muldiv[g_i]    = cls[3] && (!cls[2]);
+                assign win_is_muldiv[g_i]    = (cls == 4'b1000);
                 assign win_is_serial[g_i]    = cls[3] && cls[2];
-                assign is_ex1_ok             = (cls[3:2] == 2'b00);
+                assign is_ex1_ok             = (cls[3:2] == 2'b00) || win_is_alu0_only[g_i];
             end
             else begin : g_dec3
-                // 000=ALU, 001=BRU, 010=LOAD, 011=STORE, 100=AMO, 110=MULDIV, 111=SERIAL
-                assign win_is_alu[g_i]       = (cls == 3'b000);
+                // 000=ALU_ANY, 001=BRU, 010=LOAD, 011=STORE, 100=AMO, 101=ALU0_ONLY, 110=MULDIV, 111=SERIAL
+                assign win_is_alu0_only[g_i] = p_alu1_asym && (cls == 3'b101);
+                assign win_is_alu[g_i]       = (cls == 3'b000) || win_is_alu0_only[g_i];
                 assign win_is_bru[g_i]       = (cls == 3'b001);
                 assign win_is_late_ok[g_i]   = 1'b0;
                 assign win_is_load[g_i]      = (cls == 3'b010);
@@ -802,7 +847,7 @@ module p8_icq_issue #(
                 assign win_is_agu[g_i]       = (cls[2:1] == 2'b01) || (cls == 3'b100);
                 assign win_is_muldiv[g_i]    = (cls == 3'b110);
                 assign win_is_serial[g_i]    = (cls == 3'b111);
-                assign is_ex1_ok             = (cls[2:1] == 2'b00);
+                assign is_ex1_ok             = (cls[2:1] == 2'b00) || win_is_alu0_only[g_i];
             end
 
             always_comb begin
@@ -930,7 +975,7 @@ module p8_icq_issue #(
     logic               bp0_ns, bp0, cand0_ns, cand0;
     logic [p_win_w-1:1] cand_hi;
 
-    assign bp0_ns   = (win_is_alu[0] && any_alu_rdy)
+    assign bp0_ns   = (win_is_alu[0] && (win_is_alu0_only[0] ? i_alu_ready[0] : any_alu_rdy))
                    || (win_is_bru[0] && i_bru_ready)
                    || (win_is_load[0] && any_agu_rdy)
                    || (win_is_store[0] && (win_is_amo[0] ? i_agu_ready[0] : any_agu_rdy) && i_sbuf_ready)
@@ -943,7 +988,7 @@ module p8_icq_issue #(
         for (g_i = 1; g_i < p_win_w; g_i = g_i + 1) begin : g_ch
             logic bok, ook;
             assign bok = !win_is_serial[g_i] && (
-                (win_is_alu[g_i] && any_alu_rdy)
+                (win_is_alu[g_i] && (win_is_alu0_only[g_i] ? i_alu_ready[0] : any_alu_rdy))
              || (win_is_bru[g_i] && i_bru_ready)
              || (win_is_load[g_i] && any_agu_rdy)
              || (win_is_store[g_i] && (win_is_amo[g_i] ? i_agu_ready[0] : any_agu_rdy) && i_sbuf_ready)
@@ -963,7 +1008,7 @@ module p8_icq_issue #(
     logic [1:0]         run_cnt [0:p_win_w];
 
     always_comb begin
-        logic a1, a2, g1, g2, md, lt;
+        logic a0_used, a1, a2, g1, g2, md, lt;
         logic [1:0] rc;
         logic p_busy, w_full, take_i;
 
@@ -973,6 +1018,7 @@ module p8_icq_issue #(
         t2         = 1'b0;
         t3         = 1'b0;
         run_cnt[0] = 2'd0;
+        a0_used    = 1'b0;
         a1         = 1'b0;
         a2         = 1'b0;
         g1         = 1'b0;
@@ -987,7 +1033,7 @@ module p8_icq_issue #(
                 take_i = cand0_ns;
             end
             else begin
-                p_busy = (win_is_ex1_alu[w] && ((a1 && !two_alu_rdy) || (a2 && !three_alu_rdy)))
+                p_busy = (win_is_ex1_alu[w] && ((a1 && !two_alu_rdy) || (a2 && !three_alu_rdy) || (p_alu1_asym && win_is_alu0_only[w] && a0_used)))
                       || (win_is_agu[w]     && ((g1 && (!two_agu_rdy || win_is_amo[w])) || g2))
                       || (win_is_muldiv[w]  && md)
                       || (win_use_late[w]   && lt);
@@ -1006,6 +1052,7 @@ module p8_icq_issue #(
             if (w == 3) t3 = take_i;
             if (take_i) begin
                 if (win_is_ex1_alu[w]) begin
+                    if (p_alu1_asym && win_is_alu0_only[w]) a0_used = 1'b1;
                     if (a1) a2 = 1'b1;
                     a1 = 1'b1;
                 end
@@ -1028,8 +1075,8 @@ module p8_icq_issue #(
     logic [p_win_w-1:0]     pick_use;
     logic [1:0]             tot_cnt;
     logic [1:0]             iss_cnt;
-    logic [1:0]             slot_lane [0:p_win_w-1];
     logic [p_win_idx_w-1:0] iss_slot  [0:P_ISSUE_W-1];
+    logic [p_win_idx_w-1:0] lane_slot [0:P_ISSUE_W-1];
 
     assign iss0             = cand0;
     assign win_is_serial_v0 = win_valid_q[0] && win_is_serial[0];
@@ -1046,12 +1093,6 @@ module p8_icq_issue #(
     assign tot_cnt          = run_cnt[p_win_w];
     assign iss_cnt          = (iss0 && win_is_serial_v0) ? 2'd1 : tot_cnt;
 
-    generate
-        for (g_i = 0; g_i < p_win_w; g_i = g_i + 1) begin : g_sl
-            assign slot_lane[g_i] = (run_cnt[g_i] == 2'd3) ? 2'd0 : run_cnt[g_i];
-        end
-    endgenerate
-
     assign no_flush_kill = !i_flush && !i_kill_valid;
     assign o_iss_count   = no_flush_kill ? iss_cnt : 2'd0;
 
@@ -1063,15 +1104,16 @@ module p8_icq_issue #(
             iss_slot[0] = p_win_idx_w'(0);
             if (P_ISSUE_W >= 2) iss_slot[1] = p_win_idx_w'(1);
         end
-        else if (win_is_serial_v0) begin
-            iss_slot[0] = p_win_idx_w'(0);
-        end
-        else begin
-            for (int w = p_win_w - 1; w >= 0; w = w - 1) begin
-                if (pick_t[w]) begin
-                    if (run_cnt[w] == 2'd0) iss_slot[0] = p_win_idx_w'(w);
-                    if ((P_ISSUE_W >= 2) && (run_cnt[w] == 2'd1)) iss_slot[1] = p_win_idx_w'(w);
-                    if ((P_ISSUE_W >= 3) && (run_cnt[w] == 2'd2)) iss_slot[P_ISSUE_W-1] = p_win_idx_w'(w);
+        else if (!win_is_serial_v0) begin
+            for (int w = 0; w < p_win_w; w = w + 1) begin
+                if (pick_t[w] && (run_cnt[w] == 2'd0)) begin
+                    iss_slot[0] = iss_slot[0] | p_win_idx_w'(w);
+                end
+                if ((P_ISSUE_W >= 2) && (w >= 1) && pick_t[w] && (run_cnt[w] == 2'd1)) begin
+                    iss_slot[1] = iss_slot[1] | p_win_idx_w'(w);
+                end
+                if ((P_ISSUE_W >= 3) && (w >= 2) && pick_t[w] && (run_cnt[w] == 2'd2)) begin
+                    iss_slot[P_ISSUE_W-1] = iss_slot[P_ISSUE_W-1] | p_win_idx_w'(w);
                 end
             end
         end
@@ -1090,60 +1132,7 @@ module p8_icq_issue #(
     endgenerate
 
     // ------------------------------------------------------------------------
-    // Issue Lane UOP & Tag RAM Read + Per-Lane EX1 Bypass
-    // ------------------------------------------------------------------------
-    generate
-        for (g_i = 0; g_i < P_ISSUE_W; g_i = g_i + 1) begin : g_lane_rd
-            logic [p_win_idx_w-1:0] sl;
-            logic [1:0]             bnk;
-            logic [p_ram_uop_w-1:0] raw_ram_uop;
-            logic [p_istags_w-1:0]  raw_tags;
-            logic [P_TAG_W-1:0]     l_r1t, l_r2t;
-            logic                   l_r1_ret, l_r2_ret;
-
-            assign sl               = iss_slot[g_i];
-            assign bnk              = win_ptr_q[sl].bank;
-            assign lane_rd_row[g_i] = win_ptr_q[sl].row;
-
-            if (p_has_w3) begin : g_rd_3b
-                assign raw_ram_uop = (bnk == 2'd2) ? lane_rd_uop_b[2][g_i] :
-                                     (bnk == 2'd1) ? lane_rd_uop_b[1][g_i] :
-                                                     lane_rd_uop_b[0][g_i];
-                assign raw_tags    = (bnk == 2'd2) ? lane_rd_tags_b[2][g_i] :
-                                     (bnk == 2'd1) ? lane_rd_tags_b[1][g_i] :
-                                                     lane_rd_tags_b[0][g_i];
-            end
-            else begin : g_rd_2b
-                assign raw_ram_uop = bnk[0] ? lane_rd_uop_b[1][g_i]  : lane_rd_uop_b[0][g_i];
-                assign raw_tags    = bnk[0] ? lane_rd_tags_b[1][g_i] : lane_rd_tags_b[0][g_i];
-                logic unused_bnk_hi;
-                assign unused_bnk_hi = bnk[1];
-            end
-
-            if (p_pack_uop) begin : g_rd_unpack
-                assign o_iss_uop[g_i*P_UOP_W +: P_UOP_W] = f_unpack_uop(raw_ram_uop);
-            end
-            else begin : g_rd_direct
-                assign o_iss_uop[g_i*P_UOP_W +: P_UOP_W] = raw_ram_uop;
-            end
-
-            assign l_r1t                                 = raw_tags[P_TAG_W +: P_TAG_W];
-            assign l_r2t                                 = raw_tags[0 +: P_TAG_W];
-            assign l_r1_ret                              = (tag_epoch_q[l_r1t] != raw_tags[2*P_TAG_W + 3]);
-            assign l_r2_ret                              = (tag_epoch_q[l_r2t] != raw_tags[2*P_TAG_W + 2]);
-            assign o_iss_tag[g_i*P_TAG_W +: P_TAG_W]     = lane_rd_row[g_i][P_TAG_W-1:0];
-            assign o_iss_rs1_tag[g_i*P_TAG_W +: P_TAG_W] = l_r1t;
-            assign o_iss_rs2_tag[g_i*P_TAG_W +: P_TAG_W] = l_r2t;
-            assign o_iss_rs1_from_rob[g_i]               = raw_tags[2*P_TAG_W + 1] && (!l_r1_ret);
-            assign o_iss_rs2_from_rob[g_i]               = raw_tags[2*P_TAG_W]     && (!l_r2_ret);
-
-            assign o_iss_rs1_ex1_byp[g_i*3 +: 3]         = win_r1_byp[sl];
-            assign o_iss_rs2_ex1_byp[g_i*3 +: 3]         = win_r2_byp[sl];
-        end
-    endgenerate
-
-    // ------------------------------------------------------------------------
-    // Functional Unit Routing (3-lane scan over iss_slot[0..P_ISSUE_W-1])
+    // Functional Unit Routing & Asymmetric ALU1 Lane Swap
     // ------------------------------------------------------------------------
     logic [P_ISSUE_W-1:0] lane_ns_valid;
     logic [P_ISSUE_W-1:0] lane_is_alu;
@@ -1167,6 +1156,7 @@ module p8_icq_issue #(
 
     logic       alu1v, alu2v, agu1v, agu2v;
     logic [1:0] alu1s, alu2s, agu1s, agu2s, bru_s, late_s, md_s;
+    logic       swap_alu_lanes;
 
     always_comb begin
         logic found_alu1, found_agu1;
@@ -1204,6 +1194,86 @@ module p8_icq_issue #(
             if (lane_is_md[l])   md_s   = 2'(l);
         end
     end
+
+    assign swap_alu_lanes = p_alu1_asym && alu1v && alu2v && win_is_alu0_only[iss_slot[alu2s]];
+
+    always_comb begin
+        for (int l = 0; l < P_ISSUE_W; l = l + 1) begin
+            lane_slot[l] = iss_slot[l];
+        end
+        if (swap_alu_lanes) begin
+            lane_slot[alu1s] = iss_slot[alu2s];
+            lane_slot[alu2s] = iss_slot[alu1s];
+        end
+    end
+
+    // ------------------------------------------------------------------------
+    // Issue Lane UOP & Tag RAM Read + Per-Lane EX1 Bypass
+    // ------------------------------------------------------------------------
+    generate
+        for (g_i = 0; g_i < P_ISSUE_W; g_i = g_i + 1) begin : g_lane_rd
+            logic [p_win_idx_w-1:0] sl;
+            logic [1:0]             bnk;
+            logic [p_ram_uop_w-1:0] raw_ram_uop;
+            logic [p_istags_w-1:0]  raw_tags;
+            logic [P_TAG_W-1:0]     l_r1t, l_r2t;
+            logic                   l_r1_ret, l_r2_ret;
+
+            assign sl               = lane_slot[g_i];
+            assign bnk              = win_ptr_q[sl].bank;
+            assign lane_rd_row[g_i] = win_ptr_q[sl].row;
+
+            if (p_has_w3) begin : g_rd_3b
+                assign raw_ram_uop = (bnk == 2'd2) ? lane_rd_uop_b[2][g_i] :
+                                     (bnk == 2'd1) ? lane_rd_uop_b[1][g_i] :
+                                                     lane_rd_uop_b[0][g_i];
+                assign raw_tags    = (bnk == 2'd2) ? lane_rd_tags_b[2][g_i] :
+                                     (bnk == 2'd1) ? lane_rd_tags_b[1][g_i] :
+                                                     lane_rd_tags_b[0][g_i];
+            end
+            else begin : g_rd_2b
+                assign raw_ram_uop = bnk[0] ? lane_rd_uop_b[1][g_i]  : lane_rd_uop_b[0][g_i];
+                assign raw_tags    = bnk[0] ? lane_rd_tags_b[1][g_i] : lane_rd_tags_b[0][g_i];
+                logic unused_bnk_hi;
+                assign unused_bnk_hi = bnk[1];
+            end
+
+            if (p_pack_uop) begin : g_rd_unpack
+                assign o_iss_uop[g_i*P_UOP_W +: P_UOP_W] = f_unpack_uop(raw_ram_uop);
+            end
+            else if (p_compact_strip) begin : g_rd_reconstruct
+                assign o_iss_uop[g_i*P_UOP_W +: P_UOP_W] = {
+                    raw_ram_uop[p_ram_uop_w-1:2],
+                    win_is_late_ok[sl],
+                    win_is_muldiv[sl],
+                    win_is_load[sl],
+                    win_is_amo[sl],
+                    win_is_store[sl],
+                    win_is_agu[sl],
+                    win_is_alu[sl],
+                    win_is_bru[sl],
+                    win_is_serial[sl],
+                    raw_ram_uop[1:0]
+                };
+            end
+            else begin : g_rd_direct
+                assign o_iss_uop[g_i*P_UOP_W +: P_UOP_W] = raw_ram_uop;
+            end
+
+            assign l_r1t                                 = raw_tags[P_TAG_W +: P_TAG_W];
+            assign l_r2t                                 = raw_tags[0 +: P_TAG_W];
+            assign l_r1_ret                              = (tag_epoch_q[l_r1t] != raw_tags[2*P_TAG_W + 3]);
+            assign l_r2_ret                              = (tag_epoch_q[l_r2t] != raw_tags[2*P_TAG_W + 2]);
+            assign o_iss_tag[g_i*P_TAG_W +: P_TAG_W]     = lane_rd_row[g_i][P_TAG_W-1:0];
+            assign o_iss_rs1_tag[g_i*P_TAG_W +: P_TAG_W] = l_r1t;
+            assign o_iss_rs2_tag[g_i*P_TAG_W +: P_TAG_W] = l_r2t;
+            assign o_iss_rs1_from_rob[g_i]               = raw_tags[2*P_TAG_W + 1] && (!l_r1_ret);
+            assign o_iss_rs2_from_rob[g_i]               = raw_tags[2*P_TAG_W]     && (!l_r2_ret);
+
+            assign o_iss_rs1_ex1_byp[g_i*3 +: 3]         = win_r1_byp[sl];
+            assign o_iss_rs2_ex1_byp[g_i*3 +: 3]         = win_r2_byp[sl];
+        end
+    endgenerate
 
     assign o_alu_valid[0]  = no_flush_kill && i_alu_ready[0] && alu1v;
     assign o_alu_slot[1:0] = alu1s;
@@ -1244,24 +1314,44 @@ module p8_icq_issue #(
     logic [P_ISSUE_W-1:0] refill_r2_rdy;
     generate
         if (p_has_w3) begin : g_ref_3w
-            assign refill_ptr[0]    = (fifo_cnt_q >= P_CNT_W'(1)) ? fifo_pop_ptr[0] : enq_ptr[0];
-            assign refill_ptr[1]    = (fifo_cnt_q >= P_CNT_W'(2)) ? fifo_pop_ptr[1] :
-                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[0]      : enq_ptr[1];
-            assign refill_ptr[2]    = (fifo_cnt_q >= P_CNT_W'(3)) ? fifo_pop_ptr[2] :
-                                      (fifo_cnt_q == P_CNT_W'(2)) ? enq_ptr[0]      :
-                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_ptr[1]      : enq_ptr[2];
-            assign refill_r1_rdy[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fpop_r1_rdy[0] : enq_r1_rdy_now[0];
-            assign refill_r1_rdy[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fpop_r1_rdy[1] :
-                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r1_rdy_now[0] : enq_r1_rdy_now[1];
-            assign refill_r1_rdy[2] = (fifo_cnt_q >= P_CNT_W'(3)) ? fpop_r1_rdy[2] :
-                                      (fifo_cnt_q == P_CNT_W'(2)) ? enq_r1_rdy_now[0] :
-                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r1_rdy_now[1] : enq_r1_rdy_now[2];
-            assign refill_r2_rdy[0] = (fifo_cnt_q >= P_CNT_W'(1)) ? fpop_r2_rdy[0] : enq_r2_rdy_now[0];
-            assign refill_r2_rdy[1] = (fifo_cnt_q >= P_CNT_W'(2)) ? fpop_r2_rdy[1] :
-                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r2_rdy_now[0] : enq_r2_rdy_now[1];
-            assign refill_r2_rdy[2] = (fifo_cnt_q >= P_CNT_W'(3)) ? fpop_r2_rdy[2] :
-                                      (fifo_cnt_q == P_CNT_W'(2)) ? enq_r2_rdy_now[0] :
-                                      (fifo_cnt_q == P_CNT_W'(1)) ? enq_r2_rdy_now[1] : enq_r2_rdy_now[2];
+            logic [1:0] fc_cap;
+            assign fc_cap = (fifo_cnt_q >= P_CNT_W'(3)) ? 2'd3 : fifo_cnt_q[1:0];
+
+            assign refill_ptr[0]    = (fc_cap != 2'd0) ? fifo_pop_ptr[0] : enq_ptr[0];
+            assign refill_r1_rdy[0] = (fc_cap != 2'd0) ? fpop_r1_rdy[0]  : enq_r1_rdy_now[0];
+            assign refill_r2_rdy[0] = (fc_cap != 2'd0) ? fpop_r2_rdy[0]  : enq_r2_rdy_now[0];
+
+            assign refill_ptr[1]    = fc_cap[1]        ? fifo_pop_ptr[1] :
+                                      fc_cap[0]        ? enq_ptr[0]      : enq_ptr[1];
+            assign refill_r1_rdy[1] = fc_cap[1]        ? fpop_r1_rdy[1]  :
+                                      fc_cap[0]        ? enq_r1_rdy_now[0] : enq_r1_rdy_now[1];
+            assign refill_r2_rdy[1] = fc_cap[1]        ? fpop_r2_rdy[1]  :
+                                      fc_cap[0]        ? enq_r2_rdy_now[0] : enq_r2_rdy_now[1];
+
+            always_comb begin
+                unique case (fc_cap)
+                    2'd0: begin
+                        refill_ptr[2]    = enq_ptr[2];
+                        refill_r1_rdy[2] = enq_r1_rdy_now[2];
+                        refill_r2_rdy[2] = enq_r2_rdy_now[2];
+                    end
+                    2'd1: begin
+                        refill_ptr[2]    = enq_ptr[1];
+                        refill_r1_rdy[2] = enq_r1_rdy_now[1];
+                        refill_r2_rdy[2] = enq_r2_rdy_now[1];
+                    end
+                    2'd2: begin
+                        refill_ptr[2]    = enq_ptr[0];
+                        refill_r1_rdy[2] = enq_r1_rdy_now[0];
+                        refill_r2_rdy[2] = enq_r2_rdy_now[0];
+                    end
+                    2'd3: begin
+                        refill_ptr[2]    = fifo_pop_ptr[2];
+                        refill_r1_rdy[2] = fpop_r1_rdy[2];
+                        refill_r2_rdy[2] = fpop_r2_rdy[2];
+                    end
+                endcase
+            end
         end
         else begin : g_ref_2w
             assign refill_ptr[0]    = (fifo_cnt_q >= P_CNT_W'(1)) ? fifo_pop_ptr[0] : enq_ptr[0];
@@ -1330,25 +1420,41 @@ module p8_icq_issue #(
                 assign ge2 = 1'b0;
             end
 
+            logic [1:0] comp_shift;
+            assign comp_shift = ge2 ? 2'd3 : ge1 ? 2'd2 : ge0 ? 2'd1 : 2'd0;
+
             always_comb begin
                 comp_src = win_ptr_q[g_i];
                 comp_r1  = win_r1_rdy_eff[g_i];
                 comp_r2  = win_r2_rdy_eff[g_i];
-                if ((g_i + 3 < p_win_w) && ge2) begin
-                    comp_src = win_ptr_q[g_i + 3];
-                    comp_r1  = win_r1_rdy_eff[g_i + 3];
-                    comp_r2  = win_r2_rdy_eff[g_i + 3];
-                end
-                else if ((g_i + 2 < p_win_w) && ge1) begin
-                    comp_src = win_ptr_q[g_i + 2];
-                    comp_r1  = win_r1_rdy_eff[g_i + 2];
-                    comp_r2  = win_r2_rdy_eff[g_i + 2];
-                end
-                else if ((g_i + 1 < p_win_w) && ge0) begin
-                    comp_src = win_ptr_q[g_i + 1];
-                    comp_r1  = win_r1_rdy_eff[g_i + 1];
-                    comp_r2  = win_r2_rdy_eff[g_i + 1];
-                end
+                unique case (comp_shift)
+                    2'd0: begin
+                        comp_src = win_ptr_q[g_i];
+                        comp_r1  = win_r1_rdy_eff[g_i];
+                        comp_r2  = win_r2_rdy_eff[g_i];
+                    end
+                    2'd1: begin
+                        if (g_i + 1 < p_win_w) begin
+                            comp_src = win_ptr_q[g_i + 1];
+                            comp_r1  = win_r1_rdy_eff[g_i + 1];
+                            comp_r2  = win_r2_rdy_eff[g_i + 1];
+                        end
+                    end
+                    2'd2: begin
+                        if (g_i + 2 < p_win_w) begin
+                            comp_src = win_ptr_q[g_i + 2];
+                            comp_r1  = win_r1_rdy_eff[g_i + 2];
+                            comp_r2  = win_r2_rdy_eff[g_i + 2];
+                        end
+                    end
+                    2'd3: begin
+                        if (g_i + 3 < p_win_w) begin
+                            comp_src = win_ptr_q[g_i + 3];
+                            comp_r1  = win_r1_rdy_eff[g_i + 3];
+                            comp_r2  = win_r2_rdy_eff[g_i + 3];
+                        end
+                    end
+                endcase
             end
 
             assign take_ref = (p_win_cnt_w'(g_i) >= win_surv_cnt);
@@ -1469,18 +1575,16 @@ module p8_icq_issue #(
     end
 
     always_ff @(posedge clk) begin
-        if (!i_flush) begin
-            if (!i_kill_valid) begin
-                for (int w = 0; w < p_win_w; w = w + 1) begin
-                    win_ptr_q[w] <= win_norm_nxt[w];
-                end
-                win_r1_rdy_q <= win_r1_norm_nxt;
-                win_r2_rdy_q <= win_r2_norm_nxt;
+        if (!i_kill_valid) begin
+            for (int w = 0; w < p_win_w; w = w + 1) begin
+                win_ptr_q[w] <= win_norm_nxt[w];
             end
-            else begin
-                win_r1_rdy_q <= win_r1_rdy_eff;
-                win_r2_rdy_q <= win_r2_rdy_eff;
-            end
+            win_r1_rdy_q <= win_r1_norm_nxt;
+            win_r2_rdy_q <= win_r2_norm_nxt;
+        end
+        else begin
+            win_r1_rdy_q <= win_r1_rdy_eff;
+            win_r2_rdy_q <= win_r2_rdy_eff;
         end
     end
 

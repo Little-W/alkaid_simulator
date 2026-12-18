@@ -294,7 +294,10 @@ module p8_if1_if2 #(
         ^ (^bpu_o_pred_tage_meta)
         ^ bpu_o_s2_pred_is_rvc
         ^ bpu_o_s2_pred_target[0]
-        ^ bpu_o_pred_target[0];
+        ^ bpu_o_pred_target[0]
+        ^ (^bpu_o_s2_override_next_pc)
+        ^ (^bpu_o_pred_ghr)
+        ^ (^bpu_o_pred_ras_tos);
     generate
         if (P_GHR_BITS > p_ghr_act_w) begin : g_unused_ghr_hi
             logic unused_bpu_ghr_hi;
@@ -370,9 +373,6 @@ module p8_if1_if2 #(
     logic                     if2_pred_taken_q;
     logic [p_tgt_w-1:0]       if2_pred_target_q;
     logic [2:0]               if2_pred_br_offset_q;
-    logic [p_ghr_act_w-1:0]   if2_pred_ghr_q;
-    logic [p_ras_ptr_w-1:0]   if2_pred_ras_tos_q;
-    logic [p_tage_act_w-1:0]  if2_pred_tage_meta_q;
 
     logic [P_XLEN-1:0]        eff_if2_pc;
     logic                     eff_if2_pred_taken;
@@ -462,9 +462,6 @@ module p8_if1_if2 #(
     logic                     bpu_hold_taken_q;
     logic [p_tgt_w-1:0]       bpu_hold_target_q;
     logic [2:0]               bpu_hold_br_offset_q;
-    logic [p_ghr_act_w-1:0]   bpu_hold_ghr_q;
-    logic [p_ras_ptr_w-1:0]   bpu_hold_ras_tos_q;
-    logic [p_tage_act_w-1:0]  bpu_hold_tage_meta_q;
     logic                     bpu_hold_straddle_q;
 
     logic                     s2_ovr_for_if2;
@@ -479,9 +476,6 @@ module p8_if1_if2 #(
     logic                     eff_straddle_take;
     logic [P_XLEN-1:0]        eff_pred_target;
     logic [2:0]               eff_pred_br_offset;
-    logic [p_ghr_act_w-1:0]   eff_pred_ghr;
-    logic [p_ras_ptr_w-1:0]   eff_pred_ras_tos;
-    logic [p_tage_act_w-1:0]  eff_pred_tage_meta;
 
     assign bpu_take          = bpu_o_pred_taken && ((bpu_o_pred_br_offset != 3'd7) || bpu_o_pred_is_rvc);
     assign bpu_s2_take       = bpu_o_s2_pred_taken && ((bpu_o_s2_pred_br_offset != 3'd7) || bpu_o_s2_pred_is_rvc);
@@ -498,9 +492,6 @@ module p8_if1_if2 #(
     assign eff_straddle_take  = 1'b0;
     assign eff_pred_target    = bpu_o_pred_target;
     assign eff_pred_br_offset = bpu_o_pred_br_offset;
-    assign eff_pred_tage_meta = {p_tage_act_w{1'b0}};
-    assign eff_pred_ghr       = bpu_o_pred_ghr[p_ghr_act_w-1:0];
-    assign eff_pred_ras_tos   = bpu_o_pred_ras_tos;
 
     logic              pc_adv_en;
     logic              pc_we;
@@ -509,22 +500,27 @@ module p8_if1_if2 #(
     assign pc_adv_en = !align_redir_valid_q && icache_o_if1_ready && i_itlb_req_ready;
     assign pc_we     = i_redirect_valid || align_redir_valid_q || s2_ovr_for_if2 || pc_adv_en;
 
-    logic [p_tgt_w:0] pc_nxt_lo;
-    logic             pc_use_seq_hi;
-    logic [p_tgt_w-4:0] eff_pc_lo_sum;
-    logic               eff_pc_lo_cout;
-    assign {eff_pc_lo_cout, eff_pc_lo_sum} = {1'b0, eff_pc[p_tgt_w:4]} + {{(p_tgt_w-3){1'b0}}, 1'b1};
-    assign pc_use_seq_hi = i_redirect_valid ? if1_fire : (!eff_pred_taken);
+    logic [p_tgt_w:0]       pc_nxt_lo;
+    logic                   pc_use_if2_base;
+    logic [P_XLEN-1:4]      pc_inc_base;
+    logic                   pc_use_seq_hi;
+    logic [p_tgt_w-4:0]     eff_pc_lo_sum;
+    logic                   eff_pc_lo_cout;
+
+    assign pc_use_if2_base = (!i_redirect_valid) && (s2_ovr_for_if2 || straddle_redir_valid_q);
+    assign pc_inc_base     = pc_use_if2_base ? if2_pc_q[P_XLEN-1:4] : eff_pc[P_XLEN-1:4];
+    assign {eff_pc_lo_cout, eff_pc_lo_sum} = {1'b0, pc_inc_base[p_tgt_w:4]} + {{(p_tgt_w-3){1'b0}}, 1'b1};
+    assign pc_use_seq_hi = i_redirect_valid       ? if1_fire :
+                           s2_ovr_for_if2         ? (!bpu_s2_take) :
+                           straddle_redir_valid_q ? 1'b0 :
+                                                    (!eff_pred_taken);
 
     always_comb begin
         if (i_redirect_valid) begin
             pc_nxt_lo = if1_fire ? {eff_pc_lo_sum, 4'b0000} : i_redirect_pc[p_tgt_w:0];
         end
-        else if (align_redir_valid_q) begin
-            pc_nxt_lo = align_redir_target[p_tgt_w:0];
-        end
         else if (s2_ovr_for_if2) begin
-            pc_nxt_lo = bpu_o_s2_override_next_pc[p_tgt_w:0];
+            pc_nxt_lo = bpu_s2_take ? {bpu_o_s2_pred_target[p_tgt_w:1], 1'b0} : {eff_pc_lo_sum, 4'b0000};
         end
         else if (straddle_redir_valid_q) begin
             pc_nxt_lo = {eff_if2_pred_target, 1'b0};
@@ -536,18 +532,7 @@ module p8_if1_if2 #(
             pc_nxt_lo = {eff_pc_lo_sum, 4'b0000};
         end
 
-        if ((!i_redirect_valid) && align_redir_valid_q) begin
-            pc_nxt = align_redir_target;
-        end
-        else if ((!i_redirect_valid) && s2_ovr_for_if2) begin
-            pc_nxt = {bpu_o_s2_override_next_pc[P_XLEN-1:p_tgt_w+1], pc_nxt_lo};
-        end
-        else if ((!i_redirect_valid) && straddle_redir_valid_q) begin
-            pc_nxt = {if2_pc_q[P_XLEN-1:p_tgt_w+1], pc_nxt_lo};
-        end
-        else begin
-            pc_nxt = {eff_pc[P_XLEN-1:p_tgt_w+1] + {{(P_XLEN-p_tgt_w-2){1'b0}}, (pc_use_seq_hi && eff_pc_lo_cout)}, pc_nxt_lo};
-        end
+        pc_nxt = {pc_inc_base[P_XLEN-1:p_tgt_w+1] + {{(P_XLEN-p_tgt_w-2){1'b0}}, (pc_use_seq_hi && eff_pc_lo_cout)}, pc_nxt_lo};
     end
     assign if2_resp_exc_valid = i_itlb_resp_exc_valid || icache_o_if2_err;
     assign if2_resp_exc_cause = i_itlb_resp_exc_valid ? i_itlb_resp_exc_cause : p_exc_inst_acc;
@@ -652,10 +637,47 @@ module p8_if1_if2 #(
     logic [15:0] s1_hw_lo;
     logic [15:0] s1_hw_hi;
 
-    assign s0_hw_lo = mux8_16(p0[2:0], hw[0], hw[1], hw[2], hw[3], hw[4], hw[5], hw[6], hw[7]);
-    assign s0_hw_hi = mux8_16(p0[2:0], hw[1], hw[2], hw[3], hw[4], hw[5], hw[6], hw[7], hw[7]);
-    assign s1_hw_lo = mux8_16(p1[2:0], hw[1], hw[1], hw[2], hw[3], hw[4], hw[5], hw[6], hw[7]);
-    assign s1_hw_hi = mux8_16(p1[2:0], hw[2], hw[2], hw[3], hw[4], hw[5], hw[6], hw[7], hw[7]);
+    always_comb begin
+        unique case (p0[2:0])
+            3'd0: s0_hw_lo = hw[0];
+            3'd1: s0_hw_lo = hw[1];
+            3'd2: s0_hw_lo = hw[2];
+            3'd3: s0_hw_lo = hw[3];
+            3'd4: s0_hw_lo = hw[4];
+            3'd5: s0_hw_lo = hw[5];
+            3'd6: s0_hw_lo = hw[6];
+            3'd7: s0_hw_lo = hw[7];
+        endcase
+        unique case (p0[2:0])
+            3'd0: s0_hw_hi = hw[1];
+            3'd1: s0_hw_hi = hw[2];
+            3'd2: s0_hw_hi = hw[3];
+            3'd3: s0_hw_hi = hw[4];
+            3'd4: s0_hw_hi = hw[5];
+            3'd5: s0_hw_hi = hw[6];
+            3'd6: s0_hw_hi = hw[7];
+            default: s0_hw_hi = 16'hx;
+        endcase
+        unique case (p1[2:0])
+            3'd1: s1_hw_lo = hw[1];
+            3'd2: s1_hw_lo = hw[2];
+            3'd3: s1_hw_lo = hw[3];
+            3'd4: s1_hw_lo = hw[4];
+            3'd5: s1_hw_lo = hw[5];
+            3'd6: s1_hw_lo = hw[6];
+            3'd7: s1_hw_lo = hw[7];
+            default: s1_hw_lo = 16'hx;
+        endcase
+        unique case (p1[2:0])
+            3'd1: s1_hw_hi = hw[2];
+            3'd2: s1_hw_hi = hw[3];
+            3'd3: s1_hw_hi = hw[4];
+            3'd4: s1_hw_hi = hw[5];
+            3'd5: s1_hw_hi = hw[6];
+            3'd6: s1_hw_hi = hw[7];
+            default: s1_hw_hi = 16'hx;
+        endcase
+    end
 
     assign s_valid[0] = align_can_step && (align_exc_valid_q || !s0_straddle_end);
     assign s_valid[1] = align_can_step && !use_straddle && !align_exc_valid_q && !p1[3] && !p1_gt_br && !s1_straddle_end;
@@ -693,9 +715,9 @@ module p8_if1_if2 #(
     assign eff_if2_pred_taken     = s2_valid_for_if2 ? bpu_s2_take                               : if2_pred_taken_q;
     assign eff_if2_pred_br_offset = s2_valid_for_if2 ? bpu_o_s2_pred_br_offset                   : if2_pred_br_offset_q;
     assign eff_if2_pred_target    = s2_valid_for_if2 ? bpu_o_s2_pred_target[p_tgt_w:1]           : if2_pred_target_q;
-    assign eff_if2_pred_ghr       = s2_valid_for_if2 ? bpu_o_s2_pred_ghr[p_ghr_act_w-1:0]        : if2_pred_ghr_q;
-    assign eff_if2_pred_ras_tos   = s2_valid_for_if2 ? bpu_o_s2_pred_ras_tos                     : if2_pred_ras_tos_q;
-    assign eff_if2_pred_tage_meta = s2_valid_for_if2 ? bpu_o_s2_pred_tage_meta[p_tage_act_w-1:0] : if2_pred_tage_meta_q;
+    assign eff_if2_pred_ghr       = bpu_o_s2_pred_ghr[p_ghr_act_w-1:0];
+    assign eff_if2_pred_ras_tos   = bpu_o_s2_pred_ras_tos;
+    assign eff_if2_pred_tage_meta = bpu_o_s2_pred_tage_meta[p_tage_act_w-1:0];
 
     assign if2_use_straddle       = straddle_valid_nxt && (eff_if2_pc[3:1] == 3'd0) && !if2_resp_exc_valid;
 
@@ -793,8 +815,25 @@ module p8_if1_if2 #(
             assign s2_pred_br      = p3_gt_br && !p2_gt_br;
 
             assign {unused_p2h, p2_hi_idx} = 4'd0;
-            assign s2_hw_lo = mux8_16(p2[2:0], hw[2], hw[2], hw[2], hw[3], hw[4], hw[5], hw[6], hw[7]);
-            assign s2_hw_hi = mux8_16(p2[2:0], hw[3], hw[3], hw[3], hw[4], hw[5], hw[6], hw[7], hw[7]);
+            always_comb begin
+                unique case (p2[2:0])
+                    3'd2: s2_hw_lo = hw[2];
+                    3'd3: s2_hw_lo = hw[3];
+                    3'd4: s2_hw_lo = hw[4];
+                    3'd5: s2_hw_lo = hw[5];
+                    3'd6: s2_hw_lo = hw[6];
+                    3'd7: s2_hw_lo = hw[7];
+                    default: s2_hw_lo = 16'hx;
+                endcase
+                unique case (p2[2:0])
+                    3'd2: s2_hw_hi = hw[3];
+                    3'd3: s2_hw_hi = hw[4];
+                    3'd4: s2_hw_hi = hw[5];
+                    3'd5: s2_hw_hi = hw[6];
+                    3'd6: s2_hw_hi = hw[7];
+                    default: s2_hw_hi = 16'hx;
+                endcase
+            end
 
             assign s_valid[2] = align_can_step && !use_straddle && !align_exc_valid_q && !p2[3] && !p2_gt_br && !s2_straddle_end;
             assign s_pc_lo[2] = {p2[2:0], 1'b0};
@@ -802,15 +841,12 @@ module p8_if1_if2 #(
             assign s_rvc[2]   = !s2_is32;
             assign s_ptak[2]  = s_valid[2] && s2_pred_br;
 
-            assign straddle_hit_3   = align_hw_is32_q[3] && align_hw_is32_q[5];
-            assign straddle_hit_4   = (align_hw_is32_q[4] && !align_hw_is32_q[6]) ||
-                                      (!align_hw_is32_q[4] && align_hw_is32_q[5]);
-            assign straddle_hit_5   = align_hw_is32_q[5] || !align_hw_is32_q[6];
-            assign straddle_hit_6   = !align_hw_is32_q[6];
-            assign straddle_hit_hi  = align_offset_q[1] ? (align_offset_q[0] ? 1'b1 : straddle_hit_6)
-                                                        : (align_offset_q[0] ? straddle_hit_5 : straddle_hit_4);
-            assign straddle_hit_sel = align_offset_q[2] ? straddle_hit_hi
-                                                        : (align_offset_q[1] && align_offset_q[0] && straddle_hit_3);
+            assign straddle_hit_3   = 1'b0;
+            assign straddle_hit_4   = 1'b0;
+            assign straddle_hit_5   = 1'b0;
+            assign straddle_hit_6   = 1'b0;
+            assign straddle_hit_hi  = 1'b0;
+            assign straddle_hit_sel = s0_straddle_end || (!use_straddle && (s1_straddle_end || s2_straddle_end));
 
             logic [2:0]  align_j_cand;
             logic        align_j_hit0;
@@ -1000,31 +1036,20 @@ module p8_if1_if2 #(
 
     // Datapath registers (no reset, no i_redirect_valid gating; qualified by *_valid_q)
     always_ff @(posedge clk) begin
-        // Only capture S2 straddle prediction metadata for next-cycle straddle_redir_valid_q
+        // Only capture S2 straddle target for next-cycle straddle_redir_valid_q
+        // (straddle line beat 1 uses straddle_ghr/ras/tage_q, not align_pred_*)
         if (s2_ovr_for_if2 && bpu_o_s2_straddle_take) begin
-            bpu_hold_target_q    <= bpu_o_s2_pred_target[p_tgt_w:1];
-            bpu_hold_ghr_q       <= bpu_o_s2_pred_ghr[p_ghr_act_w-1:0];
-            bpu_hold_ras_tos_q   <= bpu_o_s2_pred_ras_tos;
-            bpu_hold_tage_meta_q <= bpu_o_s2_pred_tage_meta[p_tage_act_w-1:0];
+            bpu_hold_target_q <= bpu_o_s2_pred_target[p_tgt_w:1];
         end
 
         if (if1_fire) begin
             if2_pc_q             <= eff_pc;
             if2_pred_taken_q     <= i_redirect_valid ? 1'b0 : (straddle_redir_valid_q ? 1'b1 : eff_pred_taken);
             if2_pred_br_offset_q <= straddle_redir_valid_q ? 3'd0 : eff_pred_br_offset;
-            if2_pred_ghr_q       <= i_redirect_valid ? bpu_o_pred_ghr[p_ghr_act_w-1:0]
-                                  : (straddle_redir_valid_q ? (s2_valid_for_if2 ? bpu_o_s2_pred_ghr[p_ghr_act_w-1:0] : bpu_hold_ghr_q) : eff_pred_ghr);
-            if2_pred_ras_tos_q   <= i_redirect_valid ? bpu_o_pred_ras_tos
-                                  : (straddle_redir_valid_q ? (s2_valid_for_if2 ? bpu_o_s2_pred_ras_tos : bpu_hold_ras_tos_q) : eff_pred_ras_tos);
-            if2_pred_tage_meta_q <= i_redirect_valid ? {p_tage_act_w{1'b0}}
-                                  : (straddle_redir_valid_q ? (s2_valid_for_if2 ? bpu_o_s2_pred_tage_meta[p_tage_act_w-1:0] : bpu_hold_tage_meta_q) : eff_pred_tage_meta);
         end
         else if (s2_valid_for_if2) begin
             if2_pred_taken_q     <= bpu_s2_take;
             if2_pred_br_offset_q <= bpu_o_s2_pred_br_offset;
-            if2_pred_ghr_q       <= bpu_o_s2_pred_ghr[p_ghr_act_w-1:0];
-            if2_pred_ras_tos_q   <= bpu_o_s2_pred_ras_tos;
-            if2_pred_tage_meta_q <= bpu_o_s2_pred_tage_meta[p_tage_act_w-1:0];
         end
 
         if (if1_fire) begin
@@ -1232,9 +1257,39 @@ module p8_if1_if2 #(
                                                   : enc_s(imm_swsp, rs2, 5'd2, 3'b010))
                                      : inst_q2_misc;
 
-            assign inst_lo_half  = mux4(op, q0_lo, q1_lo, q2_lo, s_inst[k]);
-            assign inst_hi_half  = mux4(op, q0_hi, q1_hi, q2_hi, s_inst[k]);
-            assign inst_raw      = funct3[2] ? inst_hi_half : inst_lo_half;
+            assign inst_lo_half  = 32'd0;
+            assign inst_hi_half  = 32'd0;
+            always_comb begin
+                if (op == 2'b11) begin
+                    inst_raw = s_inst[k];
+                end
+                else begin
+                    unique case ({op, funct3})
+                        5'b00_000: inst_raw = enc_i(imm_addi4spn, 5'd2, 3'b000, rd_p, 7'b0010011);
+                        5'b00_010: inst_raw = enc_i(imm_lw, rs1_p, 3'b010, rd_p, 7'b0000011);
+                        5'b00_011: inst_raw = enc_i(imm_ld, rs1_p, 3'b011, rd_p, 7'b0000011);
+                        5'b00_110: inst_raw = enc_s(imm_lw, rs2_p, rs1_p, 3'b010);
+                        5'b00_111: inst_raw = enc_s(imm_ld, rs2_p, rs1_p, 3'b011);
+                        5'b01_000: inst_raw = enc_i(imm_addi, rs1, 3'b000, rd, 7'b0010011);
+                        5'b01_001: inst_raw = (P_XLEN == 32) ? enc_j(imm_j, 5'd1)
+                                                             : enc_i(imm_addi, rs1, 3'b000, rd, 7'b0011011);
+                        5'b01_010: inst_raw = enc_i(imm_addi, 5'd0, 3'b000, rd, 7'b0010011);
+                        5'b01_011: inst_raw = rd_is_sp ? enc_i(imm_addi16sp, 5'd2, 3'b000, 5'd2, 7'b0010011)
+                                                       : enc_u(imm_lui, rd, 7'b0110111);
+                        5'b01_100: inst_raw = inst_q1_arith;
+                        5'b01_101: inst_raw = enc_j(imm_j, 5'd0);
+                        5'b01_110: inst_raw = enc_b(imm_b, 5'd0, rs1_p, 3'b000);
+                        5'b01_111: inst_raw = enc_b(imm_b, 5'd0, rs1_p, 3'b001);
+                        5'b10_000: inst_raw = enc_i(shamt, rs1, 3'b001, rd, 7'b0010011);
+                        5'b10_010: inst_raw = enc_i(imm_lwsp, 5'd2, 3'b010, rd, 7'b0000011);
+                        5'b10_011: inst_raw = enc_i(imm_ldsp, 5'd2, 3'b011, rd, 7'b0000011);
+                        5'b10_100: inst_raw = inst_q2_misc;
+                        5'b10_110: inst_raw = enc_s(imm_swsp, rs2, 5'd2, 3'b010);
+                        5'b10_111: inst_raw = enc_s(imm_sdsp, rs2, 5'd2, 3'b011);
+                        default:   inst_raw = 32'hx;
+                    endcase
+                end
+            end
             logic unused_inst_raw_lo;
             assign unused_inst_raw_lo = ^inst_raw[1:0];
             assign decomp_inst_k      = {inst_raw[31:2], {2{(op == 2'b11) || rvc_valid}}};
@@ -1448,7 +1503,7 @@ module p8_if1_if2 #(
             logic                   unused_cnt_co;
 
             always_comb begin
-                case (fb_h_bank_q)
+                unique case (fb_h_bank_q)
                     2'd0: begin
                         fb_out_main[0] = fb_bank_rd_main[0];
                         fb_out_main[1] = fb_bank_rd_main[1];
@@ -1459,10 +1514,15 @@ module p8_if1_if2 #(
                         fb_out_main[1] = fb_bank_rd_main[2];
                         fb_out_main[2] = fb_bank_rd_main[0];
                     end
-                    default: begin
+                    2'd2: begin
                         fb_out_main[0] = fb_bank_rd_main[2];
                         fb_out_main[1] = fb_bank_rd_main[0];
                         fb_out_main[2] = fb_bank_rd_main[1];
+                    end
+                    default: begin
+                        fb_out_main[0] = 'x;
+                        fb_out_main[1] = 'x;
+                        fb_out_main[2] = 'x;
                     end
                 endcase
             end
@@ -1538,15 +1598,12 @@ module p8_if1_if2 #(
             assign {unused_sub_co,  fb_count_sub_pop} = {1'b0, fb_count_q} - {{(p_fb_cnt_w-1){1'b0}}, pop_cnt};
             assign {unused_cnt_co,  fb_count_nxt}     = {1'b0, fb_count_sub_pop} + {{(p_fb_cnt_w-1){1'b0}}, push_cnt};
 
-            assign fb_can_p0 = (fb_count_sub_pop <= p_fb_high_water);
-            assign fb_can_p1 = (fb_count_sub_pop <= (p_fb_high_water - p_fb_cnt_w'(1)));
-            assign fb_can_p2 = (fb_count_sub_pop <= (p_fb_high_water - p_fb_cnt_w'(2)));
-            assign fb_can_p3 = (fb_count_sub_pop <= (p_fb_high_water - p_fb_cnt_w'(3)));
+            assign fb_can_p0 = 1'b0;
+            assign fb_can_p1 = 1'b0;
+            assign fb_can_p2 = 1'b0;
+            assign fb_can_p3 = 1'b0;
             assign fb_cur_blk_tail = fb_blk_tail_q;
-            assign fb_can_push_nxt = s_valid_eff[2] ? fb_can_p3 :
-                                     s_valid_eff[1] ? fb_can_p2 :
-                                     s_valid_eff[0] ? fb_can_p1 :
-                                                      fb_can_p0;
+            assign fb_can_push_nxt = (fb_count_nxt <= p_fb_high_water);
 
             always_ff @(posedge clk or negedge rst_n) begin
                 if (!rst_n) begin

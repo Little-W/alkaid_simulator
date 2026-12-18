@@ -5,7 +5,8 @@
 // Description: Ultra-low-LUT pure-RTL L1 Instruction Cache:
 // - 2-bit epoch stored in tag_ram replaces 256-bit valid_q FFs + 128:1 muxes
 // - Stall-frozen BRAM output registers eliminate 128-bit s2_hold_* buffer
-// - Direct refill readback from data SRAMs eliminates 128-bit refill_buf_*
+// - Direct refill readback from data SRAMs with shared 64b last-beat bypass
+//   so both data_lo_ram and data_hi_ram cleanly infer RAMB36E1
 // - Pure RTL without synthesis pragmas.
 // ============================================================================
 module p8_l1_icache #(
@@ -111,13 +112,14 @@ module p8_l1_icache #(
     logic [2:0]            beat_cnt_q;
     logic                  miss_killed_q;
     logic                  miss_err_q;
+    logic [63:0]           refill_last_hi_q;
 
     // IF2 tag comparison & way-selection
     logic [P_NUM_WAYS-1:0] s2_v;
     logic [P_NUM_WAYS-1:0] way_hit;
     logic                  any_hit;
     logic [p_way_w-1:0]    hit_way_idx;
-    logic [127:0]          hit_data;
+    logic [p_way_w-1:0]    data_way_sel;
     logic                  if2_active_idle;
     logic                  if2_miss_trig;
     logic [p_way_w-1:0]    victim_way;
@@ -130,6 +132,7 @@ module p8_l1_icache #(
     logic                  beat_err;
     logic                  data_rd_en;
     logic [p_bank_aw-1:0]  data_rd_addr;
+    logic                  refill_use_last_hi;
 
     assign axi_r_fire       = (state_q == ST_REFILL_R) && i_axi_rvalid;
     assign axi_r_last_beat  = axi_r_fire && (i_axi_rlast || (beat_cnt_q == 3'd7));
@@ -148,7 +151,7 @@ module p8_l1_icache #(
     assign data_rd_en   = if1_accept || axi_r_last_beat;
     assign data_rd_addr = axi_r_last_beat ? {miss_set_q, miss_chunk_q} : if1_bank_addr;
 
-    // Per-way Epoch+Tag SRAM & Dual-Bank 64-bit Data SRAM
+    // Per-way Epoch+Tag SRAM & Dual-Bank 64-bit Data SRAM (pure synchronous read for RAMB36E1)
     generate
         for (genvar w = 0; w < P_NUM_WAYS; w = w + 1) begin : g_way
             logic [p_tag_e_w-1:0] tag_ram     [0:P_NUM_SETS-1];
@@ -183,12 +186,7 @@ module p8_l1_icache #(
                 end
                 if (data_rd_en) begin
                     way_s2_data_lo_q <= data_lo_ram[data_rd_addr];
-                    if (axi_r_last_beat && way_sel_refill && (miss_chunk_q == 2'd3)) begin
-                        way_s2_data_hi_q <= i_axi_rdata;
-                    end
-                    else begin
-                        way_s2_data_hi_q <= data_hi_ram[data_rd_addr];
-                    end
+                    way_s2_data_hi_q <= data_hi_ram[data_rd_addr];
                 end
             end
 
@@ -210,16 +208,21 @@ module p8_l1_icache #(
 
     assign any_hit = |way_hit;
 
-    always_comb begin
-        hit_data    = 128'd0;
-        hit_way_idx = '0;
-        for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
-            if (way_hit[w]) begin
-                hit_data    = {s2_data_hi_q[w], s2_data_lo_q[w]};
-                hit_way_idx = p_way_w'(w);
+    generate
+        if (P_NUM_WAYS == 2) begin : g_hit_way_2w
+            assign hit_way_idx = way_hit[1];
+        end
+        else begin : g_hit_way_generic
+            always_comb begin
+                hit_way_idx = '0;
+                for (int w = 0; w < P_NUM_WAYS; w = w + 1) begin
+                    if (way_hit[w]) begin
+                        hit_way_idx = p_way_w'(w);
+                    end
+                end
             end
         end
-    end
+    endgenerate
 
     // Victim Way Selection
     generate
@@ -253,7 +256,7 @@ module p8_l1_icache #(
         logic [2:0] nxt;
         begin
             nxt = cur_plru;
-            case (used_way)
+            unique case (used_way)
                 2'd0: begin nxt[0] = 1'b1; nxt[1] = 1'b1; end
                 2'd1: begin nxt[0] = 1'b1; nxt[1] = 1'b0; end
                 2'd2: begin nxt[0] = 1'b0; nxt[2] = 1'b1; end
@@ -266,7 +269,7 @@ module p8_l1_icache #(
     // 3-Part FSM
     always_comb begin
         state_nxt = state_q;
-        case (state_q)
+        unique case (state_q)
             ST_IDLE:        if (if2_miss_trig) state_nxt = ST_REFILL_AR;
             ST_REFILL_AR:   if (i_axi_arready) state_nxt = ST_REFILL_R;
             ST_REFILL_R:    if (axi_r_last_beat) state_nxt = ST_REFILL_DONE;
@@ -299,10 +302,14 @@ module p8_l1_icache #(
         (state_q == ST_IDLE)                                    ? if2_miss_trig :
         ((state_q == ST_REFILL_AR) || (state_q == ST_REFILL_R)) ? (!miss_killed_q && !i_if2_kill) : 1'b0;
 
-    assign o_if2_err  = (state_q == ST_REFILL_DONE) && !miss_killed_q && !i_if2_kill && miss_err_q;
-    assign o_if2_data = (state_q == ST_REFILL_DONE)
-                      ? {s2_data_hi_q[miss_way_q], s2_data_lo_q[miss_way_q]}
-                      : hit_data;
+    assign o_if2_err = (state_q == ST_REFILL_DONE) && !miss_killed_q && !i_if2_kill && miss_err_q;
+
+    assign data_way_sel       = (state_q == ST_REFILL_DONE) ? miss_way_q : hit_way_idx;
+    assign refill_use_last_hi = (state_q == ST_REFILL_DONE) && (miss_chunk_q == 2'd3);
+    assign o_if2_data         = {
+        refill_use_last_hi ? refill_last_hi_q : s2_data_hi_q[data_way_sel],
+        s2_data_lo_q[data_way_sel]
+    };
 
     // PLRU 1W1R DistRAM (4-way only; 2-way uses rr_way_q with zero PLRU RAM)
     generate
@@ -329,18 +336,29 @@ module p8_l1_icache #(
         end
     endgenerate
 
-    // Sequential control, epoch & refill registers
+    // Datapath registers (no async reset; always captured before use)
+    always_ff @(posedge clk) begin
+        if (if1_accept) begin
+            s2_set_q   <= if1_set;
+            s2_chunk_q <= if1_chunk;
+        end
+        if (state_q == ST_IDLE) begin
+            miss_ptag_q  <= p_tag_w'(i_if2_ptag);
+            miss_set_q   <= s2_set_q;
+            miss_chunk_q <= s2_chunk_q;
+            miss_way_q   <= victim_way;
+            miss_plru_q  <= s2_plru_q;
+        end
+        if (axi_r_last_beat) begin
+            refill_last_hi_q <= i_axi_rdata;
+        end
+    end
+
+    // Sequential control, epoch & refill status registers
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
             ic_epoch_q    <= 2'd1;
             s2_valid_q    <= 1'b0;
-            s2_set_q      <= '0;
-            s2_chunk_q    <= '0;
-            miss_ptag_q   <= '0;
-            miss_set_q    <= '0;
-            miss_chunk_q  <= '0;
-            miss_way_q    <= '0;
-            miss_plru_q   <= 3'b000;
             beat_cnt_q    <= 3'd0;
             miss_killed_q <= 1'b0;
             miss_err_q    <= 1'b0;
@@ -351,17 +369,7 @@ module p8_l1_icache #(
                 ic_epoch_q <= (ic_epoch_q == 2'd3) ? 2'd1 : (ic_epoch_q + 2'd1);
             end
 
-            if (if1_accept) begin
-                s2_set_q   <= if1_set;
-                s2_chunk_q <= if1_chunk;
-            end
-
             if (state_q == ST_IDLE) begin
-                miss_ptag_q   <= p_tag_w'(i_if2_ptag);
-                miss_set_q    <= s2_set_q;
-                miss_chunk_q  <= s2_chunk_q;
-                miss_way_q    <= victim_way;
-                miss_plru_q   <= s2_plru_q;
                 beat_cnt_q    <= 3'd0;
                 miss_killed_q <= 1'b0;
                 miss_err_q    <= 1'b0;

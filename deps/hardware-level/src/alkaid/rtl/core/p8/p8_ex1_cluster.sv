@@ -15,8 +15,10 @@ module p8_ex1_cluster #(
     parameter int P_XLEN          = p8_pkg::p_xlen,
     parameter int P_ENABLE_ZBA    = p8_pkg::p_enable_zba,
     parameter int P_ENABLE_ZBB    = p8_pkg::p_enable_zbb,
-    parameter int P_ENABLE_ZBS    = p8_pkg::p_enable_zbs,
-    parameter int P_ENABLE_ZICOND = p8_pkg::p_enable_zicond
+    parameter int P_ENABLE_ZBS          = p8_pkg::p_enable_zbs,
+    parameter int P_ENABLE_ZICOND       = p8_pkg::p_enable_zicond,
+    parameter bit P_ALU1_HAS_SHIFTER    = 1'b1,
+    parameter bit P_ALU1_HAS_LEFT_SHIFT = 1'b0
 ) (
     input  wire logic                       clk,
     input  wire logic                       rst_n,
@@ -430,11 +432,13 @@ module p8_ex1_cluster #(
             assign alu1_i_op_b       = i_alu1_op_b;
 
             p8_ex1_alu #(
-                .P_XLEN          (P_XLEN),
-                .P_ENABLE_ZBA    (P_ENABLE_ZBA),
-                .P_ENABLE_ZBB    (P_ENABLE_ZBB),
-                .P_ENABLE_ZBS    (P_ENABLE_ZBS),
-                .P_ENABLE_ZICOND (P_ENABLE_ZICOND)
+                .P_XLEN           (P_XLEN),
+                .P_ENABLE_ZBA     (P_ENABLE_ZBA),
+                .P_ENABLE_ZBB     (P_ENABLE_ZBB),
+                .P_ENABLE_ZBS     (P_ENABLE_ZBS),
+                .P_ENABLE_ZICOND  (P_ENABLE_ZICOND),
+                .P_HAS_SHIFTER    (P_ALU1_HAS_SHIFTER),
+                .P_HAS_LEFT_SHIFT (P_ALU1_HAS_LEFT_SHIFT)
             ) u_alu1 (
                 .i_alu_op     (alu1_i_alu_op),
                 .i_z_op       (alu1_i_z_op),
@@ -563,11 +567,13 @@ module p8_ex1_cluster #(
     // Submodule Instances
     // -------------------------------------------------------------------------
     p8_ex1_alu #(
-        .P_XLEN          (P_XLEN),
-        .P_ENABLE_ZBA    (P_ENABLE_ZBA),
-        .P_ENABLE_ZBB    (P_ENABLE_ZBB),
-        .P_ENABLE_ZBS    (P_ENABLE_ZBS),
-        .P_ENABLE_ZICOND (P_ENABLE_ZICOND)
+        .P_XLEN           (P_XLEN),
+        .P_ENABLE_ZBA     (P_ENABLE_ZBA),
+        .P_ENABLE_ZBB     (P_ENABLE_ZBB),
+        .P_ENABLE_ZBS     (P_ENABLE_ZBS),
+        .P_ENABLE_ZICOND  (P_ENABLE_ZICOND),
+        .P_HAS_SHIFTER    (1'b1),
+        .P_HAS_LEFT_SHIFT (1'b1)
     ) u_alu0 (
         .i_alu_op     (alu0_i_alu_op),
         .i_z_op       (alu0_i_z_op),

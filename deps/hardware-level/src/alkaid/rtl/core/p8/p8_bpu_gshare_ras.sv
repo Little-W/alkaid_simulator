@@ -866,6 +866,13 @@ module p8_bpu_gshare_ras #(
     assign lp_if_hit0_s2 = s2_lp_fire && lp_if_v_q && (lp_if_pc_q == lp_pc12);
     assign lp_if_inc0    = lp_if_hit0_s2 && (!lp_exit);
 
+    always_ff @(posedge clk) begin
+        if ((!i_flush) && (!i_redirect_valid) && (!(i_upd_valid && i_upd_mispred))
+            && s2_lp_fire && (!lp_exit) && (!lp_if_hit0_s2)) begin
+            lp_if_pc_q <= lp_pc12;
+        end
+    end
+
     // ------------------------------------------------------------------------
     // Sequential control, GHR, RAS TOS, L0 valid, LP tracker, & flush epoch
     // ------------------------------------------------------------------------
@@ -880,7 +887,6 @@ module p8_bpu_gshare_ras #(
             use_alt_q    <= 4'd8;
             alloc_lfsr_q <= 4'hA;
             lp_if_v_q    <= 1'b0;
-            lp_if_pc_q   <= '0;
             lp_if_cnt_q  <= '0;
         end
         else if (i_flush) begin
@@ -897,17 +903,11 @@ module p8_bpu_gshare_ras #(
         else begin
             s2_valid_q <= i_req_valid && (i_redirect_valid || (!s2_ovr_valid));
 
-            if (l0_inv_s2) begin
-                l0_valid_q[s2_pc_hi_q[4 +: p_l0_idx_w]] <= 1'b0;
-            end
-            if (l0_upd_ex1_nt) begin
-                l0_valid_q[i_upd_pc[4 +: p_l0_idx_w]] <= 1'b0;
+            if (l0_wr_en || l0_inv_s2 || l0_upd_ex1_nt) begin
+                l0_valid_q[(l0_upd_ex1_t || l0_upd_ex1_nt) ? i_upd_pc[4 +: p_l0_idx_w] : s2_pc_hi_q[4 +: p_l0_idx_w]] <= l0_wr_en;
             end
             if (upd_lp_we) begin
                 lp_valid_q[upd_lp_idx] <= 1'b1;
-            end
-            if (l0_wr_en) begin
-                l0_valid_q[l0_wr_idx] <= 1'b1;
             end
 
             // Loop Predictor 1-entry speculative in-flight delta tracker
@@ -922,7 +922,6 @@ module p8_bpu_gshare_ras #(
                 end
                 else if (s2_lp_fire && (!lp_exit) && (!lp_if_hit0_s2)) begin
                     lp_if_v_q   <= 1'b1;
-                    lp_if_pc_q  <= lp_pc12;
                     lp_if_cnt_q <= 4'd1;
                 end
                 else begin

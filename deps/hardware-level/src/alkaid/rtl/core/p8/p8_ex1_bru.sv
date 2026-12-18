@@ -67,7 +67,7 @@ module p8_ex1_bru #(
 
     assign sub_full = {1'b0, i_rs1_data} + {1'b0, ~i_rs2_data} + {{P_XLEN{1'b0}}, 1'b1};
     assign sub_diff = sub_full[P_XLEN-1:0];
-    assign cmp_eq   = (i_rs1_data == i_rs2_data);
+    assign cmp_eq   = ~(|sub_diff);
     assign cmp_lt_u = ~sub_full[P_XLEN];
     assign cmp_lt_s = (i_rs1_data[P_XLEN-1] ^ i_rs2_data[P_XLEN-1]) ? i_rs1_data[P_XLEN-1] : sub_diff[P_XLEN-1];
 

@@ -291,6 +291,7 @@ module p8_commit_wb #(
     localparam int               p_pc_banks       = p_has_c2 ? 4 : 2;
     localparam int               p_pc_bank_depth  = P_ROB_DEPTH / p_pc_banks;
     localparam int               p_pc_bank_aw     = P_TAG_W - (p_has_c2 ? 2 : 1);
+    localparam int               p_pc_comp_w      = (P_XLEN == 64) ? 38 : (P_XLEN - 1);
 
     // ========================================================================
     // Compact ROB Control & Small Metadata State (Zero shadow replicas)
@@ -355,7 +356,7 @@ module p8_commit_wb #(
     logic [4:0]              sb_rel_rd1_q;
 
     logic                    trap_valid_q;
-    logic [P_XLEN-1:0]       trap_pc_q;
+    logic [p_pc_comp_w-1:0]  trap_pc_q;
     logic                    trap_cause_irq_q;
     logic [P_CAUSE_W-1:0]    trap_cause_code_q;
     logic [P_XLEN-1:0]       trap_tval_q;
@@ -625,29 +626,35 @@ module p8_commit_wb #(
     // ========================================================================
     // 2-Banked (2W) or 3-Direct-Bank LVT (3W) 1W1R Distributed RAM for rob_pc
     // ========================================================================
-    logic [P_XLEN-1:0] h0_pc;
+    logic [p_pc_comp_w-1:0] h0_pc_comp;
+    logic                   h0_pc_is_rvc;
+    logic [P_XLEN-1:0]      h0_pc;
 
     generate
         if (p_has_c2) begin : g_pc_3bank_lvt
-            logic [P_XLEN-1:0] pc_mem0 [0:P_ROB_DEPTH-1];
-            logic [P_XLEN-1:0] pc_mem1 [0:P_ROB_DEPTH-1];
-            logic [P_XLEN-1:0] pc_mem2 [0:P_ROB_DEPTH-1];
+            logic [p_pc_comp_w:0] pc_mem0 [0:P_ROB_DEPTH-1];
+            logic [p_pc_comp_w:0] pc_mem1 [0:P_ROB_DEPTH-1];
+            logic [p_pc_comp_w:0] pc_mem2 [0:P_ROB_DEPTH-1];
 
             always_ff @(posedge clk) begin
-                if (alloc0_fire) pc_mem0[tail_q]  <= i_alloc0_pc;
-                if (alloc1_fire) pc_mem1[tail_p1] <= i_alloc1_pc;
-                if (alloc2_fire) pc_mem2[tail_p2] <= i_alloc2_pc;
+                if (alloc0_fire) pc_mem0[tail_q]  <= {i_alloc0_is_rvc, i_alloc0_pc[p_pc_comp_w:1]};
+                if (alloc1_fire) pc_mem1[tail_p1] <= {i_alloc1_is_rvc, i_alloc1_pc[p_pc_comp_w:1]};
+                if (alloc2_fire) pc_mem2[tail_p2] <= {i_alloc2_is_rvc, i_alloc2_pc[p_pc_comp_w:1]};
             end
 
-            logic [1:0] h0_pc_sel;
-            assign h0_pc_sel = pc_lvt_q[meta_rptr0];
+            logic [1:0]           h0_pc_sel;
+            logic [p_pc_comp_w:0] h0_pc_rvc_raw;
+            assign h0_pc_sel = pc_lvt_q[head_q];
             always_comb begin
                 case (h0_pc_sel)
-                    2'd0:    h0_pc = pc_mem0[head_q];
-                    2'd1:    h0_pc = pc_mem1[head_q];
-                    default: h0_pc = pc_mem2[head_q];
+                    2'd0:    h0_pc_rvc_raw = pc_mem0[head_q];
+                    2'd1:    h0_pc_rvc_raw = pc_mem1[head_q];
+                    default: h0_pc_rvc_raw = pc_mem2[head_q];
                 endcase
             end
+            assign h0_pc_comp    = h0_pc_rvc_raw[p_pc_comp_w-1:0];
+            assign h0_pc_is_rvc  = h0_pc_rvc_raw[p_pc_comp_w];
+            assign h0_pc         = {{(P_XLEN - p_pc_comp_w - 1){h0_pc_comp[p_pc_comp_w-1]}}, h0_pc_comp, 1'b0};
         end
         else begin : g_pc_2bank
             logic [P_XLEN-1:0] h0_pc_bank [0:1];
@@ -684,7 +691,9 @@ module p8_commit_wb #(
                 assign h0_pc_bank[g_pb] = pc_mem[head_q[P_TAG_W-1:1]];
             end
 
-            assign h0_pc = head_q[0] ? h0_pc_bank[1] : h0_pc_bank[0];
+            assign h0_pc        = head_q[0] ? h0_pc_bank[1] : h0_pc_bank[0];
+            assign h0_pc_comp   = h0_pc[p_pc_comp_w:1];
+            assign h0_pc_is_rvc = 1'b0;
         end
     endgenerate
 
@@ -693,18 +702,25 @@ module p8_commit_wb #(
     // ========================================================================
     generate
         if (p_use_ram_meta) begin : g_meta_ram32m
-            logic [8:0] meta_mem0 [0:P_ROB_DEPTH-1];
-            logic [8:0] meta_mem1 [0:P_ROB_DEPTH-1];
-            logic [8:0] meta_mem2 [0:P_ROB_DEPTH-1];
+            logic [6:0] meta_mem0 [0:P_ROB_DEPTH-1];
+            logic [6:0] meta_mem1 [0:P_ROB_DEPTH-1];
+            logic [6:0] meta_mem2 [0:P_ROB_DEPTH-1];
+            logic [4:0] alloc0_eff_rd;
+            logic [4:0] alloc1_eff_rd;
+            logic [4:0] alloc2_eff_rd;
+
+            assign alloc0_eff_rd = i_alloc0_rd_we ? i_alloc0_rd : 5'd0;
+            assign alloc1_eff_rd = i_alloc1_rd_we ? i_alloc1_rd : 5'd0;
+            assign alloc2_eff_rd = i_alloc2_rd_we ? i_alloc2_rd : 5'd0;
 
             always_ff @(posedge clk) begin
-                if (alloc0_fire) meta_mem0[tail_q]  <= {i_alloc0_is_rvc, i_alloc0_is_store, i_alloc0_is_serial, i_alloc0_rd_we, i_alloc0_rd};
-                if (alloc1_fire) meta_mem1[tail_p1] <= {i_alloc1_is_rvc, i_alloc1_is_store, i_alloc1_is_serial, i_alloc1_rd_we, i_alloc1_rd};
-                if (alloc2_fire) meta_mem2[tail_p2] <= {i_alloc2_is_rvc, i_alloc2_is_store, i_alloc2_is_serial, i_alloc2_rd_we, i_alloc2_rd};
+                if (alloc0_fire) meta_mem0[tail_q]  <= {i_alloc0_is_store, i_alloc0_is_serial, alloc0_eff_rd};
+                if (alloc1_fire) meta_mem1[tail_p1] <= {i_alloc1_is_store, i_alloc1_is_serial, alloc1_eff_rd};
+                if (alloc2_fire) meta_mem2[tail_p2] <= {i_alloc2_is_store, i_alloc2_is_serial, alloc2_eff_rd};
             end
 
             logic [1:0] meta_sel0, meta_sel1, meta_sel2;
-            logic [8:0] meta_d0,   meta_d1,   meta_d2;
+            logic [6:0] meta_d0,   meta_d1,   meta_d2;
             assign meta_sel0 = pc_lvt_q[meta_rptr0];
             assign meta_sel1 = pc_lvt_q[meta_rptr1];
             assign meta_sel2 = pc_lvt_q[meta_rptr2];
@@ -727,11 +743,13 @@ module p8_commit_wb #(
                 endcase
             end
 
-            assign {meta_r0_is_rvc, meta_r0_is_store, meta_r0_is_serial, meta_r0_rd_we, meta_r0_rd} = meta_d0;
-            assign {meta_r1_is_store, meta_r1_is_serial, meta_r1_rd_we, meta_r1_rd}                = meta_d1[7:0];
-            assign {meta_r2_is_store, meta_r2_is_serial, meta_r2_rd_we, meta_r2_rd}                = meta_d2[7:0];
-            logic unused_meta_rvc12;
-            assign unused_meta_rvc12 = meta_d1[8] ^ meta_d2[8];
+            assign meta_r0_is_rvc = h0_pc_is_rvc;
+            assign {meta_r0_is_store, meta_r0_is_serial, meta_r0_rd} = meta_d0;
+            assign {meta_r1_is_store, meta_r1_is_serial, meta_r1_rd} = meta_d1;
+            assign {meta_r2_is_store, meta_r2_is_serial, meta_r2_rd} = meta_d2;
+            assign meta_r0_rd_we = (meta_r0_rd != 5'd0);
+            assign meta_r1_rd_we = (meta_r1_rd != 5'd0);
+            assign meta_r2_rd_we = (meta_r2_rd != 5'd0);
         end
         else begin : g_meta_ff_rd
             assign meta_r0_is_rvc    = rob_is_rvc_q[meta_rptr0];
@@ -1422,7 +1440,7 @@ module p8_commit_wb #(
         sbuf_commit1_id_q <= head_p1;
         sbuf_abort_tag_q  <= i_br_tag;
 
-        trap_pc_q         <= h0_pc;
+        trap_pc_q         <= h0_pc_comp;
         trap_is_rvc_q     <= h0_is_rvc;
         trap_cause_irq_q  <= !trap_exc_fire;
         trap_cause_code_q <= trap_exc_fire ? exc_sc_cause_q : i_irq_cause;
@@ -1528,7 +1546,7 @@ module p8_commit_wb #(
     assign o_sb_rel_rd1         = sb_rel_rd1_q;
 
     assign o_trap_valid         = trap_valid_q;
-    assign o_trap_pc            = trap_pc_q;
+    assign o_trap_pc            = {{(P_XLEN - p_pc_comp_w - 1){trap_pc_q[p_pc_comp_w-1]}}, trap_pc_q, 1'b0};
     assign o_trap_cause         = {trap_cause_irq_q, {(P_XLEN - 1 - P_CAUSE_W){1'b0}}, trap_cause_code_q};
     assign o_trap_tval          = trap_tval_q;
     assign o_trap_is_rvc        = trap_is_rvc_q;

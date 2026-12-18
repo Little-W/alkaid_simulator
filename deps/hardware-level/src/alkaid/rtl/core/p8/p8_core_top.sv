@@ -202,23 +202,20 @@ module p8_core_top #(
     localparam int p_tag_w       = p8_pkg::p_tag_w;
     localparam int p_pc_comp_w   = (P_XLEN == 64) ? 38 : (P_XLEN - 1);
     typedef struct packed {
-        logic [p_pc_comp_w-1:0] pc_hi;        // pc[38:1] (Sv39 canonical sign-extended)
-        logic [54:0]            aux;          // BRU: {18'd0, pred_target[38:1]}; else: {raw_inst[31:0], csr_addr[11:0], csr_op[1:0], csr_use_imm, sys_op[3:0], exc_valid, exc_cause[3:0]}
-        logic [31:0]            imm32;        // imm[31:0] sign-extended to P_XLEN
-        logic [3:0]             op_sub;       // BRU: bru_op; else: alu_op
+        logic [p_pc_comp_w-1:0] pc_hi;        // 38b: pc[38:1] (Sv39 canonical sign-extended)
+        logic [57:0]            pay;          // 58b FU-union payload:
+                                              //   BRU:    {pred_target[38:1] (38b), (is_jalr ? imm[0] : imm[20]), imm[19:1] (19b)}
+                                              //   SERIAL: {3'd0, raw_inst[31:0], csr_addr[11:0], csr_op[1:0], csr_use_imm, sys_op[2:0], exc_valid, exc_cause[3:0]}
+                                              //   ALU:    {21'd0, z_op[4:0], imm[31:0]}
+                                              //   AGU:    {38'd0, amo_op[4:0], amo_f3[2:0], imm[11:0]}
+                                              //   MULDIV: {53'd0, clmul_op[1:0], funct3[2:0]}
+        logic [3:0]             op_sub;       // 4b: BRU: bru_op; ALU/MD: alu_op; AGU: {1'b0, mem_unsigned, mem_size[1:0]}; SERIAL: {3'd0, is_csr}
         logic [4:0]             rs1;
         logic [4:0]             rs2;
         logic [4:0]             rd;
-        logic [1:0]             mem_size;
-        logic                   is_csr;       // distinguishes FU_CSR vs FU_SYS when is_serial
-        logic                   is_rvc;
-        logic                   is_word_op;
-        logic                   mem_unsigned;
-        logic                   rs1_re;
-        logic                   rs2_re;
         logic                   rd_we;
-        logic                   use_imm;
-        logic                   pred_taken;
+        logic                   flag_a;       // BRU: pred_taken; ALU/MD: is_word_op
+        logic                   flag_b;       // ALU: use_imm; BRU/SERIAL: is_rvc
         logic                   is_late_ok;   // [10]
         logic                   is_muldiv;    // [9]
         logic                   is_load;      // [8]
@@ -232,7 +229,7 @@ module p8_core_top #(
         logic                   rs1_unused;   // [0]
     } icq_uop_t;
 
-    localparam int p_uop_w       = $bits(icq_uop_t); // Compact 167b packed uop for u_icq_issue g_compact_uop
+    localparam int p_uop_w       = $bits(icq_uop_t); // Compact 129b packed uop for u_icq_issue g_compact_uop
     localparam int p_icq_depth   = 16;
 
     function automatic icq_uop_t f_pack_icq_uop(input p8_pkg::dec_uop_t u);
@@ -244,6 +241,7 @@ module p8_core_top #(
         logic     alu_v;
         logic     md_v;
         logic     late_v;
+        logic [19:0] bru_imm20;
         st_raw   = u.is_store || u.is_amo;
         serial_v = u.exc_valid || u.is_serial || (u.fu == p8_pkg::FU_CSR) || (u.fu == p8_pkg::FU_SYS);
         bru_v    = (!serial_v) && (u.fu == p8_pkg::FU_BRU);
@@ -261,25 +259,33 @@ module p8_core_top #(
                 (u.bru_op == p8_pkg::BR_BLT)   || (u.bru_op == p8_pkg::BR_BGE)   ||
                 (u.bru_op == p8_pkg::BR_BLTU)  || (u.bru_op == p8_pkg::BR_BGEU)))
         );
+        bru_imm20      = (u.bru_op == p8_pkg::BR_JALR) ? {u.imm[0], u.imm[19:1]} : u.imm[20:1];
         c.pc_hi        = u.pc[p_pc_comp_w:1];
-        c.aux          = bru_v
-                       ? {{(55 - p_pc_comp_w){1'b0}}, u.pred_target[p_pc_comp_w:1]}
-                       : {u.raw_inst, u.csr_addr, u.csr_op, u.csr_use_imm, u.sys_op, u.exc_valid, u.exc_cause};
-        c.imm32        = u.imm[31:0];
-        c.op_sub       = bru_v ? u.bru_op : u.alu_op;
+        if (bru_v) begin
+            c.pay      = {u.pred_target[p_pc_comp_w:1], bru_imm20};
+        end
+        else if (serial_v) begin
+            c.pay      = {3'd0, u.raw_inst, u.csr_addr, u.csr_op, u.csr_use_imm, u.sys_op, u.exc_valid, u.exc_cause};
+        end
+        else if (agu_v) begin
+            c.pay      = {38'd0, u.raw_inst[31:27], u.raw_inst[14:12], u.imm[11:0]};
+        end
+        else if (md_v) begin
+            c.pay      = {53'd0, u.csr_addr[1:0], u.raw_inst[14:12]};
+        end
+        else begin
+            c.pay      = {21'd0, u.csr_addr[4:0], u.imm[31:0]};
+        end
+        c.op_sub       = bru_v    ? u.bru_op :
+                         agu_v    ? {1'b0, u.mem_unsigned, u.mem_size[1:0]} :
+                         serial_v ? {3'd0, (u.fu == p8_pkg::FU_CSR)} :
+                                    u.alu_op;
         c.rs1          = u.rs1;
         c.rs2          = u.rs2;
         c.rd           = u.rd;
-        c.mem_size     = u.mem_size[1:0];
-        c.is_csr       = (u.fu == p8_pkg::FU_CSR);
-        c.is_rvc       = u.is_rvc;
-        c.is_word_op   = u.is_word_op;
-        c.mem_unsigned = u.mem_unsigned;
-        c.rs1_re       = u.rs1_re;
-        c.rs2_re       = u.rs2_re;
         c.rd_we        = u.rd_we;
-        c.use_imm      = u.use_imm;
-        c.pred_taken   = u.pred_taken;
+        c.flag_a       = bru_v ? u.pred_taken : u.is_word_op;
+        c.flag_b       = alu_v ? u.use_imm    : u.is_rvc;
         c.is_late_ok   = late_v;
         c.is_muldiv    = md_v;
         c.is_load      = agu_v && (!st_raw);
@@ -299,37 +305,37 @@ module p8_core_top #(
         u              = '0;
         u.valid        = 1'b1;
         u.pc           = {{(P_XLEN - p_pc_comp_w - 1){c.pc_hi[p_pc_comp_w-1]}}, c.pc_hi, 1'b0};
-        u.raw_inst     = c.aux[54:23];
-        u.is_rvc       = c.is_rvc;
-        u.fu           = c.is_serial ? (c.is_csr ? p8_pkg::FU_CSR : p8_pkg::FU_SYS) :
+        u.raw_inst     = c.pay[54:23];
+        u.is_rvc       = c.flag_b;
+        u.fu           = c.is_serial ? (c.op_sub[0] ? p8_pkg::FU_CSR : p8_pkg::FU_SYS) :
                          c.is_bru    ? p8_pkg::FU_BRU :
                          c.is_agu    ? p8_pkg::FU_LSU :
                          c.is_muldiv ? p8_pkg::FU_MUL : p8_pkg::FU_ALU;
         u.alu_op       = p8_pkg::alu_op_t'(c.op_sub);
         u.bru_op       = p8_pkg::bru_op_t'(c.op_sub);
-        u.is_word_op   = c.is_word_op;
+        u.is_word_op   = c.flag_a;
         u.is_load      = c.is_load;
         u.is_store     = c.is_store && (!c.is_amo);
         u.is_amo       = c.is_amo;
-        u.mem_unsigned = c.mem_unsigned;
-        u.mem_size     = p8_pkg::mem_size_t'({1'b0, c.mem_size});
-        u.csr_addr     = c.aux[22:11];
-        u.csr_op       = c.aux[10:9];
-        u.csr_use_imm  = c.aux[8];
-        u.sys_op       = p8_pkg::sys_op_t'(c.aux[7:5]);
+        u.mem_unsigned = c.op_sub[2];
+        u.mem_size     = p8_pkg::mem_size_t'({1'b0, c.op_sub[1:0]});
+        u.csr_addr     = c.pay[22:11];
+        u.csr_op       = c.pay[10:9];
+        u.csr_use_imm  = c.pay[8];
+        u.sys_op       = p8_pkg::sys_op_t'(c.pay[7:5]);
         u.is_serial    = c.is_serial;
         u.rs1          = c.rs1;
         u.rs2          = c.rs2;
         u.rd           = c.rd;
-        u.rs1_re       = c.rs1_re;
-        u.rs2_re       = c.rs2_re;
+        u.rs1_re       = !c.rs1_unused;
+        u.rs2_re       = !c.rs2_unused;
         u.rd_we        = c.rd_we;
-        u.use_imm      = c.use_imm;
-        u.imm          = P_XLEN'(signed'(c.imm32));
-        u.pred_taken   = c.pred_taken;
-        u.pred_target  = {{(P_XLEN - p_pc_comp_w - 1){c.aux[p_pc_comp_w-1]}}, c.aux[p_pc_comp_w-1:0], 1'b0};
-        u.exc_valid    = c.aux[4];
-        u.exc_cause    = c.aux[3:0];
+        u.use_imm      = c.flag_b;
+        u.imm          = P_XLEN'(signed'(c.pay[31:0]));
+        u.pred_taken   = c.flag_a;
+        u.pred_target  = {{(P_XLEN - p_pc_comp_w - 1){c.pay[57]}}, c.pay[57:20], 1'b0};
+        u.exc_valid    = c.pay[4];
+        u.exc_cause    = c.pay[3:0];
         return u;
     endfunction
     localparam int p_icq_cnt_w   = $clog2(p_icq_depth + 1);
@@ -1948,14 +1954,14 @@ module p8_core_top #(
             end
         end
         else begin : g_wk_slow_merged
-            // 3-port idle-slot steering priority: ALU1 > MEM0 > ALU0
+            // 2-port idle-slot steering priority: ALU1 > MEM0 (keeps ALU0 direct & exception-free)
             assign slow_steer_alu1 = (P_NUM_ALU >= 2) && (!ex1_o_ex1_wb1.valid);
             assign slow_steer_mem0 = (!slow_steer_alu1) && (!mem0_raw_valid);
-            assign slow_steer_alu0 = (!slow_steer_alu1) && (!slow_steer_mem0) && (!ex1_o_ex1_wb0.valid);
+            assign slow_steer_alu0 = 1'b0;
 
-            assign wk_valid_bus[0] = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wakeup0.valid : (slow_steer_alu0 && slow_wk_en);
-            assign wk_tag_bus[0]   = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wakeup0.tag   : slow_arb_tag;
-            assign wk_data_bus[0]  = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wakeup0.data  : slow_arb_data;
+            assign wk_valid_bus[0] = ex1_o_ex1_wakeup0.valid;
+            assign wk_tag_bus[0]   = ex1_o_ex1_wakeup0.tag;
+            assign wk_data_bus[0]  = ex1_o_ex1_wakeup0.data;
 
             assign wk_valid_bus[1] = mem0_raw_valid ? mem_o_wakeup0_valid : (slow_steer_mem0 && slow_wk_en);
             assign wk_tag_bus[1]   = mem0_raw_valid ? mem_o_wakeup0_tag   : slow_arb_tag;
@@ -2370,6 +2376,7 @@ module p8_core_top #(
     // ========================================================================
     // IS -> EX1 / MUL_DIV / CSR_SYS / AGU Routing
     // ========================================================================
+    icq_uop_t          iss_icq_uop  [0:p_issue_w-1];
     p8_pkg::dec_uop_t  iss_uop      [0:p_issue_w-1];
     logic [p_tag_w-1:0] iss_tag     [0:p_issue_w-1];
     logic [P_XLEN-1:0] iss_rs1_data [0:p_issue_w-1];
@@ -2384,7 +2391,8 @@ module p8_core_top #(
 
     generate
         for (genvar g_is = 0; g_is < p_issue_w; g_is = g_is + 1) begin : g_iss_unpack
-            assign iss_uop[g_is]     = f_unpack_icq_uop(icq_o_iss_uop[g_is*p_uop_w +: p_uop_w]);
+            assign iss_icq_uop[g_is] = icq_o_iss_uop[g_is*p_uop_w +: p_uop_w];
+            assign iss_uop[g_is]     = f_unpack_icq_uop(iss_icq_uop[g_is]);
             assign iss_tag[g_is]     = icq_o_iss_tag[g_is*p_tag_w +: p_tag_w];
             assign iss_rs1_tag[g_is] = icq_o_iss_rs1_tag[g_is*p_tag_w +: p_tag_w];
             assign iss_rs2_tag[g_is] = icq_o_iss_rs2_tag[g_is*p_tag_w +: p_tag_w];
@@ -2451,8 +2459,8 @@ module p8_core_top #(
             logic [P_XLEN-1:0]       r1_wk_val;
             logic [P_XLEN-1:0]       r2_wk_val;
 
-            assign r1_nz       = iss_uop[g_isop].rs1_re && (iss_uop[g_isop].rs1 != 5'd0);
-            assign r2_nz       = iss_uop[g_isop].rs2_re && (iss_uop[g_isop].rs2 != 5'd0);
+            assign r1_nz       = iss_uop[g_isop].rs1_re;
+            assign r2_nz       = iss_uop[g_isop].rs2_re;
             assign r1_from_rob = r1_nz && icq_o_iss_rs1_from_rob[g_isop];
             assign r2_from_rob = r2_nz && icq_o_iss_rs2_from_rob[g_isop];
 
@@ -2587,7 +2595,7 @@ module p8_core_top #(
     logic [P_XLEN-1:0]      iss_ex1_bru_rs2_q;
     logic [1:0]             iss_ex1_bru_rs1_byp_q;
     logic [1:0]             iss_ex1_bru_rs2_byp_q;
-    logic [31:0]            iss_ex1_bru_imm_q;
+    logic [20:0]            iss_ex1_bru_imm_q;
     logic                   iss_ex1_bru_pred_taken_q;
     logic [p_pc_comp_w-1:0] iss_ex1_bru_pred_target_q;
 
@@ -2784,6 +2792,9 @@ module p8_core_top #(
     logic [P_XLEN-1:0] bru_rs2;
     logic [1:0]        bru_rs1_byp;
     logic [1:0]        bru_rs2_byp;
+    logic [57:0]       alu0_pay;
+    logic [57:0]       alu1_pay;
+    logic [57:0]       bru_pay;
 
     generate
         if (P_CORE_W >= 3) begin : g_slot_mux_3w
@@ -2807,6 +2818,9 @@ module p8_core_top #(
             assign bru_rs2      = (sel_bru_s == 2'd2) ? iss_rs2_data[2]     : (sel_bru_s == 2'd1) ? iss_rs2_data[1]     : iss_rs2_data[0];
             assign bru_rs1_byp  = (sel_bru_s == 2'd2) ? iss_rs1_ex1_byp[2]  : (sel_bru_s == 2'd1) ? iss_rs1_ex1_byp[1]  : iss_rs1_ex1_byp[0];
             assign bru_rs2_byp  = (sel_bru_s == 2'd2) ? iss_rs2_ex1_byp[2]  : (sel_bru_s == 2'd1) ? iss_rs2_ex1_byp[1]  : iss_rs2_ex1_byp[0];
+            assign alu0_pay     = (sel_alu0_s == 2'd2) ? iss_icq_uop[2].pay : (sel_alu0_s == 2'd1) ? iss_icq_uop[1].pay : iss_icq_uop[0].pay;
+            assign alu1_pay     = sel_alu1_s[1] ? iss_icq_uop[2].pay : iss_icq_uop[1].pay;
+            assign bru_pay      = (sel_bru_s == 2'd2) ? iss_icq_uop[2].pay  : (sel_bru_s == 2'd1) ? iss_icq_uop[1].pay  : iss_icq_uop[0].pay;
         end
         else begin : g_slot_mux_2w
             assign alu0_uop     = sel_alu0_s[0] ? iss_uop[1]         : iss_uop[0];
@@ -2829,6 +2843,9 @@ module p8_core_top #(
             assign bru_rs2      = sel_bru_s[0] ? iss_rs2_data[1]     : iss_rs2_data[0];
             assign bru_rs1_byp  = sel_bru_s[0] ? iss_rs1_ex1_byp[1]  : iss_rs1_ex1_byp[0];
             assign bru_rs2_byp  = sel_bru_s[0] ? iss_rs2_ex1_byp[1]  : iss_rs2_ex1_byp[0];
+            assign alu0_pay     = sel_alu0_s[0] ? iss_icq_uop[1].pay : iss_icq_uop[0].pay;
+            assign alu1_pay     = sel_alu1_s[0] ? iss_icq_uop[1].pay : iss_icq_uop[0].pay;
+            assign bru_pay      = sel_bru_s[0]  ? iss_icq_uop[1].pay : iss_icq_uop[0].pay;
             logic unused_sel_hi;
             assign unused_sel_hi = sel_alu0_s[1] ^ sel_alu1_s[1] ^ sel_bru_s[1];
         end
@@ -3289,6 +3306,8 @@ module p8_core_top #(
     logic [1:0] agu0_rs2_byp;
     logic [1:0] agu1_rs1_byp;
     logic [1:0] agu1_rs2_byp;
+    logic [19:0] agu0_pay;
+    logic [19:0] agu1_pay;
 
     generate
         if (P_CORE_W >= 3) begin : g_agu_mux_3w
@@ -3305,6 +3324,8 @@ module p8_core_top #(
             assign agu1_rs2     = (agu1_s == 2'd2) ? iss_rs2_data[2]    : (agu1_s == 2'd1) ? iss_rs2_data[1]    : iss_rs2_data[0];
             assign agu1_rs1_byp = (agu1_s == 2'd2) ? iss_rs1_ex1_byp[2] : (agu1_s == 2'd1) ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
             assign agu1_rs2_byp = (agu1_s == 2'd2) ? iss_rs2_ex1_byp[2] : (agu1_s == 2'd1) ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+            assign agu0_pay     = (agu0_s == 2'd2) ? iss_icq_uop[2].pay[19:0] : (agu0_s == 2'd1) ? iss_icq_uop[1].pay[19:0] : iss_icq_uop[0].pay[19:0];
+            assign agu1_pay     = (agu1_s == 2'd2) ? iss_icq_uop[2].pay[19:0] : (agu1_s == 2'd1) ? iss_icq_uop[1].pay[19:0] : iss_icq_uop[0].pay[19:0];
         end
         else begin : g_agu_mux_2w
             assign agu0_uop     = agu0_s[0] ? iss_uop[1]         : iss_uop[0];
@@ -3320,6 +3341,8 @@ module p8_core_top #(
             assign agu1_rs2     = agu1_s[0] ? iss_rs2_data[1]    : iss_rs2_data[0];
             assign agu1_rs1_byp = agu1_s[0] ? iss_rs1_ex1_byp[1] : iss_rs1_ex1_byp[0];
             assign agu1_rs2_byp = agu1_s[0] ? iss_rs2_ex1_byp[1] : iss_rs2_ex1_byp[0];
+            assign agu0_pay     = agu0_s[0] ? iss_icq_uop[1].pay[19:0] : iss_icq_uop[0].pay[19:0];
+            assign agu1_pay     = agu1_s[0] ? iss_icq_uop[1].pay[19:0] : iss_icq_uop[0].pay[19:0];
             logic unused_agu_s_hi;
             assign unused_agu_s_hi = agu0_s[1] ^ agu1_s[1];
         end
@@ -3367,7 +3390,7 @@ module p8_core_top #(
             iss_ex1_alu0_rd_q         <= alu0_uop.rd;
             iss_ex1_alu0_rd_we_q      <= alu0_uop.rd_we;
             iss_ex1_alu0_op_q         <= alu0_uop.alu_op;
-            iss_ex1_alu0_z_op_q       <= p_any_zext ? alu0_uop.csr_addr[4:0] : 5'd0;
+            iss_ex1_alu0_z_op_q       <= p_any_zext ? alu0_pay[36:32] : 5'd0;
             iss_ex1_alu0_is_word_op_q <= alu0_uop.is_word_op;
             iss_ex1_alu0_op_a_q       <= alu0_op_a;
             iss_ex1_alu0_op_b_q       <= alu0_op_b;
@@ -3381,7 +3404,7 @@ module p8_core_top #(
             iss_ex1_alu1_rd_q         <= alu1_uop.rd;
             iss_ex1_alu1_rd_we_q      <= alu1_uop.rd_we;
             iss_ex1_alu1_op_q         <= alu1_uop.alu_op;
-            iss_ex1_alu1_z_op_q       <= p_any_zext ? alu1_uop.csr_addr[4:0] : 5'd0;
+            iss_ex1_alu1_z_op_q       <= p_any_zext ? alu1_pay[36:32] : 5'd0;
             iss_ex1_alu1_is_word_op_q <= alu1_uop.is_word_op;
             iss_ex1_alu1_op_a_q       <= alu1_op_a;
             iss_ex1_alu1_op_b_q       <= alu1_op_b;
@@ -3401,7 +3424,7 @@ module p8_core_top #(
             iss_ex1_bru_rs2_q         <= bru_rs2;
             iss_ex1_bru_rs1_byp_q     <= bru_uop.rs1_re ? bru_rs1_byp : 2'd0;
             iss_ex1_bru_rs2_byp_q     <= bru_uop.rs2_re ? bru_rs2_byp : 2'd0;
-            iss_ex1_bru_imm_q         <= bru_uop.imm[31:0];
+            iss_ex1_bru_imm_q         <= (bru_uop.bru_op == p8_pkg::BR_JALR) ? {bru_pay[18], bru_pay[18:0], bru_pay[19]} : {bru_pay[19:0], 1'b0};
             iss_ex1_bru_pred_taken_q  <= bru_uop.pred_taken;
             iss_ex1_bru_pred_target_q <= bru_uop.pred_target[p_pc_comp_w:1];
         end
@@ -3413,7 +3436,7 @@ module p8_core_top #(
     assign ex1_i_agu0_is_store = agu0_uop.is_store || agu0_uop.is_amo;
     assign ex1_i_agu0_mem_size = agu0_uop.mem_size;
     assign ex1_i_agu0_base     = agu0_rs1;
-    assign ex1_i_agu0_imm      = P_XLEN'(signed'(agu0_uop.imm[31:0]));
+    assign ex1_i_agu0_imm      = P_XLEN'(signed'(agu0_pay[11:0]));
 
     always_ff @(posedge clk) begin
         agu0_sb_is_load_q      <= agu0_uop.is_load;
@@ -3424,8 +3447,8 @@ module p8_core_top #(
         agu0_sb_rd_q           <= agu0_uop.rd;
         agu0_sb_rd_we_q        <= agu0_uop.rd_we;
         agu0_sb_is_amo_q       <= agu0_uop.is_amo;
-        agu0_sb_amo_f3_q       <= agu0_uop.raw_inst[14:12];
-        agu0_sb_amo_op_q       <= agu0_uop.raw_inst[31:27];
+        agu0_sb_amo_f3_q       <= agu0_pay[14:12];
+        agu0_sb_amo_op_q       <= agu0_pay[19:15];
     end
 
     generate
@@ -3435,7 +3458,7 @@ module p8_core_top #(
             assign ex1_i_agu1_is_store = agu1_uop.is_store;
             assign ex1_i_agu1_mem_size = agu1_uop.mem_size;
             assign ex1_i_agu1_base     = agu1_rs1;
-            assign ex1_i_agu1_imm      = agu1_uop.imm;
+            assign ex1_i_agu1_imm      = P_XLEN'(signed'(agu1_pay[11:0]));
 
             always_ff @(posedge clk) begin
                 agu1_sb_is_load_q      <= agu1_uop.is_load;
@@ -3505,6 +3528,7 @@ module p8_core_top #(
     logic [p_tag_w-1:0] md_tag;
     logic [P_XLEN-1:0] md_rs1;
     logic [P_XLEN-1:0] md_rs2;
+    logic [4:0]        md_pay;
 
     logic [1:0]        iss_md_clmul_op_q;
     logic              iss_md_is_word_op_q;
@@ -3520,12 +3544,14 @@ module p8_core_top #(
             assign md_tag = (icq_o_muldiv_slot == 2'd2) ? iss_tag[2]      : (icq_o_muldiv_slot == 2'd1) ? iss_tag[1]      : iss_tag[0];
             assign md_rs1 = (icq_o_muldiv_slot == 2'd2) ? iss_rs1_data[2] : (icq_o_muldiv_slot == 2'd1) ? iss_rs1_data[1] : iss_rs1_data[0];
             assign md_rs2 = (icq_o_muldiv_slot == 2'd2) ? iss_rs2_data[2] : (icq_o_muldiv_slot == 2'd1) ? iss_rs2_data[1] : iss_rs2_data[0];
+            assign md_pay = (icq_o_muldiv_slot == 2'd2) ? iss_icq_uop[2].pay[4:0] : (icq_o_muldiv_slot == 2'd1) ? iss_icq_uop[1].pay[4:0] : iss_icq_uop[0].pay[4:0];
         end
         else begin : g_md_mux_2w
             assign md_uop = icq_o_muldiv_slot[0] ? iss_uop[1]      : iss_uop[0];
             assign md_tag = icq_o_muldiv_slot[0] ? iss_tag[1]      : iss_tag[0];
             assign md_rs1 = icq_o_muldiv_slot[0] ? iss_rs1_data[1] : iss_rs1_data[0];
             assign md_rs2 = icq_o_muldiv_slot[0] ? iss_rs2_data[1] : iss_rs2_data[0];
+            assign md_pay = icq_o_muldiv_slot[0] ? iss_icq_uop[1].pay[4:0] : iss_icq_uop[0].pay[4:0];
             logic unused_md_s_hi;
             assign unused_md_s_hi = icq_o_muldiv_slot[1];
         end
@@ -3550,9 +3576,9 @@ module p8_core_top #(
 
     always_ff @(posedge clk) begin
         if (icq_o_muldiv_valid && ((!iss_md_valid_q) || muldiv_o_ready)) begin
-            iss_md_funct3_q     <= md_uop.raw_inst[14:12];
+            iss_md_funct3_q     <= md_pay[2:0];
             iss_md_is_clmul_q   <= (md_uop.alu_op == p8_pkg::ALU_ZEXT);
-            iss_md_clmul_op_q   <= md_uop.csr_addr[1:0];
+            iss_md_clmul_op_q   <= md_pay[4:3];
             iss_md_is_word_op_q <= md_uop.is_word_op;
             iss_md_tag_q        <= md_tag;
             iss_md_rd_q         <= md_uop.rd;
@@ -4231,15 +4257,15 @@ module p8_core_top #(
         end
     endgenerate
 
-    // ALU0 / ALU1 WB ports (EX1 ALU never raises exceptions, so exc_cause/tval pass slow_arb directly)
-    assign wb_i_wb_alu0_valid     = ex1_o_ex1_wb0.valid || ((!P_ENABLE_SLOW_WB) && slow_steer_alu0 && slow_arb_valid);
-    assign wb_i_wb_alu0_tag       = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.tag       : slow_arb_tag;
-    assign wb_i_wb_alu0_rd        = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.rd        : slow_arb_rd;
-    assign wb_i_wb_alu0_rd_we     = ex1_o_ex1_wb0.valid ? ex1_o_ex1_wb0.rd_we     : slow_arb_rd_we;
-    assign wb_i_wb_alu0_data      = P_ENABLE_SLOW_WB ? ex1_o_ex1_wb0.data : wk_data_bus[0];
-    assign wb_i_wb_alu0_exc_valid = (!P_ENABLE_SLOW_WB) && slow_steer_alu0 && slow_arb_valid && slow_arb_exc_valid;
-    assign wb_i_wb_alu0_exc_cause = slow_arb_exc_cause;
-    assign wb_i_wb_alu0_tval      = slow_arb_tval;
+    // ALU0 / ALU1 WB ports (EX1 ALU never raises exceptions; slow_arb steers onto MEM0 only)
+    assign wb_i_wb_alu0_valid     = ex1_o_ex1_wb0.valid;
+    assign wb_i_wb_alu0_tag       = ex1_o_ex1_wb0.tag;
+    assign wb_i_wb_alu0_rd        = ex1_o_ex1_wb0.rd;
+    assign wb_i_wb_alu0_rd_we     = ex1_o_ex1_wb0.rd_we;
+    assign wb_i_wb_alu0_data      = ex1_o_ex1_wb0.data;
+    assign wb_i_wb_alu0_exc_valid = 1'b0;
+    assign wb_i_wb_alu0_exc_cause = 4'd0;
+    assign wb_i_wb_alu0_tval      = {P_XLEN{1'b0}};
 
     assign wb_i_wb_alu1_valid     = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid || ((!P_ENABLE_SLOW_WB) && slow_steer_alu1 && slow_arb_valid)) : 1'b0;
     assign wb_i_wb_alu1_tag       = (P_NUM_ALU >= 2) ? (ex1_o_ex1_wb1.valid ? ex1_o_ex1_wb1.tag       : slow_arb_tag)       : {p_tag_w{1'b0}};
@@ -4306,7 +4332,7 @@ module p8_core_top #(
             logic                  unused_wb_slow_rdy;
 
             assign unused_wb_slow_rdy  = wb_o_wb_slow_ready;
-            assign slow_arb_ready      = slow_steer_alu1 || slow_steer_mem0 || slow_steer_alu0;
+            assign slow_arb_ready      = slow_steer_mem0 || slow_steer_alu1 || slow_steer_alu0;
             assign async_fifo_nonempty = (af_cnt_q != 3'd0);
             assign af_head_live        = async_fifo_nonempty && af_valid_q[af_head_q]
                                       && !(partial_rollback_fire && sb_i_kill_tag_mask[af_tag_q[af_head_q]]);

@@ -334,38 +334,8 @@ module p8_decoder_lane #(
     assign rd_nz  = (rd  != p_reg_zero);
 
     // ------------------------------------------------------------------------
-    // Parallel immediate generation (XLEN-bit sign/zero extended)
-    // ------------------------------------------------------------------------
-    logic [p_xlen-1:0] imm_i;
-    logic [p_xlen-1:0] imm_s;
-    logic [p_xlen-1:0] imm_b;
-    logic [p_xlen-1:0] imm_u;
-    logic [p_xlen-1:0] imm_j;
-    logic [p_xlen-1:0] imm_csr;
-
-    generate
-        if (P_XLEN == 64) begin : g_imm_64
-            assign imm_i   = {{52{inst[31]}}, inst[31:20]};
-            assign imm_s   = {{52{inst[31]}}, inst[31:25], inst[11:7]};
-            assign imm_b   = {{51{inst[31]}}, inst[31], inst[7], inst[30:25], inst[11:8], 1'b0};
-            assign imm_u   = {{32{inst[31]}}, inst[31:12], 12'd0};
-            assign imm_j   = {{43{inst[31]}}, inst[31], inst[19:12], inst[20], inst[30:21], 1'b0};
-            assign imm_csr = {59'd0, rs1};
-        end
-        else begin : g_imm_32
-            assign imm_i   = {{20{inst[31]}}, inst[31:20]};
-            assign imm_s   = {{20{inst[31]}}, inst[31:25], inst[11:7]};
-            assign imm_b   = {{19{inst[31]}}, inst[31], inst[7], inst[30:25], inst[11:8], 1'b0};
-            assign imm_u   = {inst[31:12], 12'd0};
-            assign imm_j   = {{11{inst[31]}}, inst[31], inst[19:12], inst[20], inst[30:21], 1'b0};
-            assign imm_csr = {27'd0, rs1};
-        end
-    endgenerate
-
-    // ------------------------------------------------------------------------
     // Pre-decoded helper predicates for flat LUT depth
     // ------------------------------------------------------------------------
-    logic is_fp_opcode;
     logic is_funct7_zero;
     logic is_funct7_sub;
     logic is_funct7_muldiv;
@@ -375,15 +345,6 @@ module p8_decoder_lane #(
     logic is_amo_size_valid;
     logic is_amo_lr;
     logic is_sfence_vma;
-
-    assign is_fp_opcode =
-           (opcode == p_op_load_fp)
-        || (opcode == p_op_store_fp)
-        || (opcode == p_op_madd)
-        || (opcode == p_op_msub)
-        || (opcode == p_op_nmsub)
-        || (opcode == p_op_nmadd)
-        || (opcode == p_op_fp);
 
     assign is_funct7_zero   = (funct7 == 7'b0000000);
     assign is_funct7_sub    = (funct7 == 7'b0100000);
@@ -398,33 +359,28 @@ module p8_decoder_lane #(
             assign is_amo_size_valid = (funct3 == 3'b010) || (funct3 == 3'b011);
         end
         else begin : g_pred_32
-            // RV32I: shift-imm requires imm[5] == 0 (full funct7 check)
             assign is_shift_imm_zero = is_funct7_zero;
             assign is_shift_imm_sra  = is_funct7_sub;
-            // RV32A: only .W (funct3 == 3'b010) is legal; .D (3'b011) is illegal
             assign is_amo_size_valid = (funct3 == 3'b010);
         end
     endgenerate
 
     assign is_amo_lr       = (funct5 == 5'b00010);
-    assign is_amo_op_valid =
-           (funct5 == 5'b00000) // AMOADD
-        || (funct5 == 5'b00001) // AMOSWAP
-        || (is_amo_lr && !rs2_nz) // LR (rs2 must be 0)
-        || (funct5 == 5'b00011) // SC
-        || (funct5 == 5'b00100) // AMOXOR
-        || (funct5 == 5'b01000) // AMOOR
-        || (funct5 == 5'b01100) // AMOAND
-        || (funct5 == 5'b10000) // AMOMIN
-        || (funct5 == 5'b10100) // AMOMAX
-        || (funct5 == 5'b11000) // AMOMINU
-        || (funct5 == 5'b11100); // AMOMAXU
+    assign is_amo_op_valid = (funct5[1:0] == 2'b00)
+                          || ((funct5[4:2] == 3'b000) && ((!funct5[1]) || funct5[0] || (!rs2_nz)));
 
     assign is_sfence_vma = (funct7 == 7'b0001001) && !rd_nz;
 
     // ------------------------------------------------------------------------
-    // Main combinational decode
+    // Main combinational decode (don't-care defaults on gated sub-op fields)
     // ------------------------------------------------------------------------
+    localparam logic [2:0] p_imm_i   = 3'd0;
+    localparam logic [2:0] p_imm_s   = 3'd1;
+    localparam logic [2:0] p_imm_b   = 3'd2;
+    localparam logic [2:0] p_imm_u   = 3'd3;
+    localparam logic [2:0] p_imm_j   = 3'd4;
+    localparam logic [2:0] p_imm_csr = 3'd5;
+
     p8_pkg::fu_type_t   dec_fu;
     p8_pkg::alu_op_t    dec_alu_op;
     p8_pkg::bru_op_t    dec_bru_op;
@@ -442,81 +398,84 @@ module p8_decoder_lane #(
     logic               dec_rs2_re;
     logic               dec_rd_we;
     logic               dec_use_imm;
+    logic [2:0]         dec_imm_fmt;
     logic [p_xlen-1:0]  dec_imm;
     logic               dec_illegal;
 
-    always_comb begin
-        dec_fu           = p8_pkg::FU_NONE;
-        dec_alu_op       = p8_pkg::ALU_ADD;
-        dec_bru_op       = p8_pkg::BR_NONE;
-        dec_is_word_op   = 1'b0;
-        dec_is_load      = 1'b0;
-        dec_is_store     = 1'b0;
-        dec_is_amo       = 1'b0;
-        dec_mem_unsigned = 1'b0;
-        dec_mem_size     = p8_pkg::MEM_BYTE;
-        dec_csr_op       = 2'b00;
-        dec_csr_use_imm  = 1'b0;
-        dec_sys_op       = p8_pkg::SYS_NONE;
-        dec_is_serial    = 1'b0;
-        dec_rs1_re       = 1'b0;
-        dec_rs2_re       = 1'b0;
-        dec_rd_we        = 1'b0;
-        dec_use_imm      = 1'b0;
-        dec_imm          = {p_xlen{1'b0}};
-        dec_illegal      = 1'b0;
+    // Direct bit-mapped load/store/AMO size & signedness (0 LUTs)
+    assign dec_mem_size     = p8_pkg::mem_size_t'({1'b0, funct3[1:0]});
+    assign dec_mem_unsigned = funct3[2];
+    assign dec_csr_use_imm  = funct3[2];
 
-        if (is_fp_opcode || rvc_illegal) begin
+    always_comb begin
+        dec_fu         = p8_pkg::FU_NONE;
+        dec_alu_op     = p8_pkg::alu_op_t'('x);
+        dec_bru_op     = p8_pkg::bru_op_t'('x);
+        dec_is_word_op = 1'b0;
+        dec_is_load    = 1'b0;
+        dec_is_store   = 1'b0;
+        dec_is_amo     = 1'b0;
+        dec_csr_op     = 2'b00;
+        dec_sys_op     = p8_pkg::sys_op_t'('x);
+        dec_is_serial  = 1'b0;
+        dec_rs1_re     = 1'b0;
+        dec_rs2_re     = 1'b0;
+        dec_rd_we      = 1'b0;
+        dec_use_imm    = 1'b0;
+        dec_imm_fmt    = 3'bxxx;
+        dec_illegal    = 1'b0;
+
+        if (rvc_illegal || (opcode[1:0] != 2'b11)) begin
             dec_illegal = 1'b1;
         end
         else begin
-            case (opcode)
-                p_op_lui: begin
+            case (opcode[6:2])
+                p_op_lui[6:2]: begin
                     dec_fu      = p8_pkg::FU_ALU;
                     dec_alu_op  = p8_pkg::ALU_LUI;
                     dec_rd_we   = rd_nz;
                     dec_use_imm = 1'b1;
-                    dec_imm     = imm_u;
+                    dec_imm_fmt = p_imm_u;
                 end
 
-                p_op_auipc: begin
+                p_op_auipc[6:2]: begin
                     dec_fu      = p8_pkg::FU_ALU;
                     dec_alu_op  = p8_pkg::ALU_AUIPC;
                     dec_rd_we   = rd_nz;
                     dec_use_imm = 1'b1;
-                    dec_imm     = imm_u;
+                    dec_imm_fmt = p_imm_u;
                 end
 
-                p_op_jal: begin
+                p_op_jal[6:2]: begin
                     dec_fu      = p8_pkg::FU_BRU;
                     dec_bru_op  = p8_pkg::BR_JAL;
                     dec_rd_we   = rd_nz;
                     dec_use_imm = 1'b1;
-                    dec_imm     = imm_j;
+                    dec_imm_fmt = p_imm_j;
                 end
 
-                p_op_jalr: begin
+                p_op_jalr[6:2]: begin
                     if (funct3 == 3'b000) begin
                         dec_fu      = p8_pkg::FU_BRU;
                         dec_bru_op  = p8_pkg::BR_JALR;
                         dec_rs1_re  = rs1_nz;
                         dec_rd_we   = rd_nz;
                         dec_use_imm = 1'b1;
-                        dec_imm     = imm_i;
+                        dec_imm_fmt = p_imm_i;
                     end
                     else begin
                         dec_illegal = 1'b1;
                     end
                 end
 
-                p_op_branch: begin
+                p_op_branch[6:2]: begin
                     dec_fu      = p8_pkg::FU_BRU;
                     dec_rs1_re  = rs1_nz;
                     dec_rs2_re  = rs2_nz;
                     dec_use_imm = 1'b1;
-                    dec_imm     = imm_b;
+                    dec_imm_fmt = p_imm_b;
 
-                    case (funct3)
+                    unique case (funct3)
                         3'b000: dec_bru_op = p8_pkg::BR_BEQ;
                         3'b001: dec_bru_op = p8_pkg::BR_BNE;
                         3'b100: dec_bru_op = p8_pkg::BR_BLT;
@@ -529,93 +488,54 @@ module p8_decoder_lane #(
                     endcase
                 end
 
-                p_op_load: begin
+                p_op_load[6:2]: begin
                     dec_fu      = p8_pkg::FU_LSU;
                     dec_is_load = 1'b1;
                     dec_rs1_re  = rs1_nz;
                     dec_rd_we   = rd_nz;
                     dec_use_imm = 1'b1;
-                    dec_imm     = imm_i;
+                    dec_imm_fmt = p_imm_i;
 
-                    case (funct3)
-                        3'b000: begin
-                            dec_mem_size     = p8_pkg::MEM_BYTE;
-                            dec_mem_unsigned = 1'b0;
-                        end
-                        3'b001: begin
-                            dec_mem_size     = p8_pkg::MEM_HALF;
-                            dec_mem_unsigned = 1'b0;
-                        end
-                        3'b010: begin
-                            dec_mem_size     = p8_pkg::MEM_WORD;
-                            dec_mem_unsigned = 1'b0;
-                        end
-                        3'b011: begin
-                            if (P_XLEN == 64) begin
-                                dec_mem_size     = p8_pkg::MEM_DWORD;
-                                dec_mem_unsigned = 1'b0;
-                            end
-                            else begin
-                                dec_illegal = 1'b1;
-                            end
-                        end
-                        3'b100: begin
-                            dec_mem_size     = p8_pkg::MEM_BYTE;
-                            dec_mem_unsigned = 1'b1;
-                        end
-                        3'b101: begin
-                            dec_mem_size     = p8_pkg::MEM_HALF;
-                            dec_mem_unsigned = 1'b1;
-                        end
-                        3'b110: begin
-                            if (P_XLEN == 64) begin
-                                dec_mem_size     = p8_pkg::MEM_WORD;
-                                dec_mem_unsigned = 1'b1;
-                            end
-                            else begin
-                                dec_illegal = 1'b1;
-                            end
-                        end
-                        default: begin
+                    if (P_XLEN == 64) begin
+                        if (funct3 == 3'b111) begin
                             dec_illegal = 1'b1;
                         end
-                    endcase
+                    end
+                    else begin
+                        if ((funct3 == 3'b011) || (funct3 == 3'b110) || (funct3 == 3'b111)) begin
+                            dec_illegal = 1'b1;
+                        end
+                    end
                 end
 
-                p_op_store: begin
+                p_op_store[6:2]: begin
                     dec_fu       = p8_pkg::FU_LSU;
                     dec_is_store = 1'b1;
                     dec_rs1_re   = rs1_nz;
                     dec_rs2_re   = rs2_nz;
                     dec_use_imm  = 1'b1;
-                    dec_imm      = imm_s;
+                    dec_imm_fmt  = p_imm_s;
 
-                    case (funct3)
-                        3'b000: dec_mem_size = p8_pkg::MEM_BYTE;
-                        3'b001: dec_mem_size = p8_pkg::MEM_HALF;
-                        3'b010: dec_mem_size = p8_pkg::MEM_WORD;
-                        3'b011: begin
-                            if (P_XLEN == 64) begin
-                                dec_mem_size = p8_pkg::MEM_DWORD;
-                            end
-                            else begin
-                                dec_illegal = 1'b1;
-                            end
-                        end
-                        default: begin
+                    if (P_XLEN == 64) begin
+                        if (funct3[2]) begin
                             dec_illegal = 1'b1;
                         end
-                    endcase
+                    end
+                    else begin
+                        if (funct3[2] || (funct3[1:0] == 2'b11)) begin
+                            dec_illegal = 1'b1;
+                        end
+                    end
                 end
 
-                p_op_imm: begin
+                p_op_imm[6:2]: begin
                     dec_fu      = p8_pkg::FU_ALU;
                     dec_rs1_re  = rs1_nz;
                     dec_rd_we   = rd_nz;
                     dec_use_imm = 1'b1;
-                    dec_imm     = imm_i;
+                    dec_imm_fmt = p_imm_i;
 
-                    case (funct3)
+                    unique case (funct3)
                         3'b000: dec_alu_op = p8_pkg::ALU_ADD;
                         3'b010: dec_alu_op = p8_pkg::ALU_SLT;
                         3'b011: dec_alu_op = p8_pkg::ALU_SLTU;
@@ -623,54 +543,40 @@ module p8_decoder_lane #(
                         3'b110: dec_alu_op = p8_pkg::ALU_OR;
                         3'b111: dec_alu_op = p8_pkg::ALU_AND;
                         3'b001: begin
-                            if (is_shift_imm_zero) begin
-                                dec_alu_op = p8_pkg::ALU_SLL;
-                            end
-                            else begin
+                            dec_alu_op = p8_pkg::ALU_SLL;
+                            if (!is_shift_imm_zero) begin
                                 dec_illegal = 1'b1;
                             end
                         end
                         3'b101: begin
-                            if (is_shift_imm_zero) begin
-                                dec_alu_op = p8_pkg::ALU_SRL;
-                            end
-                            else if (is_shift_imm_sra) begin
-                                dec_alu_op = p8_pkg::ALU_SRA;
-                            end
-                            else begin
+                            dec_alu_op = is_shift_imm_sra ? p8_pkg::ALU_SRA : p8_pkg::ALU_SRL;
+                            if ((!is_shift_imm_zero) && (!is_shift_imm_sra)) begin
                                 dec_illegal = 1'b1;
                             end
                         end
                     endcase
                 end
 
-                p_op_imm32: begin
+                p_op_imm32[6:2]: begin
                     if (P_XLEN == 64) begin
                         dec_fu         = p8_pkg::FU_ALU;
                         dec_is_word_op = 1'b1;
                         dec_rs1_re     = rs1_nz;
                         dec_rd_we      = rd_nz;
                         dec_use_imm    = 1'b1;
-                        dec_imm        = imm_i;
+                        dec_imm_fmt    = p_imm_i;
 
-                        case (funct3)
+                        unique case (funct3)
                             3'b000: dec_alu_op = p8_pkg::ALU_ADD;
                             3'b001: begin
-                                if (is_funct7_zero) begin
-                                    dec_alu_op = p8_pkg::ALU_SLL;
-                                end
-                                else begin
+                                dec_alu_op = p8_pkg::ALU_SLL;
+                                if (!is_funct7_zero) begin
                                     dec_illegal = 1'b1;
                                 end
                             end
                             3'b101: begin
-                                if (is_funct7_zero) begin
-                                    dec_alu_op = p8_pkg::ALU_SRL;
-                                end
-                                else if (is_funct7_sub) begin
-                                    dec_alu_op = p8_pkg::ALU_SRA;
-                                end
-                                else begin
+                                dec_alu_op = is_funct7_sub ? p8_pkg::ALU_SRA : p8_pkg::ALU_SRL;
+                                if ((!is_funct7_zero) && (!is_funct7_sub)) begin
                                     dec_illegal = 1'b1;
                                 end
                             end
@@ -684,7 +590,7 @@ module p8_decoder_lane #(
                     end
                 end
 
-                p_op_reg: begin
+                p_op_reg[6:2]: begin
                     dec_rs1_re = rs1_nz;
                     dec_rs2_re = rs2_nz;
                     dec_rd_we  = rd_nz;
@@ -694,7 +600,7 @@ module p8_decoder_lane #(
                     end
                     else if (is_funct7_zero) begin
                         dec_fu = p8_pkg::FU_ALU;
-                        case (funct3)
+                        unique case (funct3)
                             3'b000: dec_alu_op = p8_pkg::ALU_ADD;
                             3'b001: dec_alu_op = p8_pkg::ALU_SLL;
                             3'b010: dec_alu_op = p8_pkg::ALU_SLT;
@@ -707,20 +613,22 @@ module p8_decoder_lane #(
                     end
                     else if (is_funct7_sub) begin
                         dec_fu = p8_pkg::FU_ALU;
-                        case (funct3)
-                            3'b000: dec_alu_op = p8_pkg::ALU_SUB;
-                            3'b101: dec_alu_op = p8_pkg::ALU_SRA;
-                            default: begin
-                                dec_illegal = 1'b1;
-                            end
-                        endcase
+                        if (funct3 == 3'b000) begin
+                            dec_alu_op = p8_pkg::ALU_SUB;
+                        end
+                        else if (funct3 == 3'b101) begin
+                            dec_alu_op = p8_pkg::ALU_SRA;
+                        end
+                        else begin
+                            dec_illegal = 1'b1;
+                        end
                     end
                     else begin
                         dec_illegal = 1'b1;
                     end
                 end
 
-                p_op_reg32: begin
+                p_op_reg32[6:2]: begin
                     if (P_XLEN == 64) begin
                         dec_is_word_op = 1'b1;
                         dec_rs1_re     = rs1_nz;
@@ -740,7 +648,7 @@ module p8_decoder_lane #(
                         end
                         else if (is_funct7_zero) begin
                             dec_fu = p8_pkg::FU_ALU;
-                            case (funct3)
+                            unique case (funct3)
                                 3'b000: dec_alu_op = p8_pkg::ALU_ADD;
                                 3'b001: dec_alu_op = p8_pkg::ALU_SLL;
                                 3'b101: dec_alu_op = p8_pkg::ALU_SRL;
@@ -751,13 +659,15 @@ module p8_decoder_lane #(
                         end
                         else if (is_funct7_sub) begin
                             dec_fu = p8_pkg::FU_ALU;
-                            case (funct3)
-                                3'b000: dec_alu_op = p8_pkg::ALU_SUB;
-                                3'b101: dec_alu_op = p8_pkg::ALU_SRA;
-                                default: begin
-                                    dec_illegal = 1'b1;
-                                end
-                            endcase
+                            if (funct3 == 3'b000) begin
+                                dec_alu_op = p8_pkg::ALU_SUB;
+                            end
+                            else if (funct3 == 3'b101) begin
+                                dec_alu_op = p8_pkg::ALU_SRA;
+                            end
+                            else begin
+                                dec_illegal = 1'b1;
+                            end
                         end
                         else begin
                             dec_illegal = 1'b1;
@@ -768,15 +678,10 @@ module p8_decoder_lane #(
                     end
                 end
 
-                p_op_misc_mem: begin
-                    if (funct3 == 3'b000) begin
+                p_op_misc_mem[6:2]: begin
+                    if (funct3[2:1] == 2'b00) begin
                         dec_fu        = p8_pkg::FU_SYS;
-                        dec_sys_op    = p8_pkg::SYS_FENCE;
-                        dec_is_serial = 1'b1;
-                    end
-                    else if (funct3 == 3'b001) begin
-                        dec_fu        = p8_pkg::FU_SYS;
-                        dec_sys_op    = p8_pkg::SYS_FENCE_I;
+                        dec_sys_op    = funct3[0] ? p8_pkg::SYS_FENCE_I : p8_pkg::SYS_FENCE;
                         dec_is_serial = 1'b1;
                     end
                     else begin
@@ -784,11 +689,10 @@ module p8_decoder_lane #(
                     end
                 end
 
-                p_op_amo: begin
+                p_op_amo[6:2]: begin
                     if (is_amo_size_valid && is_amo_op_valid) begin
                         dec_fu       = p8_pkg::FU_LSU;
                         dec_is_amo   = 1'b1;
-                        dec_mem_size = (funct3 == 3'b011) ? p8_pkg::MEM_DWORD : p8_pkg::MEM_WORD;
                         dec_rs1_re   = rs1_nz;
                         dec_rs2_re   = (!is_amo_lr) && rs2_nz;
                         dec_rd_we    = rd_nz;
@@ -798,53 +702,44 @@ module p8_decoder_lane #(
                     end
                 end
 
-                p_op_system: begin
+                p_op_system[6:2]: begin
                     if (funct3 == 3'b000) begin
-                        if (inst == p_inst_ecall) begin
-                            dec_fu        = p8_pkg::FU_SYS;
-                            dec_sys_op    = p8_pkg::SYS_ECALL;
-                            dec_is_serial = 1'b1;
-                        end
-                        else if (inst == p_inst_ebreak) begin
-                            dec_fu        = p8_pkg::FU_SYS;
-                            dec_sys_op    = p8_pkg::SYS_EBREAK;
-                            dec_is_serial = 1'b1;
-                        end
-                        else if (inst == p_inst_mret) begin
-                            dec_fu        = p8_pkg::FU_SYS;
-                            dec_sys_op    = p8_pkg::SYS_MRET;
-                            dec_is_serial = 1'b1;
-                        end
-                        else if (inst == p_inst_sret) begin
-                            dec_fu        = p8_pkg::FU_SYS;
-                            dec_sys_op    = p8_pkg::SYS_SRET;
-                            dec_is_serial = 1'b1;
-                        end
-                        else if (inst == p_inst_wfi) begin
-                            dec_fu        = p8_pkg::FU_SYS;
-                            dec_sys_op    = p8_pkg::SYS_NONE;
-                            dec_is_serial = 1'b1;
+                        dec_fu        = p8_pkg::FU_SYS;
+                        dec_is_serial = 1'b1;
+                        if ((!rs1_nz) && (!rd_nz)) begin
+                            case (csr_addr)
+                                12'h000: dec_sys_op = p8_pkg::SYS_ECALL;
+                                12'h001: dec_sys_op = p8_pkg::SYS_EBREAK;
+                                12'h302: dec_sys_op = p8_pkg::SYS_MRET;
+                                12'h102: dec_sys_op = p8_pkg::SYS_SRET;
+                                12'h105: dec_sys_op = p8_pkg::SYS_NONE;
+                                default: begin
+                                    if (is_sfence_vma) begin
+                                        dec_sys_op = p8_pkg::SYS_SFENCE_VMA;
+                                    end
+                                    else begin
+                                        dec_illegal = 1'b1;
+                                    end
+                                end
+                            endcase
                         end
                         else if (is_sfence_vma) begin
-                            dec_fu        = p8_pkg::FU_SYS;
-                            dec_sys_op    = p8_pkg::SYS_SFENCE_VMA;
-                            dec_is_serial = 1'b1;
-                            dec_rs1_re    = rs1_nz;
-                            dec_rs2_re    = rs2_nz;
+                            dec_sys_op = p8_pkg::SYS_SFENCE_VMA;
+                            dec_rs1_re = rs1_nz;
+                            dec_rs2_re = rs2_nz;
                         end
                         else begin
                             dec_illegal = 1'b1;
                         end
                     end
                     else if (funct3 != 3'b100) begin
-                        dec_fu          = p8_pkg::FU_CSR;
-                        dec_csr_op      = funct3[1:0];
-                        dec_csr_use_imm = funct3[2];
-                        dec_is_serial   = 1'b1;
-                        dec_rs1_re      = (!funct3[2]) && rs1_nz;
-                        dec_rd_we       = rd_nz;
-                        dec_use_imm     = funct3[2];
-                        dec_imm         = imm_csr;
+                        dec_fu        = p8_pkg::FU_CSR;
+                        dec_csr_op    = funct3[1:0];
+                        dec_is_serial = 1'b1;
+                        dec_rs1_re    = (!funct3[2]) && rs1_nz;
+                        dec_rd_we     = rd_nz;
+                        dec_use_imm   = funct3[2];
+                        dec_imm_fmt   = p_imm_csr;
                     end
                     else begin
                         dec_illegal = 1'b1;
@@ -856,6 +751,51 @@ module p8_decoder_lane #(
                 end
             endcase
         end
+    end
+
+    // ------------------------------------------------------------------------
+    // Shared bit-slice immediate builder (collapses 6x64-bit muxes)
+    // ------------------------------------------------------------------------
+    logic imm_sign;
+    logic imm_sel_u;
+    logic imm_sel_uj;
+
+    assign imm_sign   = (dec_imm_fmt == p_imm_csr) ? 1'b0 : inst[31];
+    assign imm_sel_u  = (dec_imm_fmt == p_imm_u);
+    assign imm_sel_uj = imm_sel_u || (dec_imm_fmt == p_imm_j);
+
+    always_comb begin
+        if (P_XLEN == 64) begin
+            dec_imm[p_xlen-1:32] = {(p_xlen - 32){imm_sign}};
+        end
+        dec_imm[31:20] = imm_sel_u  ? inst[31:20] : {12{imm_sign}};
+        dec_imm[19:12] = imm_sel_uj ? inst[19:12] : {8{imm_sign}};
+
+        unique case (dec_imm_fmt)
+            p_imm_i, p_imm_s: dec_imm[11] = inst[31];
+            p_imm_b:          dec_imm[11] = inst[7];
+            p_imm_j:          dec_imm[11] = inst[20];
+            p_imm_u, p_imm_csr: dec_imm[11] = 1'b0;
+            default:          dec_imm[11] = 1'bx;
+        endcase
+
+        dec_imm[10:5] = (imm_sel_u || (dec_imm_fmt == p_imm_csr)) ? 6'd0 : inst[30:25];
+
+        unique case (dec_imm_fmt)
+            p_imm_i, p_imm_j: dec_imm[4:1] = inst[24:21];
+            p_imm_s, p_imm_b: dec_imm[4:1] = inst[11:8];
+            p_imm_u:          dec_imm[4:1] = 4'd0;
+            p_imm_csr:        dec_imm[4:1] = rs1[4:1];
+            default:          dec_imm[4:1] = 4'bxxxx;
+        endcase
+
+        unique case (dec_imm_fmt)
+            p_imm_i:                  dec_imm[0] = inst[20];
+            p_imm_s:                  dec_imm[0] = inst[7];
+            p_imm_csr:                dec_imm[0] = rs1[0];
+            p_imm_b, p_imm_u, p_imm_j: dec_imm[0] = 1'b0;
+            default:                  dec_imm[0] = 1'bx;
+        endcase
     end
 
     // ------------------------------------------------------------------------
@@ -949,34 +889,34 @@ module p8_decoder_lane #(
         o_uop.exc_valid    = eff_exc_valid;
         o_uop.exc_cause    = eff_exc_cause;
 
+        // Sub-op fields only consumed when o_uop.fu matches; no ok_to_exec gating needed
+        o_uop.alu_op       = z_match ? p8_pkg::ALU_ZEXT : dec_alu_op;
+        o_uop.bru_op       = dec_bru_op;
+        o_uop.is_word_op   = z_match ? z_is_word : dec_is_word_op;
+        o_uop.mem_unsigned = dec_mem_unsigned;
+        o_uop.mem_size     = dec_mem_size;
+        o_uop.csr_use_imm  = dec_csr_use_imm;
+        o_uop.sys_op       = dec_sys_op;
+
         if (ok_to_exec) begin
             if (z_match) begin
                 o_uop.fu         = z_is_clmul ? p8_pkg::FU_MUL : p8_pkg::FU_ALU;
-                o_uop.alu_op     = p8_pkg::ALU_ZEXT;
-                o_uop.is_word_op = z_is_word;
                 o_uop.rs1_re     = rs1_nz;
                 o_uop.rs2_re     = z_rs2_used && rs2_nz;
                 o_uop.rd_we      = rd_nz;
                 o_uop.use_imm    = z_use_imm;
             end
             else begin
-                o_uop.fu           = dec_fu;
-                o_uop.alu_op       = dec_alu_op;
-                o_uop.bru_op       = dec_bru_op;
-                o_uop.is_word_op   = dec_is_word_op;
-                o_uop.is_load      = dec_is_load;
-                o_uop.is_store     = dec_is_store;
-                o_uop.is_amo       = dec_is_amo;
-                o_uop.mem_unsigned = dec_mem_unsigned;
-                o_uop.mem_size     = dec_mem_size;
-                o_uop.csr_op       = dec_csr_op;
-                o_uop.csr_use_imm  = dec_csr_use_imm;
-                o_uop.sys_op       = dec_sys_op;
-                o_uop.is_serial    = dec_is_serial;
-                o_uop.rs1_re       = dec_rs1_re;
-                o_uop.rs2_re       = dec_rs2_re;
-                o_uop.rd_we        = dec_rd_we;
-                o_uop.use_imm      = dec_use_imm;
+                o_uop.fu         = dec_fu;
+                o_uop.is_load    = dec_is_load;
+                o_uop.is_store   = dec_is_store;
+                o_uop.is_amo     = dec_is_amo;
+                o_uop.csr_op     = dec_csr_op;
+                o_uop.is_serial  = dec_is_serial;
+                o_uop.rs1_re     = dec_rs1_re;
+                o_uop.rs2_re     = dec_rs2_re;
+                o_uop.rd_we      = dec_rd_we;
+                o_uop.use_imm    = dec_use_imm;
             end
         end
         else begin
@@ -986,13 +926,6 @@ module p8_decoder_lane #(
 
     // ------------------------------------------------------------------------
     // Zero-Cycle MV & Late-ALU eligibility sideband detection
-    // - Zero-cycle MV: full-XLEN register-to-register move (not *W), rd != x0:
-    //     * ADDI rd, rs1, 0     (rs1 != x0, imm == 0)
-    //     * ADD  rd, x0,  rs2   (decompressed C.MV rd, rs2; rs2 != x0)
-    //     * ADD  rd, rs1, x0    (rs1 != x0, rs2 == x0)
-    //   Consumer selects move source via (o_uop.rs1_re ? o_uop.rs1 : o_uop.rs2).
-    // - Late-ALU OK: single-cycle ADD/SUB/AND/OR/XOR/SLT/SLTU
-    //   (excludes shifts, LUI/AUIPC, MUL/DIV, BRU, CSR, SYS, MEM).
     // ------------------------------------------------------------------------
     logic is_imm12_zero;
     logic is_mv_addi;

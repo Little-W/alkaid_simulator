@@ -353,17 +353,7 @@ module p8_mul_div_unit_dsp #(
     assign unused_mul_prod_hi = mul_prod_full[p_prod_w+1:p_prod_w];
 
     assign m2_prod_sel = m1_is_high_q ? m1_prod_q[p_prod_w-1:P_XLEN] : m1_prod_q[P_XLEN-1:0];
-
-    generate
-        if (P_XLEN == 64) begin : g_m2_res_64
-            assign m2_result = m1_is_word_q ? {{32{m1_prod_q[31]}}, m1_prod_q[31:0]} : m2_prod_sel;
-        end
-        else begin : g_m2_res_32
-            logic unused_m1_is_word;
-            assign unused_m1_is_word = m1_is_word_q;
-            assign m2_result         = m2_prod_sel;
-        end
-    endgenerate
+    assign m2_result   = m2_prod_sel;
 
     // ========================================================================
     // COMPACT RESTORING DIVIDER (Shared (P_XLEN+1)-bit Subtractor/Negator)
@@ -455,16 +445,7 @@ module p8_mul_div_unit_dsp #(
                          div_res_neg_q    ? div_sub_res[P_XLEN-1:0] :
                                             div_raw_mag;
 
-    generate
-        if (P_XLEN == 64) begin : g_div_fin_64
-            assign div_fin_res = div_is_word_q ? {{32{div_fin_raw[31]}}, div_fin_raw[31:0]} : div_fin_raw;
-        end
-        else begin : g_div_fin_32
-            logic unused_div_is_word;
-            assign unused_div_is_word = div_is_word_q;
-            assign div_fin_res        = div_fin_raw;
-        end
-    endgenerate
+    assign div_fin_res = div_fin_raw;
 
     assign {unused_cnt_bo, div_cnt_dec} = {1'b0, div_cnt_q} - {1'b0, p_cnt_one};
 
@@ -663,10 +644,27 @@ module p8_mul_div_unit_dsp #(
         end
     end
 
+    logic [P_XLEN-1:0] wb_data_raw;
     logic [P_XLEN-1:0] wb_data_nxt;
-    assign wb_data_nxt = m1_valid_q    ? m2_result :
-                         clmul_o_valid ? clmul_o_result :
-                                         div_fin_res;
+    logic              wb_is_word_nxt;
+
+    assign wb_data_raw    = m1_valid_q    ? m2_result :
+                            clmul_o_valid ? clmul_o_result :
+                                            div_fin_res;
+    assign wb_is_word_nxt = m1_valid_q    ? m1_is_word_q :
+                            clmul_o_valid ? 1'b0 :
+                                            div_is_word_q;
+
+    generate
+        if (P_XLEN == 64) begin : g_wb_word_64
+            assign wb_data_nxt = wb_is_word_nxt ? {{32{wb_data_raw[31]}}, wb_data_raw[31:0]} : wb_data_raw;
+        end
+        else begin : g_wb_word_32
+            logic unused_wb_is_word;
+            assign unused_wb_is_word = wb_is_word_nxt ^ m1_is_word_q ^ div_is_word_q;
+            assign wb_data_nxt       = wb_data_raw;
+        end
+    endgenerate
 
     always_ff @(posedge clk) begin
         if (mul_pipe_en) begin

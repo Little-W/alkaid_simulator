@@ -500,7 +500,7 @@ module p8_mem1_mem2 #(
     logic               m2_p0_valid_q;
     logic               m2_p0_is_store_q;
     logic [P_PA_W-1:0]  m2_p0_pa_q;
-    logic [P_XLEN-1:0]  m2_p0_va_q;
+    logic [P_XLEN-1:12] m2_p0_va_hi_q;
     logic [2:0]         m2_p0_mem_size_q;
     logic               m2_p0_mem_unsigned_q;
     logic [4:0]         m2_p0_rd_q;
@@ -537,7 +537,7 @@ module p8_mem1_mem2 #(
 
     always_ff @(posedge clk) begin
         m2_p0_pa_q           <= i_dtlb0_pa;
-        m2_p0_va_q           <= i_m1_p0_va;
+        m2_p0_va_hi_q        <= i_m1_p0_va[P_XLEN-1:12];
         m2_p0_mem_size_q     <= i_m1_p0_mem_size;
         m2_p0_mem_unsigned_q <= i_m1_p0_mem_unsigned;
         m2_p0_rd_q           <= i_m1_p0_rd;
@@ -1132,7 +1132,6 @@ module p8_mem1_mem2 #(
     logic               async_wb_rd_we_q;
     logic [P_XLEN-1:0]  async_data_q;
     logic               async_wb_exc_valid_q;
-    logic [3:0]         async_wb_exc_cause_q;
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -1159,7 +1158,6 @@ module p8_mem1_mem2 #(
         async_data_q         <= async_ext_data;
         async_wb_rd_we_q     <= async_src_rd_we && (!async_src_err);
         async_wb_exc_valid_q <= async_src_err;
-        async_wb_exc_cause_q <= p_exc_load_access_fault;
     end
 
     // -------------------------------------------------------------------------
@@ -1326,7 +1324,7 @@ module p8_mem1_mem2 #(
     assign o_wb0_data            = m2_p0_ext_data;
     assign o_wb0_exc_valid       = m2_p0_fault;
     assign o_wb0_exc_cause       = m2_p0_exc_cause_q;
-    assign o_wb0_tval            = m2_p0_va_q;
+    assign o_wb0_tval            = {m2_p0_va_hi_q, m2_p0_pa_q[11:0]};
     assign o_replay0_valid       = replay0_valid_q;
     assign o_replay0_tag         = replay0_tag_q;
 
@@ -1341,7 +1339,7 @@ module p8_mem1_mem2 #(
     assign o_async_wb_rd_we      = async_wb_rd_we_q;
     assign o_async_wb_data       = async_data_q;
     assign o_async_wb_exc_valid  = async_wb_exc_valid_q;
-    assign o_async_wb_exc_cause  = async_wb_exc_cause_q;
+    assign o_async_wb_exc_cause  = p_exc_load_access_fault;
 
     assign o_sbuf_full           = sbuf_o_full;
     assign o_sbuf_empty          = sbuf_o_empty;

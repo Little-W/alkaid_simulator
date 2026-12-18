@@ -348,7 +348,7 @@ module p8_amo_unit #(
         endcase
     end
 
-    assign amo_alu_16 = alu_copy_q ? alu_a_16 : (is_add ? alu_sum_16 : logic_16);
+    assign amo_alu_16 = is_add ? alu_sum_16 : logic_16;
 
     // ------------------------------------------------------------------------
     // Next-State Logic
@@ -653,7 +653,7 @@ module p8_amo_unit #(
         o_wb_pkt.data      = wb_data_ext;
         o_wb_pkt.exc_valid = exc_valid_q;
         o_wb_pkt.exc_cause = exc_cause_q;
-        o_wb_pkt.tval      = exc_valid_q ? wb_tval_ext : {p8_pkg::p_xlen{1'b0}};
+        o_wb_pkt.tval      = wb_tval_ext;
     end
 
 endmodule
